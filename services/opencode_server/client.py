@@ -26,6 +26,7 @@ from typing import Any, cast
 
 import httpx
 
+from core_config import OPENCODE_SSE_CONNECT_TIMEOUT
 from services.opencode_server.errors import (
     OpenCodeAuthError,
     OpenCodeRequestError,
@@ -40,7 +41,9 @@ logger = get_module_logger(__name__)
 AUTH_USERNAME = "opencode"
 GET_ATTEMPTS = 3  # first try + 2 retries
 _RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
-_SSE_TIMEOUT = httpx.Timeout(30.0, connect=2.0, read=None)
+#: Match the backend's configurable connect wait: a 2 s TCP connect budget was
+#: too aggressive for the server's first-turn warm-up.
+_SSE_TIMEOUT = httpx.Timeout(30.0, connect=OPENCODE_SSE_CONNECT_TIMEOUT, read=None)
 
 # Events that are pure transport noise: on connect the server floods
 # plugin/catalog/reference/integration updates and heartbeats. If these are

@@ -40,6 +40,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, cast
 
+from core_config import OPENCODE_SSE_CONNECT_TIMEOUT
 from services.ai_backend import AIBackendResult
 from services.opencode_server.client import OpenCodeServerClient
 from services.opencode_server.errors import (
@@ -60,7 +61,9 @@ logger = get_module_logger(__name__)
 
 PermissionHandler = Callable[[PermissionRequest], Awaitable[PermissionDecision]]
 
-CONNECT_WAIT = 2.0
+#: Default SSE connect wait. Configurable (core_config) and deliberately in the
+#: 5-10 s band: 2 s was too aggressive and killed first-turn warm-ups.
+CONNECT_WAIT = OPENCODE_SSE_CONNECT_TIMEOUT
 REQUEST_TIMEOUT = 30.0
 FIRST_EVENT_TIMEOUT = 30.0
 DEDUP_LIMIT = 512

@@ -123,6 +123,23 @@ async def test_setting_wins_over_a_divergent_active_session(
     assert store.setting_calls == [(conv(42), "workdir", None)]
 
 
+async def test_mismatch_logs_once_across_repeated_resolves(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # One request evaluates the resolver several times (pre-send reconcile,
+    # execution, status/history). The SAME divergence must log ONCE (the log
+    # analysis counted ×3 per action), not once per evaluation.
+    store = FakeStore(setting="C:/wA", active=_session())
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wB")})
+    resolver = _resolver(store, catalog)
+
+    with caplog.at_level(logging.WARNING, logger="opencode_bot.services.effective_workdir"):
+        results = [await resolver.resolve(conv(42)) for _ in range(3)]
+
+    assert all(result.mismatch is True for result in results)
+    assert len(_mismatch_records(caplog)) == 1
+
+
 async def test_no_warning_when_the_setting_matches_the_active_session(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

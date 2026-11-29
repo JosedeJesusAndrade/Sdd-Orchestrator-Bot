@@ -145,6 +145,11 @@ def setup_logger() -> logging.Logger:
 # ─── OpenCode ───
 OPENCODE_WORKDIR = os.getenv("OPENCODE_WORKDIR", str(BASE_DIR))
 OPENCODE_TIMEOUT = int(os.getenv("OPENCODE_TIMEOUT", "300"))
+# How long the backend waits for the SSE stream to CONNECT before failing the
+# prompt (a setup step, not the idle deadline). The old 2.0 s was too aggressive
+# for the server's first-turn warm-up and killed healthy prompts; 8.0 s gives it
+# room. Deliberately in the 5-10 s band; override with OPENCODE_SSE_CONNECT_TIMEOUT.
+OPENCODE_SSE_CONNECT_TIMEOUT = float(os.getenv("OPENCODE_SSE_CONNECT_TIMEOUT", "8.0"))
 
 
 def resolve_opencode_cmd() -> str:

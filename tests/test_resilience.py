@@ -12,14 +12,17 @@ Failure scenarios covered:
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import flet as ft
+import pytest
 
 from flet_app.flet_chat_view import render_history
 from flet_app.resilience import BUSY_NOTICE, DisconnectGuard, busy_notice
+from frontends.telegram.strings import TELEGRAM_STRINGS
 from services.agent_sessions import Message
 from services.prompt_service import PromptService, ReconcileResult
 from services.session_store import SessionInfo
@@ -55,9 +58,18 @@ class _Workdir:
 class _Client:
     """Scripted ``OpenCodeServerClient`` double (only the resilience surface)."""
 
-    def __init__(self, *, status: str | None = None, abort_ok: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        status: str | None = None,
+        abort_ok: bool = True,
+        abort_clears: bool = True,
+    ) -> None:
         self.status = status
         self.abort_ok = abort_ok
+        # A REAL abort turns the turn idle; a test can opt out to simulate the
+        # server accepting the request yet staying busy.
+        self.abort_clears = abort_clears
         self.aborted: list[str] = []
         self.status_queries: list[str] = []
         self.history: list[dict[str, Any]] = []
@@ -68,6 +80,8 @@ class _Client:
 
     async def abort(self, session_id: str, *, directory: Any = None) -> bool:
         self.aborted.append(session_id)
+        if self.abort_ok and self.abort_clears:
+            self.status = "idle"
         return self.abort_ok
 
     async def get_messages(
@@ -84,13 +98,86 @@ class _Backend:
         self.cancelled += 1
 
 
-def _service(client: _Client, *, active: SessionInfo | None = None) -> PromptService:
+class _FakeStore:
+    """Minimal store so a real ``execute`` can run in the disconnect test."""
+
+    async def get_model(self, conversation_id: Any) -> str:
+        return "test/model"
+
+    async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
+        return _session()
+
+    async def get_chat_setting(self, conversation_id: Any, key: str, default: Any = None) -> Any:
+        return default
+
+    async def increment_prompt_count(self, conversation_id: Any) -> int:
+        return 1
+
+    async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
+        return None
+
+
+class _Handle:
+    async def update(self, text: str) -> None:
+        return None
+
+    async def finish(self, text: str) -> None:
+        return None
+
+    async def error(self, text: str) -> None:
+        return None
+
+
+class _View:
+    source_label = "test"
+    strings = TELEGRAM_STRINGS
+
+    async def start_progress(self) -> _Handle:
+        return _Handle()
+
+    async def send(self, text: str) -> bool:
+        return True
+
+
+class _RaisingBackend:
+    """A running backend that raises right after the UI disconnects."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self._stop = asyncio.Event()
+
+    async def execute(self, **kwargs: Any) -> None:
+        self.started.set()
+        await self._stop.wait()
+        raise RuntimeError("Aborted")
+
+    def cancel(self) -> None:
+        self._stop.set()
+
+
+class _RaisingFactory:
+    def __init__(self, backend: _RaisingBackend) -> None:
+        self._backend = backend
+
+    def create(self, provider: str | None = None) -> _RaisingBackend:
+        return self._backend
+
+
+def _service(
+    client: _Client,
+    *,
+    active: SessionInfo | None = None,
+    attempts: int = 3,
+    backoff: float = 1.0,
+) -> PromptService:
     resolved = _session() if active is None else active
     return PromptService(
         session_store=_Store(resolved),  # type: ignore[arg-type]
         provider_factory=object(),  # type: ignore[arg-type]
         effective_workdir=_Workdir(),  # type: ignore[arg-type]
         server_client=client,  # type: ignore[arg-type]
+        stale_abort_attempts=attempts,
+        stale_abort_backoff_s=backoff,
     )
 
 
@@ -114,6 +201,43 @@ async def test_disconnect_with_running_prompt_aborts_the_server_turn() -> None:
     # The server-abort clears the cached busy flag; ``_running`` is cleared by
     # the execute() finally when the cancelled task unwinds.
     assert service._server_busy.get(key) is False
+
+
+async def test_disconnect_abort_logs_info_not_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The abort-on-disconnect is an EXPECTED user action. Even though the
+    # unwinding prompt raises (a dead page rejecting the final edit, the aborted
+    # stream, ...), it must be reported as INFO ``prompt_aborted`` — the ERROR
+    # stream is reserved for real prompt failures.
+    client = _Client(status="busy")
+    backend = _RaisingBackend()
+    service = PromptService(
+        session_store=_FakeStore(),
+        provider_factory=_RaisingFactory(backend),  # type: ignore[arg-type]
+        effective_workdir=_Workdir(),  # type: ignore[arg-type]
+        server_client=client,  # type: ignore[arg-type]
+    )
+    key = conv(9)
+    view: Any = _View()
+
+    with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
+        task = asyncio.create_task(
+            service.execute(conversation_id=key, prompt_text="hola", view=view)
+        )
+        await backend.started.wait()
+        await service.abort_on_disconnect(key)
+        with pytest.raises(RuntimeError):
+            await task
+
+    events = [getattr(record, "event", "") for record in caplog.records]
+    assert "prompt_error" not in events
+    aborted = [
+        record for record in caplog.records if getattr(record, "event", "") == "prompt_aborted"
+    ]
+    assert aborted, "the disconnect must log prompt_aborted"
+    assert all(record.levelno == logging.INFO for record in aborted)
+    assert all(getattr(record, "reason", "") == "disconnect" for record in aborted)
 
 
 # 2. restart/re-open with a busy server -> reconcile + real history --------
@@ -150,21 +274,38 @@ async def test_reconcile_aborts_stale_busy_turn_and_loads_real_history() -> None
     ]
 
 
-async def test_reconcile_keeps_busy_when_the_abort_fails() -> None:
-    # F2: server busy, no local task -> abort attempted but the abort FAILS.
-    # The server is still busy, so the state must stay busy (never clear it and
-    # let the next send queue behind the orphan) and the send must show a notice.
-    client = _Client(status="busy", abort_ok=False)
-    service = _service(client)
+async def test_reconcile_resets_local_when_abort_fails_and_server_stays_busy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Hard cleanup: the server is busy with no local task, the abort FAILS and
+    # the server STAYS busy after every retry. The reconcile must NOT leave the
+    # local state stuck forever (the log-analysis bug: busy for ~17h until a
+    # manual restart). After the bounded retries it RESETS the local flag and
+    # records the residual server state as an ERROR.
+    client = _Client(status="busy", abort_ok=False, abort_clears=False)
+    service = _service(client, attempts=3, backoff=0.01)
     key = conv(1)
 
-    result = await service.reconcile(key)
+    with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
+        result = await service.reconcile(key)
 
     assert result.aborted_stale is False
-    assert result.server_status == "busy"
-    assert client.aborted == [SID]
-    assert service.is_running(key) is True
-    assert busy_notice(result) == BUSY_NOTICE
+    assert result.busy is False
+    # Bounded retries: exactly attempts abort calls, each followed by a re-check.
+    assert client.aborted == [SID, SID, SID]
+    assert len(client.status_queries) == 1 + 3  # initial probe + one per attempt
+    # The local state is NOT stuck.
+    assert service.is_running(key) is False
+    assert busy_notice(result) is None
+    # ...and the real failure is recorded as an ERROR.
+    errors = [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.ERROR
+        and getattr(record, "event", "") == "opencode_stale_abort_failed"
+    ]
+    assert len(errors) == 1
+    assert getattr(errors[0], "server_status", None) == "busy"
 
 
 async def test_reconcile_keeps_a_live_local_turn_untouched() -> None:
@@ -180,14 +321,23 @@ async def test_reconcile_keeps_a_live_local_turn_untouched() -> None:
     assert client.aborted == []
 
 
-async def test_reconcile_with_idle_server_does_not_abort() -> None:
+async def test_reconcile_with_idle_server_is_clean(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     client = _Client(status="idle")
     service = _service(client)
+    key = conv(1)
 
-    result = await service.reconcile(conv(1))
+    with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
+        result = await service.reconcile(key)
 
     assert result.busy is False
+    assert result.aborted_stale is False
     assert client.aborted == []
+    assert service.is_running(key) is False
+    assert busy_notice(result) is None
+    # An idle server is not a failure: no ERROR record at all.
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 # 3. reconnect -> real history replaces a static partial --------------------
@@ -276,3 +426,17 @@ async def test_disconnect_without_reconnect_aborts_after_grace() -> None:
     # No reconnect within the grace window -> a real disconnect -> abort.
     assert aborts == [1]
     assert guard.armed is False
+
+
+# 6. the SSE connect wait is no longer aggressive ---------------------------
+
+
+def test_sse_connect_timeout_default_is_not_aggressive() -> None:
+    from core_config import OPENCODE_SSE_CONNECT_TIMEOUT
+    from services.opencode_server_backend import CONNECT_WAIT
+
+    # The old 2 s killed healthy first-turn warm-ups; the default must be in the
+    # 5-10 s band, and the backend must use it.
+    assert OPENCODE_SSE_CONNECT_TIMEOUT >= 5.0
+    assert OPENCODE_SSE_CONNECT_TIMEOUT <= 10.0
+    assert CONNECT_WAIT == OPENCODE_SSE_CONNECT_TIMEOUT

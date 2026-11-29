@@ -60,6 +60,13 @@ logger = get_module_logger(__name__)
 #: Server status types that mean a turn is still in flight.
 _BUSY_STATUSES = frozenset({"busy", "retry"})
 
+#: Bounded hard-cleanup attempts for a stale/orphaned turn. A single accepted
+#: ``POST /abort`` is NOT proof of idle: the server can keep reporting ``busy``
+#: while the turn unwinds (or ignore the abort). Each attempt re-checks the
+#: server status; a small linear backoff separates the retries.
+DEFAULT_STALE_ABORT_ATTEMPTS = 3
+DEFAULT_STALE_ABORT_BACKOFF_S = 1.0
+
 
 class PromptAlreadyRunningError(Exception):
     """Raised when a prompt is already running for a chat."""
@@ -69,11 +76,11 @@ class PromptAlreadyRunningError(Exception):
 class ReconcileResult:
     """Outcome of a server-side state reconciliation.
 
-    ``busy`` is TRUE only when the SERVER reports an active turn. A stale busy
-    turn (server busy, no local task) is aborted and reported as not busy, so the
-    next prompt is never queued behind an orphan. If that abort FAILS the server
-    is still busy, so ``busy`` stays TRUE and the caller must surface the notice
-    instead of queueing a send behind the orphan.
+    ``busy`` is the LOCAL truth to cache after a hard cleanup. A stale busy turn
+    (server busy, no local task) is aborted AND the server status re-checked; if
+    it does not go idle after the bounded retries the local flag is RESET anyway
+    (never keep the UI busy forever) and the residual server state is logged as
+    an ERROR. So a stale/orphaned turn is never left blocking the UI.
     """
 
     session_id: str | None = None
@@ -106,6 +113,8 @@ class PromptService:
         effective_workdir: EffectiveWorkdir | None = None,
         session_service: SessionService | None = None,
         server_client: OpenCodeServerClient | None = None,
+        stale_abort_attempts: int = DEFAULT_STALE_ABORT_ATTEMPTS,
+        stale_abort_backoff_s: float = DEFAULT_STALE_ABORT_BACKOFF_S,
     ) -> None:
         self._store = session_store
         self._factory = provider_factory
@@ -119,11 +128,19 @@ class PromptService:
         # client is ``None`` with the CLI backend (or when reconciling is not
         # supported), in which case in-memory state is all we have.
         self._server_client = server_client
+        # Bounded hard-cleanup of a stale turn: attempts are re-checked against
+        # the server status and separated by a small linear backoff.
+        self._stale_abort_attempts = max(1, stale_abort_attempts)
+        self._stale_abort_backoff_s = max(0.0, stale_abort_backoff_s)
 
         # Per-conversation running tasks
         self._running: dict[ConversationKey, asyncio.Task[Any]] = {}
         # Per-conversation cancel flags (set by cancel() before process terminates)
         self._cancel: set[ConversationKey] = set()
+        # Conversations whose in-flight turn was aborted because the UI went
+        # away. The resulting exception is an EXPECTED abort, so it is logged as
+        # INFO (prompt_aborted), never as a real prompt_error.
+        self._disconnect_aborted: set[ConversationKey] = set()
         # Last server-reported busy state per conversation (resilience). Kept
         # in sync by ``reconcile`` so ``is_running`` reflects the server even
         # after the local task (and its memory) is gone.
@@ -191,15 +208,12 @@ class PromptService:
         aborted = False
         if busy and not local_running:
             # Orphaned turn: the UI is gone (or restarted) but the server keeps
-            # the session busy forever. Abort it so it cannot block a new send.
-            aborted = await self._abort_session(session_id, workdir)
-            # Only trust the abort when it SUCCEEDED. If it failed (HTTP error /
-            # 404 unsupported) the server is STILL busy: clearing the flag here
-            # would let the next send queue silently behind the orphan — the
-            # exact broken state this resilience layer exists to prevent. Keep
-            # ``busy`` TRUE so the caller shows the busy notice instead.
-            if aborted:
-                busy = False
+            # the session busy forever. FORCE it idle — do not merely mark it.
+            # ``_hard_cleanup_stale_turn`` aborts, RE-CHECKS the server status,
+            # retries a bounded number of times and, if the server never goes
+            # idle, resets the local flag so the UI is never stuck. Both the
+            # startup reconcile and the pre-send reconcile go through here.
+            aborted, busy = await self._hard_cleanup_stale_turn(session_id, workdir)
 
         self._server_busy[conversation_id] = busy
         logger.info(
@@ -219,6 +233,63 @@ class PromptService:
             aborted_stale=aborted,
             busy=busy,
         )
+
+    async def _hard_cleanup_stale_turn(
+        self, session_id: str, workdir: str | None
+    ) -> tuple[bool, bool]:
+        """FORCE an orphaned turn idle, re-checking the server after each abort.
+
+        A successful ``POST /abort`` only means the request was ACCEPTED: the
+        server can keep reporting ``busy`` while the turn unwinds (or ignore the
+        abort). Trusting that single reply is what left sessions stuck for hours
+        (``aborted_stale=True`` yet busy until a manual restart). So after every
+        abort the server STATUS IS RE-CHECKED and the abort retried a bounded
+        number of times with a small linear backoff.
+
+        Returns ``(aborted, busy)`` where ``busy`` is the LOCAL truth to cache.
+        When the server never confirms ``idle`` the local flag is RESET to False
+        anyway — the UI must never stay stuck — and the residual server state is
+        logged as an ERROR (the one place this resilience layer reports a real
+        failure).
+        """
+        aborted = False
+        last_status: str | None = None
+        for attempt in range(1, self._stale_abort_attempts + 1):
+            if await self._abort_session(session_id, workdir):
+                aborted = True
+            last_status = await self._probe_status(session_id, workdir)
+            if last_status is not None and last_status not in _BUSY_STATUSES:
+                return aborted, False
+            if attempt < self._stale_abort_attempts:
+                await asyncio.sleep(self._stale_abort_backoff_s * attempt)
+
+        logger.error(
+            "El turno huérfano sigue ocupado tras el abort; se resetea el estado local",
+            extra={
+                "event": "opencode_stale_abort_failed",
+                "session_id": session_id,
+                "server_status": last_status,
+                "abort_attempts": self._stale_abort_attempts,
+                "aborted": aborted,
+            },
+        )
+        return aborted, False
+
+    async def _probe_status(self, session_id: str, workdir: str | None) -> str | None:
+        """Best-effort status re-check; ``None`` means "could not confirm"."""
+        if self._server_client is None:
+            return None
+        try:
+            return await self._server_client.get_session_status(session_id, directory=workdir)
+        except Exception as exc:
+            log_exception(
+                "opencode_reconcile_status_recheck_failed",
+                module=__name__,
+                level=logging.DEBUG,
+                session_id=session_id,
+                error_type=type(exc).__name__,
+            )
+            return None
 
     async def abort_active(self, conversation_id: ConversationKey) -> bool:
         """Best-effort abort of the conversation's active session on the server.
@@ -243,10 +314,31 @@ class PromptService:
         A hard disconnect may end the event loop before the backend's scheduled
         abort runs, so the session is aborted directly here as well. Idempotent:
         aborting an already idle session is a harmless no-op.
+
+        This is an EXPECTED user action, so it is logged at INFO as
+        ``prompt_aborted`` (reason=disconnect) — the ERROR stream stays reserved
+        for real prompt failures (``prompt_error``).
         """
-        if self.is_local_running(conversation_id):
+        from utils.logging import mask_conversation_key
+
+        was_running = self.is_local_running(conversation_id)
+        if was_running:
+            # Mark BEFORE cancelling: the prompt task may unwind and raise; that
+            # exception must be classified as an expected abort, not a failure.
+            self._disconnect_aborted.add(conversation_id)
             self.cancel(conversation_id)
-        return await self.abort_active(conversation_id)
+        aborted = await self.abort_active(conversation_id)
+        if was_running or aborted:
+            logger.info(
+                "Turno abortado por desconexión de la interfaz",
+                extra={
+                    "event": "prompt_aborted",
+                    "reason": "disconnect",
+                    "chat_id_masked": mask_conversation_key(conversation_id),
+                    "aborted_server": aborted,
+                },
+            )
+        return aborted
 
     async def load_server_history(
         self,
@@ -455,17 +547,34 @@ class PromptService:
 
         except Exception as exc:
             elapsed = time.monotonic() - start_time
-            logger.error(
-                "Prompt failed",
-                extra={
-                    "event": "prompt_error",
-                    "chat_id_masked": masked_cid,
-                    "model": model,
-                    "duration_s": round(elapsed, 3),
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                },
-            )
+            if conversation_id in self._disconnect_aborted:
+                # The UI went away and we aborted on purpose. Any exception here
+                # (a dead page rejecting the final edit, the aborted stream, ...)
+                # is an EXPECTED abort, not a prompt failure: log INFO, and keep
+                # ``prompt_error`` for real failures only.
+                logger.info(
+                    "Prompt abortado por desconexión de la interfaz",
+                    extra={
+                        "event": "prompt_aborted",
+                        "reason": "disconnect",
+                        "chat_id_masked": masked_cid,
+                        "model": model,
+                        "duration_s": round(elapsed, 3),
+                        "error_type": type(exc).__name__,
+                    },
+                )
+            else:
+                logger.error(
+                    "Prompt failed",
+                    extra={
+                        "event": "prompt_error",
+                        "chat_id_masked": masked_cid,
+                        "model": model,
+                        "duration_s": round(elapsed, 3),
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    },
+                )
             raise
         else:
             elapsed = time.monotonic() - start_time
@@ -481,6 +590,7 @@ class PromptService:
         finally:
             self._running.pop(conversation_id, None)
             self._cancel.discard(conversation_id)
+            self._disconnect_aborted.discard(conversation_id)
             # The server reports idle (or will after the backend's abort); drop
             # the cached busy flag so the UI does not stay on the stop button.
             self._server_busy.pop(conversation_id, None)

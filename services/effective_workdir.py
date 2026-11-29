@@ -116,6 +116,11 @@ class EffectiveWorkdir:
         self._store = store
         self._catalog = catalog
         self._fallback = fallback
+        # Last mismatch LOGGED per conversation, keyed by the setting+active
+        # paths. One request evaluates the resolver several times (pre-send
+        # reconcile, execution, status/history): the same divergence must not
+        # spam one line per evaluation. Re-armed only when it changes.
+        self._last_mismatch: dict[ConversationKey, tuple[str, str]] = {}
 
     @property
     def fallback(self) -> Path:
@@ -132,16 +137,24 @@ class EffectiveWorkdir:
             mismatch = active_directory is not None and not self._same_path(
                 setting_path, active_directory
             )
-            if mismatch:
-                # Exactly one WARNING per resolve, only on a real divergence.
-                logger.warning(
-                    "Workdir setting diverges from the active session directory",
-                    extra={
-                        "event": "workdir_mismatch",
-                        "setting_workdir": str(setting_path),
-                        "active_session_workdir": str(active_directory),
-                    },
-                )
+            if mismatch and active_directory is not None:
+                # LOG ONCE per (key + paths). The resolver itself can be
+                # evaluated several times per request; re-logging the identical
+                # divergence only adds noise (the log analysis counted ×3 per
+                # action). A changed/cleared mismatch re-arms the warning.
+                signature = (str(setting_path), str(active_directory))
+                if self._last_mismatch.get(key) != signature:
+                    self._last_mismatch[key] = signature
+                    logger.warning(
+                        "Workdir setting diverges from the active session directory",
+                        extra={
+                            "event": "workdir_mismatch",
+                            "setting_workdir": str(setting_path),
+                            "active_session_workdir": str(active_directory),
+                        },
+                    )
+            else:
+                self._last_mismatch.pop(key, None)
             return WorkdirResolution(
                 path=setting_path,
                 source=WorkdirSource.SETTING,
