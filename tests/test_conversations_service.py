@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, cast
 
@@ -81,6 +82,12 @@ class FakeStore:
     async def list_sessions(self, conversation_id: Any) -> list[SessionInfo]:
         return list(self.sessions)
 
+    async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
+        return next((session for session in self.sessions if session.is_active), None)
+
+    async def get_model(self, conversation_id: Any) -> str:
+        return "deepseek/deepseek-flash"
+
     async def create_session(self, conversation_id: Any, name: str) -> SessionInfo:
         info = _session(name)
         self.sessions.append(info)
@@ -124,12 +131,23 @@ class FakeResolver:
         )
 
 
+class FakePromptState:
+    """Minimal ``PromptService.is_running`` double for the sidebar state."""
+
+    def __init__(self, running: bool) -> None:
+        self._running = running
+
+    def is_running(self, conversation_id: Any) -> bool:
+        return self._running
+
+
 def _service(
     agent: FakeAgentSessions,
     store: FakeStore,
     *,
     catalog: FakeCatalog | None = None,
     resolver: FakeResolver | None = None,
+    prompt_service: FakePromptState | None = None,
 ) -> ConversationsService:
     session_service = SessionService(cast(SessionStore, store), catalog=catalog)
     return ConversationsService(
@@ -137,6 +155,7 @@ def _service(
         session_service,
         cast(SessionStore, store),
         effective_workdir=cast(Any, resolver),
+        prompt_service=cast(Any, prompt_service),
     )
 
 
@@ -350,3 +369,79 @@ async def test_messages_delegates_arguments_to_the_agent() -> None:
 
     assert result == expected
     assert agent.message_calls == [{"real_id": "ses_1", "limit": 5, "before": 100}]
+
+
+async def test_messages_wraps_history_failures_in_a_typed_error() -> None:
+    class _ExplodingAgent:
+        async def get_messages(
+            self, real_id: str, limit: int = 50, before: int | None = None
+        ) -> list[Message]:
+            raise RuntimeError("db down")
+
+    with pytest.raises(ConversationHistoryError):
+        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages("ses_1")
+
+
+async def test_messages_logs_the_original_exception_before_wrapping(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """S3: the underlying bug is logged with its traceback, not just masked as 503."""
+
+    class _ExplodingAgent:
+        async def get_messages(
+            self, real_id: str, limit: int = 50, before: int | None = None
+        ) -> list[Message]:
+            raise RuntimeError("db down")
+
+    logger_name = "opencode_bot.swallowed.services.conversations_service"
+    with (
+        caplog.at_level(logging.WARNING, logger=logger_name),
+        pytest.raises(ConversationHistoryError),
+    ):
+        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages("ses_1")
+
+    records = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", "") == "conversation_messages_failed"
+    ]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    # The ORIGINAL exception (not the wrapping ConversationHistoryError) is logged.
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], RuntimeError)
+    assert str(record.exc_info[1]) == "db down"
+
+
+# ── sidebar (O2) ───────────────────────────────────────────────────────
+
+
+async def test_sidebar_composes_the_fused_snapshot_in_one_call() -> None:
+    agent = FakeAgentSessions([_summary("ses_1")])
+    store = FakeStore([_session("mine", "ses_1", is_active=True)])
+
+    snapshot = await _service(
+        agent,
+        store,
+        resolver=FakeResolver("C:/wA"),
+        prompt_service=FakePromptState(True),
+    ).sidebar(conv(42))
+
+    assert [item.real_id for item in snapshot.sessions] == ["ses_1"]
+    assert snapshot.active_real_id == "ses_1"
+    assert snapshot.workdir == str(Path("C:/wA"))
+    assert snapshot.model == "deepseek/deepseek-flash"
+    assert snapshot.state == "running"
+    assert snapshot.profile_name
+
+
+async def test_sidebar_reports_idle_without_a_running_turn() -> None:
+    agent = FakeAgentSessions([_summary("ses_1")])
+    store = FakeStore([_session("mine", "ses_1", is_active=True)])
+
+    snapshot = await _service(
+        agent, store, prompt_service=FakePromptState(False)
+    ).sidebar(conv(42))
+
+    assert snapshot.state == "idle"

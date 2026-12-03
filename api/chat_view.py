@@ -1,0 +1,187 @@
+"""API ``ChatView`` / ``ProgressHandle`` adapters (task 6.1 / R-TURN-08).
+
+The core ``PromptService`` delivers through the frontend-agnostic ``ChatView``
+port (``services.chat_view``). The API does not own a connection: a turn is
+property of ``PromptService`` and continues after the SSE subscriber goes away
+(O9, R-RES-05). So instead of writing to the HTTP response, these adapters write
+to the conversation's durable :class:`~api.sse.ConversationEventSink`, and the
+SSE router merely *reads* that sink.
+
+Mapping (design §1/§3):
+
+* ``start_progress()``  -> ``turn.started``
+* ``handle.update()``   -> ``turn.progress`` (coalesced, tail-only)
+* ``view.send()``       -> ``turn.text`` (discrete final text)
+* ``handle.finish()``   -> ``turn.completed``
+* ``handle.error()``    -> ``turn.cancelled`` when the text is the cancellation
+                           copy, else ``turn.error``
+
+``send`` returns ``True`` as soon as the text is buffered in the sink (G4): the
+APK always receives it through the stream/replay, so there is no partial WiFi
+delivery to report.
+
+Importing this module never pulls in ``flet``/``telegram``: it only depends on
+the core seam and the transport-only sink.
+"""
+
+from __future__ import annotations
+
+import time
+
+from api.metrics import MetricsRegistry
+from api.sse import ConversationEventSink
+from services.chat_view import CoreStrings, ProgressHandle
+from services.conversation import ConversationKey
+from utils.logging import (
+    client_id_var,
+    get_module_logger,
+    mask_conversation_key,
+    request_id_var,
+)
+
+logger = get_module_logger(__name__)
+
+#: Map a terminal SSE event type to its ``prompt_total`` outcome label.
+_TERMINAL_OUTCOME = {
+    "turn.completed": "completed",
+    "turn.cancelled": "cancelled",
+    "turn.error": "error",
+}
+
+#: API-owned copy. The APK renders its own UI, so these are neutral fallbacks
+#: that only appear inside the event payloads (never as user-facing prose).
+API_STRINGS = CoreStrings(
+    processing="processing",
+    processing_elapsed="processing ({elapsed}s)",
+    cancelled="cancelled",
+    completed="completed",
+    completed_no_output="completed",
+    error="error: {error}",
+    error_code="error ({code})",
+    error_code_no_output="error ({code})",
+    delivery_failed="delivery failed",
+    permission_not_accepted="permission not accepted",
+    permission_not_accepted_notice="permission not accepted",
+    new_session="new session {name}",
+)
+
+
+class ApiChatView:
+    """A ``ChatView`` that writes turn events to the conversation sink."""
+
+    source_label = "API"
+    strings = API_STRINGS
+
+    def __init__(
+        self,
+        conversation: ConversationKey,
+        turn_id: str,
+        sink: ConversationEventSink,
+        *,
+        session_id: str | None = None,
+        metrics: MetricsRegistry | None = None,
+    ) -> None:
+        self.conversation = conversation
+        self.turn_id = turn_id
+        self.session_id = session_id
+        self._sink = sink
+        self._metrics = metrics
+        self._started_at: float | None = None
+
+    async def send(self, text: str) -> bool:
+        """Buffer ``text`` as a discrete ``turn.text`` event (G4)."""
+        self.emit_text(text)
+        return True
+
+    async def start_progress(self) -> ProgressHandle:
+        """Mark the turn busy, emit ``turn.started`` and return the handle."""
+        self._started_at = time.monotonic()
+        self._sink.begin_turn()
+        self.emit("turn.started", {})
+        self._log_turn("turn_started")
+        return ApiProgressHandle(self)
+
+    # -- emission helpers (also used by the progress handle) ---------------
+
+    def emit(self, event_type: str, payload: dict[str, object]) -> None:
+        """Append a discrete event for this turn to the conversation sink."""
+        self._sink.append(
+            event_type,
+            payload,
+            turn_id=self.turn_id,
+            session_id=self.session_id,
+        )
+
+    def emit_text(self, text: str) -> None:
+        """Append the final assistant text as a discrete ``turn.text``."""
+        self.emit("turn.text", {"text": text})
+
+    def emit_progress(self, text: str) -> None:
+        """Overwrite the coalesced progress slot (last update wins)."""
+        self._sink.update_progress(
+            {"text": text, "coalesced": True},
+            turn_id=self.turn_id,
+            session_id=self.session_id,
+        )
+
+    def finish_turn(self, event_type: str, payload: dict[str, object]) -> None:
+        """Emit a terminal event, mark the conversation idle and record metrics."""
+        self._sink.end_turn()
+        self.emit(event_type, payload)
+        outcome = _TERMINAL_OUTCOME.get(event_type)
+        if self._metrics is not None and outcome is not None:
+            elapsed = (
+                None if self._started_at is None else time.monotonic() - self._started_at
+            )
+            self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
+        self._log_turn("turn_finished", extra={"terminal_event": event_type})
+
+    def _log_turn(self, event: str, *, extra: dict[str, object] | None = None) -> None:
+        """Log a turn lifecycle line with request_id, client_id, conv and session."""
+        fields: dict[str, object] = {
+            "event": event,
+            "request_id": request_id_var.get(),
+            "client_id": client_id_var.get(),
+            "chat_id_masked": mask_conversation_key(str(self.conversation)),
+            "session_id": self.session_id,
+            "turn_id": self.turn_id,
+        }
+        if extra:
+            fields.update(extra)
+        logger.info("turn lifecycle", extra=fields)
+
+
+class ApiProgressHandle:
+    """``ProgressHandle`` backed by the conversation sink.
+
+    The core only knows ``update``/``finish``/``error``; the handle owns the
+    mapping to the SSE vocabulary and makes the terminal idempotent (a second
+    terminal call is ignored so the sink never records two outcomes).
+    """
+
+    def __init__(self, view: ApiChatView) -> None:
+        self._view = view
+        self._terminal = False
+
+    async def update(self, text: str) -> None:
+        if self._terminal:
+            return
+        self._view.emit_progress(text)
+
+    async def finish(self, text: str) -> None:
+        self._finish("turn.completed", {"text": text})
+
+    async def error(self, text: str) -> None:
+        # The core signals cancellation through ``error(strings.cancelled)``;
+        # every other ``error`` is a real failure (hard error, delivery failed,
+        # permission-not-accepted).
+        if text == self._view.strings.cancelled:
+            self._finish("turn.cancelled", {"text": text})
+        else:
+            self._finish("turn.error", {"kind": "turn_error", "detail": text})
+
+    def _finish(self, event_type: str, payload: dict[str, object]) -> None:
+        if self._terminal:
+            return
+        self._terminal = True
+        self._view.finish_turn(event_type, payload)

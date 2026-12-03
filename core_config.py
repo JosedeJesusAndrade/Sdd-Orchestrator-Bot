@@ -242,3 +242,98 @@ INTERNAL_SUBPROCESS_TIMEOUT = 10  # seconds for opencode session list / db queri
 
 # DB schema exploration at startup (bot.py). False by default; set EXPLORE_DB=1.
 EXPLORE_DB = os.getenv("EXPLORE_DB", "").lower() in ("1", "true", "yes")
+
+
+# ─── API knobs (bot-api change, Phase 1) ───────────────────────────────
+# Defensive parsing: an invalid value falls back to its default and logs a WARN.
+# Importing this module NEVER raises ``SystemExit`` because of these knobs — the
+# frontend-agnostic import contract (see the module docstring) forbids it.
+_TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
+_FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def _warn_invalid_env(name: str, raw: object, default: object) -> None:
+    """Log a WARN for an unparseable env value that is falling back to default."""
+    logger.warning(
+        "Invalid %s value %r; using default %r.",
+        name,
+        raw,
+        default,
+        extra={
+            "event": "config_invalid_default",
+            "config_key": name,
+            "raw_value": raw,
+            "default_value": default,
+        },
+    )
+
+
+def _flag(raw: str | None, default: bool = False) -> bool:
+    """Parse a boolean-ish env value; unknown/empty values fall back to default."""
+    if raw is None or raw.strip() == "":
+        return default
+    normalized = raw.strip().lower()
+    if normalized in _TRUE_VALUES:
+        return True
+    if normalized in _FALSE_VALUES:
+        return False
+    _warn_invalid_env("flag", raw, default)
+    return default
+
+
+def _int(raw: str | None, default: int) -> int:
+    """Parse an int env value; unparseable values fall back to default."""
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        _warn_invalid_env("int", raw, default)
+        return default
+
+
+def _float(raw: str | None, default: float) -> float:
+    """Parse a float env value; unparseable values fall back to default."""
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        _warn_invalid_env("float", raw, default)
+        return default
+
+
+def _csv(raw: str | None, default: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Parse a comma-separated list, dropping blanks; empty input uses default."""
+    if raw is None or raw.strip() == "":
+        return default
+    parts = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return parts or default
+
+
+#: Master switch for the HTTP/SSE API. OFF by default (opt-in).
+API_ENABLED = _flag(os.getenv("API_ENABLED", ""))
+#: Bind address. Loopback by default; TLS terminates at a reverse proxy.
+API_HOST = os.getenv("API_HOST", "127.0.0.1")
+#: Bind port.
+API_PORT = _int(os.getenv("API_PORT"), 8000)
+#: CORS allow-list (browser fallback only); empty by default.
+API_CORS_ORIGINS = _csv(os.getenv("API_CORS_ORIGINS", ""))
+#: Pairing code time-to-live, seconds (D-SPEC-02).
+API_PAIRING_TTL = _int(os.getenv("API_PAIRING_TTL"), 300)
+#: SQLite path for the device token store.
+API_TOKENS_PATH = os.getenv("API_TOKENS_PATH", "data/api_tokens.db")
+#: SSE heartbeat interval, seconds (D-SPEC-03: 15-25 recommended).
+API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)
+#: Ring-buffer capacity of discrete events per conversation.
+API_SSE_MAX_BUFFER = _int(os.getenv("API_SSE_MAX_BUFFER"), 256)
+#: SSE client retry/backoff hint, milliseconds.
+API_SSE_RETRY_MS = _int(os.getenv("API_SSE_RETRY_MS"), 3000)
+#: Opt-in ``?access_token=`` fallback for browsers; OFF by default (ADR-4).
+API_SSE_ALLOW_QUERY_TOKEN = _flag(os.getenv("API_SSE_ALLOW_QUERY_TOKEN", ""))
+#: Generic request timeout, seconds.
+API_REQUEST_TIMEOUT = _float(os.getenv("API_REQUEST_TIMEOUT"), 30.0)
+#: Idempotency window for ``client_msg_id``, seconds (D-SPEC-05).
+API_IDEMPOTENCY_WINDOW = _float(os.getenv("API_IDEMPOTENCY_WINDOW"), 600.0)
+#: Single-process lock path (G8).
+API_LOCK_PATH = os.getenv("API_LOCK_PATH", "sessions.json.lock")

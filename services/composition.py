@@ -233,6 +233,7 @@ def build_prompt_stack(
         session_service,
         session_store,
         effective_workdir=effective_workdir,
+        prompt_service=prompt_service,
     )
 
     git_runner, gh_runner = default_runners()

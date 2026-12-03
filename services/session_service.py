@@ -58,6 +58,15 @@ logger = get_module_logger(__name__)
 _SESSION_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,30}$")
 
 
+def is_valid_session_name(name: str) -> bool:
+    """Return whether ``name`` satisfies the adopt/create naming rule.
+
+    Single source of truth for the ``^[a-zA-Z0-9_-]{1,30}$`` invariant so the
+    API edge, ``adopt`` and any future caller cannot diverge.
+    """
+    return _SESSION_NAME_PATTERN.fullmatch(name) is not None
+
+
 def _ms_to_iso(value: object) -> str | None:
     """Convert an epoch-millisecond value to ISO 8601 UTC, best-effort."""
     if value is None or isinstance(value, bool):
@@ -476,7 +485,7 @@ class SessionService:
             SessionNotDiscoveredError: if ``real_id`` is unknown to OpenCode.
             SessionExistsError: if ``name`` is already used for this chat.
         """
-        if not _SESSION_NAME_PATTERN.match(name):
+        if not is_valid_session_name(name):
             raise InvalidSessionNameError(name)
 
         if self._catalog is not None:

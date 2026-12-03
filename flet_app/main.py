@@ -52,7 +52,6 @@ from flet_app.ui_strings import TOAST_COMING_SOON  # noqa: E402
 from services.composition import build_prompt_stack  # noqa: E402
 from services.frontend_gate import (  # noqa: E402
     AllowAllGate,
-    authorize_request,
     finish_request,
 )
 from services.prompt_service import PromptAlreadyRunningError  # noqa: E402
@@ -384,44 +383,47 @@ async def main(page: ft.Page) -> None:
         if not text:
             return
 
-        # Same shared helper as ``@authorized``: request id + entry log +
-        # gate policy (the Flet gate is AllowAllGate: physical access).
-        if not authorize_request(gate, CONVERSATION_ID, "flet_on_send"):
-            await view.send("⛔ No autorizado.")
-            return
-
-        # Resilience: derive the busy state from the SERVER before sending. A
-        # stale busy turn (no local task) is aborted here, so the new prompt is
-        # never silently queued behind an orphan. If the server is genuinely
-        # busy, tell the user instead of freezing.
-        reconciled = await core.prompt_service.reconcile(CONVERSATION_ID)
-        notice = busy_notice(reconciled)
-        if notice is not None:
-            chat.composer.field.value = text
-            chat.composer.set_running(True)
-            page.update()
-            await view.send(notice)
-            return
-
         started = time.monotonic()
         try:
+            # Clear the composer and show the user bubble BEFORE the turn so the
+            # assistant placeholder (created inside ``execute``) lands below it.
             chat.composer.field.value = ""
             chat.composer.set_busy(True)
             chat.composer.set_running(True)
             page.update()
-
             await view.send(text, role="user")
 
+            # G2: ONE shared path for authorize → reconcile → busy-guard →
+            # execute. ``submit`` runs it inline (background=False), so the Flet
+            # flow keeps awaiting the turn exactly like before.
             try:
-                await core.prompt_service.execute(
-                    conversation_id=CONVERSATION_ID,
-                    prompt_text=text,
-                    view=view,
+                result = await core.prompt_service.submit(
+                    CONVERSATION_ID,
+                    text,
+                    view,
+                    gate=gate,
+                    handler="flet_on_send",
                 )
             except PromptAlreadyRunningError:
                 await view.send("⏳ Ya hay un prompt en ejecución.")
+                result = None
             except Exception as exc:
                 await view.send(f"❌ Error inesperado: `{exc}`")
+                result = None
+
+            if result is not None and not result.accepted:
+                # A genuinely busy session keeps the old notice and restores the
+                # unsent text; a denial (AllowAllGate never denies) is reported.
+                if result.busy and result.reconcile is not None:
+                    notice = busy_notice(result.reconcile)
+                    chat.composer.field.value = text
+                    chat.composer.set_running(True)
+                    page.update()
+                    if notice is not None:
+                        await view.send(notice)
+                elif not result.busy:
+                    chat.composer.field.value = text
+                    await view.send("⛔ No autorizado.")
         finally:
             chat.composer.set_busy(False)
             chat.composer.set_running(False)

@@ -1,0 +1,142 @@
+"""``create_app`` — the FastAPI application factory (R-API-01 / R-API-05).
+
+Builds the FastAPI app around an injected ``CoreStack``: a lifespan hook exposes
+shared state on ``app.state``, the full error-handler set is installed, and the
+Phase 3 auth plumbing (token store + pairing registry) is attached before the
+routers are mounted. Importing this module never pulls in ``flet``/``telegram``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import cast
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+from api.config import ApiSettings
+from api.errors import install_exception_handlers
+from api.idempotency import IdempotencyStore
+from api.metrics import MetricsRegistry
+from api.middleware import RequestContextMiddleware
+from api.pairing import PairingStore
+from api.permission_presenter import ApiPermissionPresenter, SessionConvIndex
+from api.routers.conversations import router as conversations_router
+from api.routers.events import router as events_router
+from api.routers.health import router as health_router
+from api.routers.metrics import router as metrics_router
+from api.routers.models import router as models_router
+from api.routers.pairing import router as pairing_router
+from api.routers.permissions import router as permissions_router
+from api.routers.prompts import router as prompts_router
+from api.routers.sessions import router as sessions_router
+from api.routers.settings import router as settings_router
+from api.routers.status import router as status_router
+from api.routers.workdir import router as workdir_router
+from api.sse import EventBroker
+from api.tokens import TokenStore
+from services.composition import CoreStack
+
+API_TITLE = "SDD Orchestrator Bot API"
+API_VERSION = "1"
+
+#: FastAPI's default JSON media type omits the charset; R-API-05 requires it.
+_JSON_MEDIA_TYPE = "application/json; charset=utf-8"
+
+
+class _Utf8JSONResponse(JSONResponse):
+    """JSON response carrying the exact ``application/json; charset=utf-8``."""
+
+    media_type = _JSON_MEDIA_TYPE
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Expose shared state to the dependency layer for the app's lifetime."""
+    # ``create_app`` always installs a broker; keep this fallback so a manually
+    # built app never trips ``get_broker`` with an AttributeError.
+    if not hasattr(app.state, "broker"):
+        app.state.broker = EventBroker()
+    if not hasattr(app.state, "session_conv_index"):
+        app.state.session_conv_index = SessionConvIndex()
+    # Register the permission presenter once per app: the core router broadcasts
+    # every request to it, and it routes to the SSE sink via the index (task 6.2).
+    if getattr(app.state, "permission_presenter", None) is None:
+        core = getattr(app.state, "core", None)
+        permission_router = getattr(core, "permission_router", None)
+        add_presenter = getattr(permission_router, "add_presenter", None)
+        if callable(add_presenter):
+            presenter = ApiPermissionPresenter(
+                cast(EventBroker, app.state.broker),
+                cast(SessionConvIndex, app.state.session_conv_index),
+                metrics=cast(MetricsRegistry | None, getattr(app.state, "metrics", None)),
+            )
+            add_presenter(presenter)
+            app.state.permission_presenter = presenter
+    yield
+
+
+def create_app(
+    core: CoreStack,
+    settings: ApiSettings | None = None,
+    *,
+    broker: EventBroker | None = None,
+    token_store: TokenStore | None = None,
+    pairing: PairingStore | None = None,
+    idempotency: IdempotencyStore | None = None,
+    session_conv_index: SessionConvIndex | None = None,
+    metrics: MetricsRegistry | None = None,
+) -> FastAPI:
+    """Build the FastAPI app around an existing core graph.
+
+    ``settings`` defaults to the values parsed by :mod:`core_config`. ``broker``,
+    ``token_store``, ``pairing`` and ``session_conv_index`` are injectable so tests
+    can supply deterministic collaborators; by default the token store is created
+    lazily (no disk access at construction) at ``settings.tokens_path`` and the
+    pairing registry is sized from ``settings.pairing_ttl``.
+    """
+    resolved = settings if settings is not None else ApiSettings.from_config()
+    store = token_store if token_store is not None else TokenStore(resolved.tokens_path)
+    pairing_store = (
+        pairing if pairing is not None else PairingStore(store, ttl=resolved.pairing_ttl)
+    )
+    registry = metrics if metrics is not None else MetricsRegistry()
+    app = FastAPI(
+        title=API_TITLE,
+        version=API_VERSION,
+        lifespan=_lifespan,
+        default_response_class=_Utf8JSONResponse,
+    )
+    app.state.core = core
+    app.state.settings = resolved
+    app.state.metrics = registry
+    app.state.broker = (
+        broker if broker is not None else EventBroker(max_buffer=resolved.sse_max_buffer)
+    )
+    app.state.token_store = store
+    app.state.pairing = pairing_store
+    app.state.idempotency = (
+        idempotency
+        if idempotency is not None
+        else IdempotencyStore(window=resolved.idempotency_window)
+    )
+    app.state.session_conv_index = (
+        session_conv_index if session_conv_index is not None else SessionConvIndex()
+    )
+    app.state.permission_presenter = None
+    install_exception_handlers(app)
+    app.add_middleware(RequestContextMiddleware, metrics=registry)
+    app.include_router(pairing_router, prefix="/v1")
+    app.include_router(events_router, prefix="/v1")
+    app.include_router(health_router, prefix="/v1")
+    app.include_router(conversations_router, prefix="/v1")
+    app.include_router(sessions_router, prefix="/v1")
+    app.include_router(prompts_router, prefix="/v1")
+    app.include_router(permissions_router, prefix="/v1")
+    app.include_router(models_router, prefix="/v1")
+    app.include_router(status_router, prefix="/v1")
+    app.include_router(workdir_router, prefix="/v1")
+    app.include_router(settings_router, prefix="/v1")
+    app.include_router(metrics_router)
+    return app

@@ -9,6 +9,9 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "openai>=1.0.0",
     "httpx>=0.28",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]
@@ -24,6 +27,8 @@ gui = [
 
 [tool.setuptools]
 packages = [
+    "api",
+    "api.routers",
     "formatting",
     "flet_app",
     "flet_app.components",
@@ -41,7 +46,7 @@ packages = [
     "tmp",
     "utils",
 ]
-py-modules = ["bot", "core_config", "telegram_config", "get_chat_id"]
+py-modules = ["api_main", "bot", "core_config", "telegram_config", "get_chat_id"]
 
 [tool.ruff]
 target-version = "py311"

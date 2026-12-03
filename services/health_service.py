@@ -55,6 +55,11 @@ class HealthService:
         self._store = session_store
         self._start_time = start_time
 
+    @property
+    def version(self) -> str:
+        """Public project-version seam (O7): no store/engine access required."""
+        return self._read_version()
+
     async def snapshot(
         self,
         conversation_id: ConversationKey,

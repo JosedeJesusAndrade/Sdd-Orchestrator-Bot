@@ -93,11 +93,30 @@ class PermissionRouter:
         self._presenters = list(presenters)
         self._timeout = timeout
         self._pending: dict[str, asyncio.Future[PermissionDecision]] = {}
+        # The full request per id, kept while it waits for a decision. Populated
+        # with the Future and cleaned in ``finally`` so ``pending_requests`` can
+        # hand the open requests to ``GET /v1/permissions`` (G5, R-PERM-03).
+        self._requests: dict[str, PermissionRequest] = {}
 
     @property
     def pending_count(self) -> int:
         """Number of requests still waiting for a decision."""
         return len(self._pending)
+
+    def pending_requests(self) -> tuple[PermissionRequest, ...]:
+        """Requests still open (G5): Future exists and has not settled.
+
+        A resolved request leaves ``_pending`` immediately (``resolve_from_ui``)
+        and a timed-out/cancelled one is dropped in ``finally``; either way its
+        Future is gone or ``done()``, so it is excluded here. ``GET
+        /v1/permissions`` uses this so a client that reconnected can recover the
+        permissions that are still unanswered (R-PERM-03/05).
+        """
+        return tuple(
+            request
+            for request_id, request in self._requests.items()
+            if (future := self._pending.get(request_id)) is not None and not future.done()
+        )
 
     def add_presenter(self, presenter: PermissionPresenter) -> None:
         """Register a frontend adapter (Phase 4/5 wiring)."""
@@ -161,6 +180,7 @@ class PermissionRouter:
         loop = asyncio.get_running_loop()
         future: asyncio.Future[PermissionDecision] = loop.create_future()
         self._pending[request.id] = future
+        self._requests[request.id] = request
         show_task = asyncio.create_task(self._show_all(request))
         try:
             if self._timeout <= 0:
@@ -254,6 +274,7 @@ class PermissionRouter:
             return decision
         finally:
             self._pending.pop(request.id, None)
+            self._requests.pop(request.id, None)
             if not show_task.done():
                 # Do not cancel a half-sent UI message; let the broadcast end
                 # on its own (presenters are expected to be quick).

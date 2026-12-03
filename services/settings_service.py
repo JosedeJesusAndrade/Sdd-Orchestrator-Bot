@@ -97,6 +97,18 @@ class InvalidProviderError(InvalidSettingValueError):
         super().__init__(provider)
 
 
+class InvalidModelError(InvalidSettingValueError):
+    """Raised when a ``model`` value is not offered by the catalog (O1).
+
+    Mirrors :class:`InvalidProviderError`: catalog membership is validated in the
+    service, not the transport, so every caller gets the same rule.
+    """
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(model)
+
+
 @dataclass(frozen=True)
 class ChatSettings:
     """Fully resolved per-chat configuration (defaults applied)."""
@@ -150,8 +162,9 @@ class SettingsService:
     async def set(self, conversation_id: ConversationKey, key: str, raw_value: str) -> str | int:
         """Validate and persist one setting, returning the stored value.
 
-        ``model`` values go through alias resolution; ``timeout`` must be an
-        integer number of seconds in ``(0, 86400]``; ``workdir`` is delegated to
+        ``model`` values go through alias resolution AND catalog membership
+        validation (mirroring ``provider``); ``timeout`` must be an integer
+        number of seconds in ``(0, 86400]``; ``workdir`` is delegated to
         ``WorkdirService.select``; ``provider`` is validated against the model
         catalog (tolerated when degraded).
 
@@ -166,9 +179,7 @@ class SettingsService:
         # update the inert ``settings.model`` mirror while prompts keep
         # reading the top-level key, so ``/config model`` had no effect.
         if key == "model":
-            model = resolve_model(raw_value)
-            await self._store.set_model(conversation_id, model)
-            return model
+            return await self._set_model(conversation_id, raw_value)
 
         if key == "workdir":
             return await self._set_workdir(conversation_id, raw_value)
@@ -204,6 +215,23 @@ class SettingsService:
         if isinstance(result, WorkdirFailure):
             raise InvalidWorkdirError(result.kind, result.path, result.detail)
         return str(result.path)
+
+    async def _set_model(self, conversation_id: ConversationKey, raw_value: str) -> str:
+        """Resolve the alias, validate catalog membership, then persist (O1).
+
+        Validation mirrors :meth:`_set_provider`: an unknown model is rejected
+        unless the catalog is degraded or empty, and the check lives here so any
+        caller of ``set`` — not just the API transport — gets the same rule.
+        """
+        model = resolve_model(raw_value)
+        if self._model_catalog is not None:
+            snapshot = await self._model_catalog.list(conversation_id)
+            known = {option.id for option in snapshot.options}
+            if not snapshot.degraded and known and model not in known:
+                raise InvalidModelError(raw_value)
+
+        await self._store.set_model(conversation_id, model)
+        return model
 
     async def _set_provider(self, conversation_id: ConversationKey, raw_value: str) -> str:
         """Validate against the catalog's provider ids; tolerate degradation."""

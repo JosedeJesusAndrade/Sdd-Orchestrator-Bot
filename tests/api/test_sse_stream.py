@@ -1,0 +1,211 @@
+"""SSE generator framing, replay/resync and fake-clock heartbeat (task 2.8)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, cast
+
+from api.sse import ConversationEventSink, Subscription, event_stream
+
+_HB = re.compile(r"^: hb \d+\n\n$")
+
+
+class FakeClock:
+    """Deterministic monotonic clock; ``sleep`` advances time instantly."""
+
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def time(self) -> float:
+        return self.value
+
+    async def sleep(self, delay: float) -> None:
+        self.value += delay
+
+
+def _data(frame: str) -> dict[str, Any]:
+    for line in frame.splitlines():
+        if line.startswith("data: "):
+            return cast(dict[str, Any], json.loads(line[len("data: ") :]))
+    raise AssertionError(f"frame has no data line: {frame!r}")
+
+
+async def _next(agen: Any) -> str:
+    return await anext(agen)
+
+
+async def test_stream_emits_retry_then_hello() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        assert await _next(agen) == "retry: 3000\n\n"
+        hello = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert hello["type"] == "hello"
+    assert hello["v"] == 1
+    assert hello["conversation"] == "api:abc"
+    assert hello["payload"] == {
+        "conversation": "api:abc",
+        "heartbeat_s": 20.0,
+        "retry_ms": 3000,
+    }
+
+
+async def test_stream_replays_events_after_last_event_id() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.append("turn.started", {})
+    sink.append("turn.text", {"i": 1})
+    sink.append("turn.completed", {})
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=1,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        frames = [await _next(agen) for _ in range(4)]
+    finally:
+        await agen.aclose()
+
+    assert frames[0] == "retry: 3000\n\n"
+    assert _data(frames[1])["type"] == "hello"
+    replayed = [_data(frame) for frame in frames[2:]]
+    assert [event["event_id"] for event in replayed] == [2, 3]
+    assert replayed[-1]["type"] == "turn.completed"
+
+
+async def test_stream_emits_resync_for_unknown_id() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.append("turn.started", {})
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=999,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        resync = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert resync["type"] == "resync"
+    assert resync["payload"] == {"reason": "unknown", "last_event_id": 999}
+
+
+async def test_stream_emits_live_progress_once_per_version() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        sink.update_progress({"text": "working"})
+        progress = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert progress["type"] == "turn.progress"
+    assert progress["payload"] == {"text": "working"}
+
+
+async def test_stream_emits_heartbeat_on_fake_clock() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        heartbeat = await _next(agen)
+    finally:
+        await agen.aclose()
+
+    assert _HB.match(heartbeat) is not None
+    assert clock.value >= 20.0
+
+
+async def test_stream_emits_backpressure_resync() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    subscription.needs_resync = True
+    subscription.resync_reason = "backpressure"
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        resync = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert resync["type"] == "resync"
+    assert resync["payload"]["reason"] == "backpressure"
+    assert subscription.needs_resync is False
+
+
+async def test_stream_closes_subscription_on_exit() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = Subscription("api:abc")
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    await _next(agen)
+    await agen.aclose()
+    assert subscription.closed is True

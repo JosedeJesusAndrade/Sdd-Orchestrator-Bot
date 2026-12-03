@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from core_config import OPENCODE_TIMEOUT, PROGRESS_UPDATE_INTERVAL
 from services.agent_sessions import Message, MessagePart
 from services.effective_workdir import env_fallback_workdir
+from services.frontend_gate import authorize_request
 from utils.logging import get_module_logger, log_exception
 
 if TYPE_CHECKING:
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from services.ai_provider_factory import ProviderFactoryPort
     from services.chat_view import ChatView, ConversationKey, CoreStrings, ProgressHandle
     from services.effective_workdir import EffectiveWorkdir
+    from services.frontend_gate import FrontendGate
     from services.opencode_server.client import OpenCodeServerClient
     from services.session_service import SessionService
     from services.session_store import SessionInfo, SessionStorePort
@@ -87,6 +89,24 @@ class ReconcileResult:
     server_status: str | None = None
     aborted_stale: bool = False
     busy: bool = False
+
+
+@dataclass(frozen=True)
+class SubmissionResult:
+    """Outcome of :meth:`PromptService.submit` (G2, R-CORE-01).
+
+    ``accepted`` is False when the gate denied the request or the session is
+    genuinely busy after reconciliation. ``busy`` distinguishes the busy case
+    from a denial so a frontend can keep its existing busy-notice behavior;
+    ``reconcile`` carries that server truth so the copy stays identical.
+    """
+
+    accepted: bool
+    busy: bool = False
+    session_id: str | None = None
+    server_status: str | None = None
+    aborted_stale: bool = False
+    reconcile: ReconcileResult | None = None
 
 
 class PromptService:
@@ -168,6 +188,83 @@ class PromptService:
     def is_local_running(self, conversation_id: ConversationKey) -> bool:
         """True only when THIS process owns a live task for the conversation."""
         return conversation_id in self._running
+
+    async def submit(
+        self,
+        conversation_id: ConversationKey,
+        prompt_text: str,
+        view: ChatView,
+        *,
+        gate: FrontendGate | None = None,
+        handler: str = "submit",
+        background: bool = False,
+    ) -> SubmissionResult:
+        """Single entry point: authorize → reconcile → busy-guard → execute.
+
+        Encapsulates the whole pre-send sequence so every frontend shares ONE
+        path (G2, R-CORE-01) instead of duplicating it. Flet calls this with
+        ``background=False`` and awaits the turn; the API uses
+        ``background=True`` so ``execute`` runs as its own task and the caller
+        can answer ``202`` before the turn finishes.
+
+        The busy-guard runs AFTER ``reconcile`` (which hard-cleans an orphaned
+        turn) and BEFORE any execution, so a genuinely busy session is rejected
+        instead of silently queued (R-TURN-02/03).
+        """
+        if gate is not None and not authorize_request(gate, conversation_id, handler):
+            return SubmissionResult(accepted=False)
+
+        result = await self.reconcile(conversation_id)
+        if result.busy:
+            return SubmissionResult(
+                accepted=False,
+                busy=True,
+                session_id=result.session_id,
+                server_status=result.server_status,
+                aborted_stale=result.aborted_stale,
+                reconcile=result,
+            )
+
+        reconciled = SubmissionResult(
+            accepted=True,
+            session_id=result.session_id,
+            server_status=result.server_status,
+            aborted_stale=result.aborted_stale,
+            reconcile=result,
+        )
+
+        if not background:
+            await self.execute(conversation_id, prompt_text, view)
+            return reconciled
+
+        task = asyncio.create_task(
+            self.execute(conversation_id, prompt_text, view)
+        )
+        # Register BEFORE the task starts so ``is_running``/``cancel`` see it
+        # immediately. ``execute`` recognizes its own task (identity check) and
+        # does not treat this pre-registration as a double execution.
+        self._running[conversation_id] = task
+
+        def _on_done(done: asyncio.Task[Any]) -> None:
+            self._clear_background_task(conversation_id, done)
+
+        task.add_done_callback(_on_done)
+        return reconciled
+
+    def _clear_background_task(
+        self, conversation_id: ConversationKey, task: asyncio.Task[Any]
+    ) -> None:
+        """Consume a background task outcome and drop a stale registration.
+
+        ``execute`` already pops ``_running`` in its ``finally``; this is the
+        safety net for a failure that happens before that block (a store error)
+        and it retrieves the exception so asyncio never warns about an
+        un-awaited task.
+        """
+        if self._running.get(conversation_id) is task:
+            self._running.pop(conversation_id, None)
+        if not task.cancelled():
+            task.exception()
 
     async def reconcile(self, conversation_id: ConversationKey) -> ReconcileResult:
         """Reconcile the local state with the SERVER's session status.
@@ -455,7 +552,8 @@ class PromptService:
         """
         from utils.logging import mask_conversation_key
 
-        if conversation_id in self._running:
+        current = asyncio.current_task()
+        if conversation_id in self._running and self._running[conversation_id] is not current:
             raise PromptAlreadyRunningError(f"Chat {conversation_id} already has a running prompt")
 
         masked_cid = mask_conversation_key(conversation_id)

@@ -15,7 +15,6 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-import nest_asyncio
 from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
     Application,
@@ -26,6 +25,8 @@ from telegram.ext import (
     filters,
 )
 
+from api import main as api_main
+from api.config import API_ENABLED, API_HOST, API_LOCK_PATH, API_PORT
 from core_config import (
     DEFAULT_MODEL,
     EXPLORE_DB,
@@ -74,7 +75,11 @@ from handlers.permissions import permission_callback  # noqa: E402
 from handlers.sessions import session_command  # noqa: E402
 from opencode.client import query_opencode_db  # noqa: E402
 from persistence.sessions import fetch_opencode_sessions  # noqa: E402
-from services.composition import build_prompt_stack  # noqa: E402
+from services.composition import CoreStack, build_prompt_stack  # noqa: E402
+from services.process_guard import (  # noqa: E402
+    SessionStoreLockedError,
+    SingleProcessGuard,
+)
 from services.server_lifecycle import (  # noqa: E402
     log_startup_failure,
     start_server_or_exit,
@@ -319,6 +324,31 @@ def build_application() -> Application[Any, Any, Any, Any, Any, Any]:
     return application
 
 
+def _start_api(core: CoreStack) -> asyncio.Task[None] | None:
+    """Start the embedded HTTP/SSE API on the CURRENT loop iff enabled (7.2).
+
+    ``API_ENABLED`` is OFF by default, so with the default configuration this is
+    a no-op and PTB behaves exactly as before. When enabled, uvicorn runs as an
+    ``asyncio.Task`` on the same loop as the bot (O12, R-RES-01).
+    """
+    if not API_ENABLED:
+        logger.info("Embedded API disabled", extra={"event": "api_disabled"})
+        return None
+    logger.info(
+        "Starting embedded API on the bot loop",
+        extra={"event": "api_start", "host": API_HOST, "port": API_PORT},
+    )
+    return api_main.install_api_on_loop(core)
+
+
+async def _stop_api(api_task: asyncio.Task[None] | None) -> None:
+    """Cancel and await the embedded API task on shutdown (task 7.2)."""
+    if api_task is None:
+        return
+    await api_main.stop_api(api_task)
+    logger.info("Embedded API stopped", extra={"event": "api_stop"})
+
+
 async def run_bot() -> None:
     """Run the bot with proper signal handling for clean shutdown.
 
@@ -339,11 +369,31 @@ async def run_bot() -> None:
     await app.initialize()
     await app.start()
 
+    # ── Single-process guard (Phase 7 / G8, R-RES-02) ──
+    # Acquire BEFORE building the core, because constructing the SessionStore is
+    # the first touch of sessions.json. A second process (bot.py + api_main.py)
+    # gets a clean ``session_store_locked`` failure instead of corrupting state.
+    guard = SingleProcessGuard(API_LOCK_PATH)
+    try:
+        guard.acquire()
+    except SessionStoreLockedError as exc:
+        logger.critical(
+            str(exc),
+            extra={"event": "session_store_locked", "lock_path": API_LOCK_PATH},
+        )
+        await app.stop()
+        await app.shutdown()
+        raise SystemExit(1) from None
+
     # ── Build the shared, frontend-agnostic core graph ──
     # Composition root extracted to services/composition.py (Fase A): a second
     # frontend (Flet) reuses this EXACT wiring. start_time now lives in
     # CoreStack so both frontends share uptime semantics.
     core = build_prompt_stack()
+
+    # ── Embedded HTTP/SSE API on the SAME loop (Phase 7 / O12, R-RES-01) ──
+    # OFF by default; when enabled, uvicorn runs as a task next to PTB.
+    api_task = _start_api(core)
 
     # ── Permission UI wiring (Phase 4) ──
     # The router only exists in server mode. With OPENCODE_BACKEND=cli it is
@@ -514,11 +564,16 @@ async def run_bot() -> None:
         await connectivity_task
     assert app.updater is not None
     await app.updater.stop()
+    # Stop the embedded API after PTB stops accepting updates and before the
+    # engine is torn down (Phase 7 / R-RES-01).
+    await _stop_api(api_task)
     # Cancel the supervisor and stop only the server this bot spawned; an
     # adopted instance is left running on purpose.
     await stop_server_lifecycle(core.server_manager, server_supervisor)
     await app.stop()
     await app.shutdown()
+    # Release the single-process guard on clean exit (Phase 7 / R-RES-02).
+    guard.release()
     logger.info(
         "Bot stopped",
         extra={
@@ -531,14 +586,8 @@ async def run_bot() -> None:
 
 
 if __name__ == "__main__":
-    nest_asyncio.apply()
-    try:
-        loop = asyncio.get_event_loop()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    try:
-        loop.run_until_complete(run_bot())
-    except SystemExit:
-        raise
+    # G11: ``nest_asyncio`` is NOT required. This entry point drives PTB via
+    # ``initialize``/``start``/``updater.start_polling`` (never PTB's
+    # ``run_polling`` convenience, the only place that nests loops), so a single
+    # clean loop shared with uvicorn is enough. See tests/api/test_single_loop_covives.py.
+    asyncio.run(run_bot())

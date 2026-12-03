@@ -33,6 +33,20 @@ EXPECTED_KEYS = {
     "BOT_LOG_FORMAT",
     "BOT_LOG_FILE",
     "EXPLORE_DB",
+    # HTTP/SSE API (api/config.py + core_config.py). API_ENABLED defaults OFF.
+    "API_ENABLED",
+    "API_HOST",
+    "API_PORT",
+    "API_CORS_ORIGINS",
+    "API_PAIRING_TTL",
+    "API_TOKENS_PATH",
+    "API_SSE_HEARTBEAT",
+    "API_SSE_MAX_BUFFER",
+    "API_SSE_RETRY_MS",
+    "API_SSE_ALLOW_QUERY_TOKEN",
+    "API_REQUEST_TIMEOUT",
+    "API_IDEMPOTENCY_WINDOW",
+    "API_LOCK_PATH",
 }
 
 _KEY_RE = re.compile(r"^\s*#?\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)

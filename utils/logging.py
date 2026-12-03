@@ -93,6 +93,10 @@ def log_exception(event: str, *, module: str, level: int = logging.DEBUG, **fiel
 
 request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
 
+#: Opaque device identity for the current request/turn (set by the API auth
+#: dependency from the bearer token; ``"-"`` outside an authenticated request).
+client_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("client_id", default="-")
+
 
 def new_request_id() -> str:
     """Generate a short unique request ID (8 hex chars) and store in context.

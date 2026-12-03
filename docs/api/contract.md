@@ -1,0 +1,242 @@
+# Contrato de la API `/v1`
+
+- **Ámbito:** superficie pública HTTP/SSE de `bot-api` (v1).
+- **Audiencia:** autores de clientes (APK principal, Telegram, Flet como taller de desarrollo) y operadores.
+- **Fuente de verdad:** el código de `api/routers/` y `api/schemas.py`. Este documento describe lo que está implementado hoy.
+
+## 1. Convenciones generales
+
+- **Prefijo:** toda la superficie pública vive bajo `/v1`. Una ruta fuera de `/v1` responde `404` sin invocar servicios del core.
+- **Excepción conocida:** `GET /metrics` se monta en la raíz del proceso (no bajo `/v1`) porque es la ruta convencional de scrapeo de Prometheus; sigue estando protegida.
+- **Formato de respuesta:** `application/json; charset=utf-8`. Las marcas de tiempo son cadenas ISO-8601 en UTC con sufijo `Z`.
+- **Stream de eventos:** `text/event-stream`.
+- **Identificadores:** `turn_id` tiene la forma `t-<12 hex>`; `client_id` es opaco (12 caracteres hex); la conversación autenticada se representa en el servidor como `api:{client_id}`.
+- **Cuerpos de petición:** se validan con modelos pydantic que **rechazan campos desconocidos** (`extra="forbid"`). Un cuerpo inválido responde `422`.
+
+## 2. Autenticación y rutas abiertas frente a protegidas
+
+El mecanismo primario es `Authorization: Bearer <token>`. El token se obtiene mediante el flujo de pairing (ver [`pairing.md`](./pairing.md)). En `/v1/events` existe un fallback opcional por query string (`?access_token=`) que solo se habilita con `API_SSE_ALLOW_QUERY_TOKEN` y está apagado por defecto.
+
+| Ruta | Requisito |
+|---|---|
+| `GET /v1/health` | **Abierta** (liveness, sin datos sensibles). |
+| `POST /v1/pairing/exchange` | **Abierta** (paso de arranque que canjea el código por un token). |
+| `POST /v1/pairing/code` | **Solo loopback** (operador en el host; sin bearer). |
+| `POST /v1/pairing/revoke` | **Solo loopback** (operador en el host; sin bearer). |
+| `GET /v1/ready` | **Protegida** (Bearer). |
+| `GET /metrics` | **Protegida** (Bearer). |
+| Resto de rutas `/v1` y `GET /v1/events` | **Protegidas** (Bearer). |
+
+Un token ausente, desconocido, revocado o mal formado responde `401` con el envelope de error.
+
+## 3. Envelope de error
+
+Todo error sale con la misma forma:
+
+```json
+{
+  "error": {
+    "code": "history_unavailable",
+    "kind": "history_unavailable",
+    "detail": "diagnóstico interno (no es texto de usuario)"
+  }
+}
+```
+
+- `code`: identificador máquina estable.
+- `kind`: refleja la clase de fallo del core.
+- `detail`: solo diagnóstico; el cliente decide con `status` + `code`.
+
+### Códigos de estado y mapeo
+
+| Situación | HTTP | `error.code` | `error.kind` |
+|---|---|---|---|
+| Validación pydantic / setting inválido | `422` | `invalid_request` | `validation` |
+| Token ausente/desconocido/revocado/malformado | `401` | `unauthorized` | `auth` |
+| Escape de path / operación de workdir prohibida | `403` | `forbidden` | `workdir` |
+| Recurso inexistente (sesión, etc.) | `404` | `not_found` | `session` |
+| Sesión ya existente | `409` | `session_exists` | `session` |
+| Turno ocupado tras reconciliar | `409` | `busy` | `busy` |
+| Valor de setting / modelo inválido | `422` | `invalid_value` | `settings` |
+| Workdir: entrada inválida no prohibida | `400` | `workdir_error` | `workdir` |
+| Fuente de historial caída | `503` | `history_unavailable` | `history_unavailable` |
+| Dependencia no disponible (`/v1/ready` degradado) | `503` | `service_unavailable` | `dependency` |
+| Excepción inesperada | `500` | `internal_error` | `internal` |
+
+## 4. Endpoints REST
+
+Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el orden no es significativo.
+
+### 4.1 Pairing (autenticación)
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `POST /v1/pairing/code` | loopback | — | `{code, expires_in}` | `200`, `403` (no loopback) |
+| `POST /v1/pairing/exchange` | abierta | `{code}` | `{token, client_id}` | `200`, `401` (código desconocido/usado/expirado) |
+| `POST /v1/pairing/revoke` | loopback | `{client_id}` | `{revoked: bool}` | `200`, `403` (no loopback) |
+
+### 4.2 Salud y métricas
+
+| Método y ruta | Auth | Respuesta | Estados |
+|---|---|---|---|
+| `GET /v1/health` | abierta | `{status, uptime, version}` | `200` |
+| `GET /v1/ready` | **(P)** | `{ready, engine_healthy, store_readable, api_enabled}` | `200`, `503` (no listo) |
+| `GET /metrics` | **(P)** | Texto Prometheus (`text/plain; version=0.0.4`) | `200`, `401` |
+
+`/v1/health` no toca auth, engine ni almacén. `/v1/ready` reporta engine sano + almacén legible + `API_ENABLED`.
+
+### 4.3 Sidebar y conversaciones
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `GET /v1/sidebar` | **(P)** | — | `SidebarSnapshot` | `200` |
+| `GET /v1/conversations` | **(P)** | query `limit` (1–200, default 50) | `ConversationSummary[]` | `200` |
+| `GET /v1/conversations/{real_id}/messages` | **(P)** | query `limit` (1–200, default 50), `before` (int, cursor) | `Message[]` | `200`, `503` (historial caído), `404` |
+| `POST /v1/conversations/new` | **(P)** | — | `SessionInfo` | `201` |
+| `POST /v1/conversations/{real_id}/open` | **(P)** | body `{title?}` (opcional) | `{name}` | `200`, `404` |
+| `PATCH /v1/conversations/{real_id}` | **(P)** | `{title}` | `SessionInfo \| null` | `200` |
+
+DTO principales:
+
+- `SidebarSnapshot`: `sessions: ConversationSummary[]`, `active_real_id`, `workdir`, `model`, `profile_name`, `state` (`"idle"` \| `"running"`).
+- `ConversationSummary`: `real_id`, `title`, `created_at`, `updated_at`, `message_count`, `directory`, `agent`, `is_active`, `adopted_name`.
+- `Message`: `id`, `role`, `text`, `timestamp`, `parts: [{type, text}]`.
+- `SessionInfo`: `name`, `real_id`, `title`, `created`, `last_used`, `prompt_count`, `is_active`, `workdir`.
+
+Un fallo de historial responde `503 history_unavailable`, nunca `200 []`.
+
+### 4.4 Sesiones (recursos secundarios/de depuración)
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `GET /v1/sessions/discover` | **(P)** | — | `DiscoveredSession[]` | `200` |
+| `POST /v1/sessions/adopt` | **(P)** | `{real_id, name}` | `{adopted, name, real_id}` | `200` |
+| `GET /v1/sessions` | **(P)** | — | `{sessions, unadopted}` | `200` |
+| `POST /v1/sessions` | **(P)** | `{name}` | `SessionInfo` | `201`, `422` (sin nombre), `409` |
+| `GET /v1/sessions/{name}` | **(P)** | — | `SessionDetails` | `200`, `404` |
+| `POST /v1/sessions/{name}/switch` | **(P)** | — | `SessionInfo` | `200`, `404` |
+| `DELETE /v1/sessions/{name}` | **(P)** | — | `{deleted_name, opencode_kept, opencode_id}` | `200`, `404` |
+
+`SessionDetails`: `name`, `real_id`, `title`, `created`, `last_used`, `prompt_count`, `enrichment`. El flujo principal del cliente usa `/v1/sidebar`; estas rutas son de depuración.
+
+### 4.5 Prompts y ciclo de vida del turno
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `POST /v1/prompts` | **(P)** | `{text, client_msg_id?}` | `{turn_id, status}` | `202`, `409` (busy), `403` (denegado) |
+| `POST /v1/prompts/cancel` | **(P)** | — | `{cancelled}` | `200` |
+| `GET /v1/prompts/state` | **(P)** | — | `{busy, session_id, server_status}` | `200` |
+| `POST /v1/prompts/reconcile` | **(P)** | — | `ReconcileResult` | `200` |
+
+- `POST /v1/prompts` responde `202` con `status="running"` y ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP.
+- `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
+- `ReconcileResult`: `session_id`, `server_status`, `aborted_stale`, `busy`.
+
+### 4.6 Permisos
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `GET /v1/permissions` | **(P)** | — | `{requests: PermissionRequest[]}` | `200` |
+| `POST /v1/permissions/{request_id}/reply` | **(P)** | `{reply}` (`once`\|`always`\|`reject`) | `{accepted: bool}` | `200` |
+
+- `GET /v1/permissions` devuelve solo las solicitudes abiertas de sesiones del cliente (recuperación tras reconexión).
+- Un `request_id` inexistente o ya resuelto responde `accepted: false`; no se crea una resolución ficticia.
+- `PermissionRequest`: `id`, `session_id`, `permission`, `patterns`, `metadata`, `always`, `message_id`, `call_id`.
+
+### 4.7 Modelos, estado, workdir y settings
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `GET /v1/models` | **(P)** | — | `ModelCatalogSnapshot` | `200` |
+| `PUT /v1/models/current` | **(P)** | `{model}` | `{model}` | `200`, `422` (modelo inválido) |
+| `GET /v1/status` | **(P)** | — | `StatusSnapshot` | `200` |
+| `GET /v1/workdir` | **(P)** | — | `WorkdirSummary` | `200` |
+| `GET /v1/workdir/ancestors` | **(P)** | query `path` (opcional) | `{ancestors: string[]}` | `200`, `400/403` |
+| `GET /v1/workdir/list` | **(P)** | query `path` (opcional) | `DirectoryListing` | `200`, `400/403` |
+| `POST /v1/workdir/select` | **(P)** | `{path}` | `DirectoryEntry` | `200`, `400/403`, `422` |
+| `POST /v1/workdir/create` | **(P)** | `{parent, name}` | `DirectoryEntry` | `200`, `400/403` |
+| `POST /v1/workdir/rename` | **(P)** | `{path, name}` | `DirectoryEntry` | `200`, `400/403` |
+| `DELETE /v1/workdir` | **(P)** | query `path` | `DirectoryEntry` | `200`, `400/403` |
+| `GET /v1/settings` | **(P)** | — | `ChatSettings` | `200` |
+| `PUT /v1/settings/{key}` | **(P)** | `{value}` (escalar) | `{key, value}` | `200`, `422` (valor inválido) |
+
+DTO principales:
+
+- `ModelCatalogSnapshot`: `options: [{id, provider, label, is_default}]`, `groups: [{provider, label, options}]`, `source`, `degraded`, `fetched_at`.
+- `StatusSnapshot`: `session_name`, `session_real_id`, `model`, `branch`, `workdir`, `provider`, `session_count`, `created`, `last_used`, `prompt_count`, `uptime_seconds`, `created_fallback`, `last_used_fallback`.
+- `WorkdirSummary`: `current`, `roots`, `recent`, `workdir`.
+- `DirectoryListing`: `path`, `parent`, `entries: [{name, path, is_dir, is_git, is_symlink}]`, `ancestors`, `is_git`, `is_writable`.
+- `DirectoryEntry`: `name`, `path`, `is_dir`, `is_git`, `is_symlink`.
+- `ChatSettings`: `model`, `timeout`, `workdir`, `provider`.
+
+Escape de path y operaciones prohibidas responden `403 forbidden` (`error.kind = "workdir"`); entradas inválidas responden `400 workdir_error`. Un `value` booleano o no escalar en settings responde `422`.
+
+## 5. Stream de eventos SSE
+
+### 5.1 Apertura
+
+```
+GET /v1/events
+Authorization: Bearer <token>
+Last-Event-ID: <n>        # opcional, para reanudar
+```
+
+Respuesta `text/event-stream`. Al conectar, el servidor envía:
+
+1. `retry: <API_SSE_RETRY_MS>` (pista de backoff del cliente).
+2. Un evento `hello`.
+3. Replay de eventos posteriores a `Last-Event-ID` (si el id sigue en el buffer) **o** un `resync` (si el id es desconocido, hay hueco o el buffer se desbordó).
+4. Eventos en vivo y un heartbeat `: hb <id>` cada `API_SSE_HEARTBEAT` segundos.
+
+El stream está acotado a la conversación del cliente autenticado. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state` al (re)conectar.
+
+> **R-SSE-09 — DESCARTADO en v1.** El reconcile automático al conectar SSE y el evento `status.changed` de bienvenida **no** se implementan en v1 (el servidor no reconcilia en el handshake). El cliente obtiene el estado real llamando a `GET /v1/prompts/state` al (re)conectar. Esto mantiene el transporte delgado y evita bloquear el handshake en una llamada al engine.
+
+### 5.2 Forma del sobre (JSON en `data:`)
+
+```json
+{
+  "v": 1,
+  "type": "turn.progress",
+  "event_id": 42,
+  "conversation": "api:4f9a2c1b7e03",
+  "turn_id": "t-8d1c0a2f9b3e",
+  "session_id": "ses_abc123",
+  "ts": "2026-12-01T17:04:11.512Z",
+  "payload": { "text": "procesando", "coalesced": true }
+}
+```
+
+En el cable:
+
+```
+id: 42
+event: turn.progress
+data: {"v":1,"type":"turn.progress","event_id":42,...}
+```
+
+- `event_id` es estrictamente creciente por conversación.
+- El progreso (`turn.progress`) se **coalesce**: solo se emite la última actualización; los intermedios se descartan.
+- Los eventos terminales (`turn.completed`, `turn.cancelled`, `turn.error`) nunca se descartan bajo backpressure.
+
+### 5.3 Vocabulario de eventos
+
+| `type` | `payload` | Significado |
+|---|---|---|
+| `hello` | `{conversation, heartbeat_s, retry_ms}` | Apertura del stream. |
+| `resync` | `{reason, last_event_id}` | El cliente debe re-consultar historial y estado. `reason` ∈ `unknown` \| `overflow` \| `backpressure`. |
+| `turn.started` | `{}` | Comienza un turno. |
+| `turn.progress` | `{text, coalesced: true}` | Progreso coalescido (solo cola). |
+| `turn.text` | `{text}` | Texto final del asistente (evento discreto). |
+| `turn.completed` | `{text}` | Turno completado (terminal). |
+| `turn.cancelled` | `{text}` | Turno cancelado (terminal). |
+| `turn.error` | `{kind: "turn_error", detail}` | Turno fallido (terminal). |
+| `permission.asked` | `{request_id, permission, patterns, agent, metadata_summary}` | El core solicita un permiso. |
+| `permission.resolved` | `{request_id, reply, timed_out, via}` | El permiso se resolvió. `via` ∈ `ui` \| `timeout` \| `cancel` \| `turn_ended`. |
+| `status.changed` | `{busy, server_status, session_id}` | **Reservado** en v1 y **descartado junto con R-SSE-09**: no se emite al conectar; el cliente usa `GET /v1/prompts/state`. |
+
+## 6. Referencias
+
+- [`tls-reverse-proxy.md`](./tls-reverse-proxy.md) — despliegue con TLS.
+- [`pairing.md`](./pairing.md) — flujo de alta de dispositivos.
+- [`target-architecture.md`](./target-architecture.md) — arquitectura objetivo y follow-on.
