@@ -61,10 +61,21 @@ class DisconnectGuard:
             self._timer.cancel()
             self._timer = None
 
+    def schedule_disconnect(self) -> None:
+        """Arm the grace timer synchronously.
+
+        Unlike :meth:`on_disconnect`, this arms the timer the moment it is
+        called (instead of when a queued coroutine finally starts). That way a
+        ``disarm`` that arrives on the same tick — before the scheduled task has
+        had a chance to run — still cancels it and prevents the abort. Requires
+        a running event loop.
+        """
+        self.disarm()
+        self._timer = asyncio.get_running_loop().create_task(self._abort_after_grace())
+
     async def on_disconnect(self) -> None:
         """Arm the grace timer; abort only if no reconnect arrives in time."""
-        self.disarm()
-        self._timer = asyncio.create_task(self._abort_after_grace())
+        self.schedule_disconnect()
 
     async def on_close(self) -> bool:
         """Abort immediately: closing the app is not a blip."""

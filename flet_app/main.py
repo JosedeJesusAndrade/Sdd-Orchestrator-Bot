@@ -12,6 +12,7 @@ loop — never ``page.run_thread`` (the core is loop-bound and contextvar-aware)
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import time
@@ -74,6 +75,50 @@ WARM_UP_FAILED_MESSAGE = (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _schedule_disconnect_guard(guard: DisconnectGuard) -> None:
+    """Arm the disconnect guard without going through ``page.run_task``.
+
+    ``page.run_task`` reads ``page.session.connection.loop`` but at disconnect
+    time ``session.connection`` is already ``None``, so it raises an
+    ``AttributeError`` before scheduling and the coroutine is never awaited.
+    Schedule on the running loop instead, which never depends on the page.
+
+    Repeated disconnects are harmless: ``DisconnectGuard`` disarms its previous
+    timer before arming a new one, and an already-armed guard is left alone so
+    the grace window is not restarted nor stacked.
+    """
+    if guard.armed:
+        return
+    try:
+        # ``schedule_disconnect`` arms the timer synchronously (not when some
+        # queued coroutine starts), so a same-tick ``disarm`` from a fast
+        # reconnect can still cancel it before the abort fires.
+        guard.schedule_disconnect()
+    except RuntimeError:
+        logger.debug("event=flet_guard_skip reason=no_running_loop")
+
+
+def _schedule_close_guard(guard: DisconnectGuard) -> None:
+    """Abort immediately on close without sampling ``page.session.connection``.
+
+    Same root cause as :func:`_schedule_disconnect_guard`: ``page.run_task`` can
+    no longer reach a loop once the connection is gone. ``on_close`` itself
+    disarms any pending grace timer, so a duplicate close cannot leave an orphan
+    abort behind.
+    """
+    # Synchronous cleanup FIRST: cancel any pending grace timer now so a stale
+    # disconnect task cannot fire after close, regardless of whether the loop
+    # survives long enough to run the async abort below.
+    guard.disarm()
+    try:
+        # Best-effort async abort. If the loop is already shutting down this
+        # raises and is skipped; the server-side reconcile on the next start
+        # still aborts the orphaned engine turn, so state stays consistent.
+        asyncio.get_running_loop().create_task(guard.on_close())
+    except RuntimeError:
+        logger.debug("event=flet_guard_skip reason=no_running_loop")
 
 
 async def warm_up_gui(
@@ -701,7 +746,7 @@ async def main(page: ft.Page) -> None:
         # Transient blip (e.g. the phone loses Wi-Fi for a couple seconds):
         # arm the grace timer instead of aborting immediately. A fast reconnect
         # disarms it; only a real disconnect falls through to the abort.
-        page.run_task(disconnect_guard.on_disconnect)
+        _schedule_disconnect_guard(disconnect_guard)
 
     def on_page_close(event: object = None) -> None:
         # D5: the server lives always. The bot may be sharing this process, so
@@ -711,7 +756,7 @@ async def main(page: ft.Page) -> None:
         # the app is a real end, so abort now (the local cancel stops the stream;
         # the direct abort is the guarantee even if the event loop ends before
         # the backend's scheduled abort runs).
-        page.run_task(disconnect_guard.on_close)
+        _schedule_close_guard(disconnect_guard)
 
     def on_page_connect(event: object = None) -> None:
         # Fires on refresh / reconnect (NOT on first open). Cancel any pending
