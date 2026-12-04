@@ -209,3 +209,84 @@ async def test_stream_closes_subscription_on_exit() -> None:
     await _next(agen)
     await agen.aclose()
     assert subscription.closed is True
+
+async def test_stream_filters_replay_by_session() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.append("turn.text", {"i": 1}, session_name="chat-1")
+    sink.append("turn.text", {"i": 2}, session_name="chat-2")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=0,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+        session_filter="chat-1",
+    )
+    try:
+        await _next(agen)  # retry
+        hello = _data(await _next(agen))
+        replayed = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert hello["type"] == "hello"
+    assert replayed["payload"] == {"i": 1}
+    assert replayed["session_name"] == "chat-1"
+
+
+async def test_stream_filters_live_by_session() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+        session_filter="chat-1",
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        sink.append("turn.text", {"i": 2}, session_name="chat-2")
+        sink.append("turn.text", {"i": 1}, session_name="chat-1")
+        frame = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert frame["payload"] == {"i": 1}
+    assert frame["session_name"] == "chat-1"
+
+
+async def test_stream_emits_resync_even_with_session_filter() -> None:
+    """``hello``/``resync`` are connection control frames: never filtered."""
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=999,  # unknown id -> resync
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+        session_filter="chat-1",
+    )
+    try:
+        await _next(agen)  # retry
+        hello = _data(await _next(agen))
+        resync = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert hello["type"] == "hello"
+    assert resync["type"] == "resync"
+    assert resync["payload"]["reason"] == "unknown"

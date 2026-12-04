@@ -241,6 +241,13 @@ class _RecordingStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return self.active
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        if self.active is not None and self.active.name == name:
+            return self.active
+        return None
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -250,10 +257,29 @@ class _RecordingStore:
         self.increments += 1
         return self.increments
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        self.increments += 1
+        return self.increments
+
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         self.updated.append((conversation_id, real_id))
         if self.active is not None:
             self.active = replace(self.active, real_id=real_id)
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        if self.active is None or self.active.name != name:
+            return False
+        if self.active.real_id == real_id:
+            return False
+        if self.active.real_id:
+            return False
+        self.updated.append((conversation_id, real_id))
+        self.active = replace(self.active, real_id=real_id)
+        return True
 
 
 class _RecordingBackend:
@@ -304,6 +330,19 @@ class _FixedResolver:
             mismatch=False,
         )
 
+    async def resolve_for(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> WorkdirResolution:
+        return await self.resolve(conversation_id)
+
+
+async def _execute(
+    service: PromptService, conversation_id: ConversationKey, text: str = "hola"
+) -> str:
+    """Capture the active origin context, then execute the turn (Telegram seam)."""
+    ctx = await service.active_turn_context(conversation_id)
+    return await service.execute(ctx, text, _View())
+
 
 class _View:
     source_label = "test"
@@ -341,7 +380,7 @@ async def test_prompt_passes_the_resolved_workdir_to_the_backend() -> None:
         effective_workdir=cast(Any, _FixedResolver("C:/resolved")),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     assert backend.workdirs == [str(Path("C:/resolved"))]
 
@@ -351,7 +390,7 @@ async def test_capture_persists_session_id_when_active_session_has_none() -> Non
     backend = _RecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     assert store.updated == [(conv(1), SID)]
 
@@ -366,7 +405,7 @@ async def test_capture_logs_the_full_session_id(caplog: pytest.LogCaptureFixture
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
-        await service.execute(conversation_id=conv(123456789), prompt_text="hola", view=_View())
+        await _execute(service, conv(123456789), "hola")
 
     records = [
         record for record in caplog.records if getattr(record, "event", "") == "session_id_captured"
@@ -381,7 +420,7 @@ async def test_capture_does_nothing_without_active_session() -> None:
     backend = _RecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     assert store.updated == []
 
@@ -391,7 +430,7 @@ async def test_capture_does_not_overwrite_adopted_session() -> None:
     backend = _RecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     assert store.updated == []
 
@@ -406,8 +445,8 @@ async def test_second_prompt_continues_captured_session() -> None:
     )
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
-    await service.execute(conversation_id=conv(1), prompt_text="¿y ahora?", view=_View())
+    await _execute(service, conv(1), "hola")
+    await _execute(service, conv(1), "¿y ahora?")
 
     assert backend.session_ids == [None, SID]
     assert store.updated == [(conv(1), SID)]
@@ -424,7 +463,7 @@ async def test_first_prompt_bootstraps_default_and_persists_the_id(tmp_path: Pat
         session_service=session_service,
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     active = await store.get_active_session(conv(1))
     assert active is not None
@@ -457,11 +496,11 @@ async def test_new_chat_first_prompt_persists_and_second_reuses(tmp_path: Path) 
     created = await session_service.new_chat(conv(1))
     assert created.name == "chat-1" and created.real_id is None
 
-    await service.execute(conversation_id=conv(1), prompt_text="uno", view=_View())
+    await _execute(service, conv(1), "uno")
     active = await store.get_active_session(conv(1))
     assert active is not None and active.name == "chat-1" and active.real_id == SID
 
-    await service.execute(conversation_id=conv(1), prompt_text="dos", view=_View())
+    await _execute(service, conv(1), "dos")
 
     assert backend.session_ids == [None, SID]
 
@@ -472,7 +511,7 @@ async def test_cancelled_turn_still_persists_the_session_id() -> None:
     backend = _RecordingBackend([AIBackendResult(session_id=SID, cancelled=True)])
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _execute(service, conv(1), "hola")
 
     assert store.updated == [(conv(1), SID)]
 
@@ -526,10 +565,10 @@ async def test_session_id_persists_when_the_turn_is_interrupted_after_creation(
     await session_service.new_chat(conv(1))
 
     with pytest.raises(asyncio.CancelledError):
-        await service.execute(conversation_id=conv(1), prompt_text="uno", view=_View())
+        await _execute(service, conv(1), "uno")
 
     active = await store.get_active_session(conv(1))
     assert active is not None and active.name == "chat-1" and active.real_id == SID
 
-    await service.execute(conversation_id=conv(1), prompt_text="dos", view=_View())
+    await _execute(service, conv(1), "dos")
     assert backend.session_ids == [None, SID]

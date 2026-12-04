@@ -39,6 +39,30 @@ def test_conversation_summary_has_agent_only_defaults() -> None:
 
     assert summary.is_active is False
     assert summary.adopted_name is None
+    # P1 draft support: new fields default to "not a draft / not busy".
+    assert summary.name is None
+    assert summary.pending is False
+    assert summary.busy is False
+
+
+def test_conversation_summary_allows_null_real_id() -> None:
+    summary = ConversationSummary(
+        real_id=None,
+        title="chat-1",
+        created_at=0,
+        updated_at=0,
+        message_count=0,
+        directory="C:/project",
+        agent="build",
+        name="chat-1",
+        pending=True,
+    )
+
+    assert summary.real_id is None
+    assert summary.name == "chat-1"
+    assert summary.pending is True
+    # ``adopted_name`` remains a deprecated alias for older consumers.
+    assert summary.adopted_name is None
 
 
 def test_message_parts_default_to_empty_tuple() -> None:

@@ -52,10 +52,15 @@ class ConversationSummary:
     """A root conversation, optionally annotated with bot adoption state.
 
     The agent implementation fills the first seven fields. ``ConversationsService``
-    annotates ``is_active`` / ``adopted_name`` with ``dataclasses.replace``.
+    annotates ``is_active`` / ``name`` / ``pending`` / ``busy`` with
+    ``dataclasses.replace``.
+
+    ``real_id`` is nullable: a bot draft (``chat-N`` created with "+") has no
+    OpenCode session yet. ``name`` is the stable bot handle, ``pending`` marks a
+    draft and ``busy`` mirrors the per-session turn state (P1).
     """
 
-    real_id: str
+    real_id: str | None
     title: str
     created_at: int
     updated_at: int
@@ -63,7 +68,11 @@ class ConversationSummary:
     directory: str
     agent: str
     is_active: bool = False
+    #: DEPRECATED alias of ``name`` kept for older consumers.
     adopted_name: str | None = None
+    name: str | None = None
+    pending: bool = False
+    busy: bool = False
 
 
 @runtime_checkable

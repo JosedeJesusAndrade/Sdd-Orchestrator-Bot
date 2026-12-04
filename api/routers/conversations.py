@@ -22,7 +22,7 @@ from api.schemas import (
     SessionInfoOut,
     SidebarSnapshotOut,
 )
-from api.validators import require_valid_real_id
+from services.agent_sessions import is_valid_real_id
 from services.composition import CoreStack
 from services.conversations_service import ConversationHistoryError
 from utils.logging import get_module_logger
@@ -53,19 +53,22 @@ async def list_conversations(
     return [ConversationSummaryOut.from_core(item) for item in summaries[:limit]]
 
 
-@router.get("/conversations/{real_id}/messages", response_model=list[MessageOut])
+@router.get("/conversations/{handle}/messages", response_model=list[MessageOut])
 async def list_messages(
-    real_id: str,
-    _identity: Annotated[ClientIdentity, Depends(require_client)],
+    handle: str,
+    identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     before: Annotated[int | None, Query(ge=0)] = None,
 ) -> list[MessageOut]:
-    """Return a page of messages; a history outage is ``503``, never ``200 []``."""
-    require_valid_real_id(real_id)
+    """Return messages by handle or ``ses_`` id (R-SESS-04).
+
+    A history outage is ``503`` and an unknown handle is ``404``; a draft with no
+    messages is a legitimate ``200 []``.
+    """
     try:
         messages = await core.conversations_service.messages(
-            real_id, limit=limit, before=before
+            identity.cid, handle, limit=limit, before=before
         )
     except ConversationHistoryError:
         # Known history outage → 503 ``history_unavailable`` (R-CONV-07).
@@ -93,26 +96,33 @@ async def new_conversation(
 
 
 @router.post(
-    "/conversations/{real_id}/open",
+    "/conversations/{handle}/open",
     response_model=OpenConversationResponse,
 )
 async def open_conversation(
-    real_id: str,
+    handle: str,
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
     index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
     body: ConversationOpenRequest | None = None,
 ) -> OpenConversationResponse:
-    """Adopt-if-new then activate ``real_id``; return the active session name.
+    """Activate a conversation by handle OR ``ses_`` id (R-SESS-04).
 
-    ``title`` moved to a body model to match ``rename`` (O15); omitting the body
-    keeps the previous default (the active name is derived from ``real_id``).
+    A ``ses_`` id is adopted first when new (compat with the previous flow); a
+    handle must already exist. Returns the bot session name that is now active.
     """
-    require_valid_real_id(real_id)
-    title = body.title if body is not None and body.title is not None else real_id
-    name = await core.conversations_service.open(identity.cid, real_id, title)
+    title = body.title if body is not None and body.title is not None else handle
+    name = await core.conversations_service.open(identity.cid, handle, title)
     # Register ownership so the permissions listing/reply share ONE source (O4).
-    index.register(real_id, identity.cid)
+    if is_valid_real_id(handle):
+        index.register(handle, identity.cid)
+    else:
+        try:
+            resolved = await core.conversations_service.resolve_target(identity.cid, handle)
+        except Exception:
+            resolved = None
+        if resolved is not None and resolved.real_id:
+            index.register(resolved.real_id, identity.cid)
     return OpenConversationResponse(name=name)
 
 

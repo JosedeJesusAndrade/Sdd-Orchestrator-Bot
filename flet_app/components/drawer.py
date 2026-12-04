@@ -133,9 +133,12 @@ def _session_controls(
 ) -> list[ft.Control]:
     """Build the bucketed session section (headers + tiles) for ``snapshot``.
 
-    While edit mode is on, every bot-bound row gets its own ``ft.Ref`` stored in
-    ``edit_refs`` (keyed by ``real_id``) so the save path can read the typed
-    value. Orphans get no field and no ref (EM-02, the UI half of the guard).
+    Selection and active state are keyed by the stable bot HANDLE (``name``);
+    drafts (``real_id=None``) are selectable by handle. An orphan engine row
+    (``name=None``) falls back to its ``real_id`` so it can still be adopted by
+    ``ConversationsService.open``. While edit mode is on, every bot-bound row
+    gets its own ``ft.Ref`` stored in ``edit_refs`` (keyed by ``real_id``) so the
+    save path can read the typed value. Drafts/orphans get no ref (EM-02).
     """
     if isinstance(snapshot.state, LoadError):
         return [_status_line(SESSIONS_ERROR)]
@@ -144,9 +147,9 @@ def _session_controls(
     if not buckets:
         return [_status_line(SESSIONS_EMPTY)]
 
-    def select_handler(real_id: str) -> Callable[[], None]:
+    def select_handler(target: str) -> Callable[[], None]:
         def handler() -> None:
-            on_select(real_id)
+            on_select(target)
 
         return handler
 
@@ -155,14 +158,15 @@ def _session_controls(
         controls.append(section_header(label))
         for session in sessions:
             title_ref: ft.Ref[ft.TextField] | None = None
-            if edit_mode and session.adopted_name is not None:
+            if edit_mode and session.name is not None and session.real_id is not None:
                 title_ref = ft.Ref[ft.TextField]()
                 edit_refs[session.real_id] = title_ref
+            target = session.name or session.real_id
             controls.append(
                 session_tile(
                     session,
-                    active=session.real_id == snapshot.active_real_id,
-                    on_tap=select_handler(session.real_id),
+                    active=(session.name is not None and session.name == snapshot.active_name),
+                    on_tap=select_handler(target) if target is not None else _noop,
                     edit_mode=edit_mode,
                     title_ref=title_ref,
                 )

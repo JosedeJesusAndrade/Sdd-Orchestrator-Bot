@@ -11,10 +11,16 @@ from pathlib import Path
 
 from services.ai_backend import AIBackendResult
 from services.chat_view import CoreStrings
-from services.prompt_service import PromptService
+from services.prompt_service import PromptService, SessionTurnKey
 from services.session_store import SessionInfo
 from tests.conversation_keys import conv
-from tests.test_chat_view import FakeBackend, FakeChatView, FakeFactory, FakeStore
+from tests.test_chat_view import (
+    FakeBackend,
+    FakeChatView,
+    FakeFactory,
+    FakeStore,
+)
+from tests.test_chat_view import _execute as _execute_service
 
 SENTINEL = CoreStrings(
     processing="__PROCESSING__",
@@ -51,7 +57,8 @@ _UI_MARKERS = (
 class _ExistingSessionStore(FakeStore):
     """Store with a real session (no new-session header) for exact output."""
 
-    async def get_active_session(self, conversation_id) -> SessionInfo:
+    @staticmethod
+    def _existing() -> SessionInfo:
         return SessionInfo(
             name="default",
             real_id="ses_existing",
@@ -60,6 +67,12 @@ class _ExistingSessionStore(FakeStore):
             last_used=None,
             prompt_count=0,
         )
+
+    async def get_active_session(self, conversation_id) -> SessionInfo:
+        return self._existing()
+
+    async def get_session(self, conversation_id, name: str) -> SessionInfo | None:
+        return self._existing() if name == "default" else None
 
 
 async def test_processing_and_completion_use_sentinel_strings(monkeypatch) -> None:
@@ -75,7 +88,7 @@ async def test_processing_and_completion_use_sentinel_strings(monkeypatch) -> No
         provider_factory=FakeFactory(backend),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hi", view=view)
+    await _execute_service(service, conv(1), "hi", view)
 
     assert view.started == ["__PROCESSING__"]
     handle = view.handles[0]
@@ -89,9 +102,9 @@ async def test_cancelled_uses_sentinel_string() -> None:
     view = FakeChatView(strings=SENTINEL)
     backend = FakeBackend(AIBackendResult(stdout="must not run", returncode=0))
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
-    service._cancel.add(conv(7))
+    service._cancel.add(SessionTurnKey(conv(7), "default"))
 
-    await service.execute(conversation_id=conv(7), prompt_text="x", view=view)
+    await _execute_service(service, conv(7), "x", view)
 
     assert view.handles[0].errors == ["__CANCELLED__"]
 
@@ -101,7 +114,7 @@ async def test_error_uses_sentinel_template() -> None:
     backend = FakeBackend(AIBackendResult(stdout="", stderr="boom", returncode=1))
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="x", view=view)
+    await _execute_service(service, conv(1), "x", view)
 
     error_text = view.handles[0].errors[0]
     assert error_text.startswith("__ERROR__")
@@ -116,7 +129,7 @@ async def test_completed_without_output_uses_sentinel_string() -> None:
         provider_factory=FakeFactory(backend),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="x", view=view)
+    await _execute_service(service, conv(1), "x", view)
 
     assert view.sent == ["__NO_OUTPUT__"]
 
@@ -129,7 +142,7 @@ async def test_delivery_failure_uses_sentinel_string() -> None:
         provider_factory=FakeFactory(backend),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="x", view=view)
+    await _execute_service(service, conv(1), "x", view)
 
     assert view.handles[0].errors == ["__DELIVERY_FAILED__"]
 
@@ -144,7 +157,7 @@ async def test_unapplied_permission_uses_sentinel_strings() -> None:
         provider_factory=FakeFactory(backend),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="x", view=view)
+    await _execute_service(service, conv(1), "x", view)
 
     assert view.sent == ["body\n\n__PERM_NOTICE__"]
     assert view.handles[0].finished == []
@@ -156,7 +169,7 @@ async def test_new_session_header_uses_sentinel_template() -> None:
     backend = FakeBackend(AIBackendResult(stdout="body", returncode=0))
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="x", view=view)
+    await _execute_service(service, conv(1), "x", view)
 
     assert view.sent == ["__NEW_SESSION__default__body"]
 

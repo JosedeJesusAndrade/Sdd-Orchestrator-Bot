@@ -38,10 +38,11 @@ class FakePage:
 
 def _summary(
     *,
-    real_id: str = "ses_abc123",
+    real_id: str | None = "ses_abc123",
     title: str = "Saludo desde la app Flet",
     message_count: int = 3,
-    adopted_name: str | None = "saludo-desde-la-app-flet",
+    name: str | None = "saludo-desde-la-app-flet",
+    pending: bool = False,
 ) -> ConversationSummary:
     now_ms = int(time.time() * 1000)
     return ConversationSummary(
@@ -53,25 +54,28 @@ def _summary(
         directory="C:/repo",
         agent="opencode",
         is_active=False,
-        adopted_name=adopted_name,
+        adopted_name=name,
+        name=name,
+        pending=pending,
     )
 
 
 def _snapshot(
     *summaries: ConversationSummary,
-    active: str | None = None,
+    active_name: str | None = None,
     state: LoadState[None] | None = None,
     profile_name: str = "marie",
 ) -> SidebarSnapshot:
     return SidebarSnapshot(
         expanded=True,
         sessions=tuple(summaries),
-        active_real_id=active,
+        active_real_id=None,
         workdir="C:/repo",
         model="deepseek/flash",
         state=state if state is not None else LoadReady(None),
         error=None,
         profile_name=profile_name,
+        active_name=active_name,
     )
 
 
@@ -315,12 +319,12 @@ def test_drawer_dismiss_calls_toggle_once() -> None:
     assert toggles == ["t"]
 
 
-def test_drawer_session_tap_selects_the_real_id() -> None:
+def test_drawer_session_tap_selects_the_handle() -> None:
     selected: list[str] = []
     session = _summary()
     drawer = build_drawer(
         cast(ft.Page, FakePage()),
-        _snapshot(session, active=session.real_id),
+        _snapshot(session, active_name=session.name),
         on_toggle=lambda: None,
         on_select=selected.append,
         on_new_chat=lambda: None,
@@ -333,7 +337,7 @@ def test_drawer_session_tap_selects_the_real_id() -> None:
     )
     assert tile.bgcolor == DS.colors.surface
     cast(Callable[[object], None], tile.on_click)(None)
-    assert selected == [session.real_id]
+    assert selected == [session.name]
 
 
 def test_drawer_render_swaps_the_session_list_and_footer() -> None:
@@ -369,8 +373,8 @@ def test_drawer_edit_mode_renders_fields_for_bot_bound_rows() -> None:
 
 
 def test_drawer_edit_mode_leaves_orphans_read_only() -> None:
-    bound = _summary(real_id="ses_1", title="Con nombre", adopted_name="chat-1")
-    orphan = _summary(real_id="ses_2", title="Sin nombre", adopted_name=None)
+    bound = _summary(real_id="ses_1", title="Con nombre", name="chat-1")
+    orphan = _summary(real_id="ses_2", title="Sin nombre", name=None)
     drawer, _ = _build(_snapshot(bound, orphan))
 
     drawer.set_edit_mode(True)
@@ -403,3 +407,28 @@ def test_drawer_collect_edits_skips_blank_and_unchanged_rows() -> None:
 
     first_field.value = "Primera"
     assert drawer.collect_edits() == []
+
+
+def test_drawer_draft_taps_by_handle_and_shows_pending() -> None:
+    draft = _summary(real_id=None, title="chat-4", name="chat-4", pending=True)
+    selected: list[str] = []
+    drawer = build_drawer(
+        cast(ft.Page, FakePage()),
+        _snapshot(draft, active_name="chat-4"),
+        on_toggle=lambda: None,
+        on_select=selected.append,
+        on_new_chat=lambda: None,
+        on_open_explorer=lambda: None,
+        on_open_settings=lambda: None,
+    )
+
+    assert "chat-4" in _texts(drawer.sessions_view)
+    assert "borrador" in _texts(drawer.sessions_view)
+
+    tile = next(
+        c for c in _walk(drawer.sessions_view) if isinstance(c, ft.Container) and c.data is draft
+    )
+    # Active is keyed by the handle, so a draft (real_id=None) still highlights.
+    assert tile.bgcolor == DS.colors.surface
+    cast(Callable[[object], None], tile.on_click)(None)
+    assert selected == ["chat-4"]

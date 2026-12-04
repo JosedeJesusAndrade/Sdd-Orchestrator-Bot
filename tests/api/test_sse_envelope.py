@@ -15,6 +15,7 @@ def _envelope() -> EventEnvelope:
         conversation="api:abc123",
         turn_id="t-1",
         session_id="ses_1",
+        session_name="chat-1",
         ts="2026-12-01T17:04:11.512Z",
         payload={"text": "procesando", "coalesced": True},
     )
@@ -28,6 +29,7 @@ def test_envelope_fields() -> None:
     assert event.conversation == "api:abc123"
     assert event.turn_id == "t-1"
     assert event.session_id == "ses_1"
+    assert event.session_name == "chat-1"
     assert event.ts == "2026-12-01T17:04:11.512Z"
     assert event.payload == {"text": "procesando", "coalesced": True}
 
@@ -41,6 +43,7 @@ def test_to_dict_has_exact_keys() -> None:
         "conversation",
         "turn_id",
         "session_id",
+        "session_name",
         "ts",
         "payload",
     ]

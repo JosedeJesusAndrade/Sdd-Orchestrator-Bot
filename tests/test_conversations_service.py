@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,7 +17,7 @@ from services.agent_sessions import (
 from services.conversations_service import ConversationHistoryError, ConversationsService
 from services.effective_workdir import WorkdirResolution, WorkdirSource
 from services.session_service import SessionNotDiscoveredError, SessionService
-from services.session_store import SessionInfo, SessionStore
+from services.session_store import SessionInfo, SessionNotFoundError, SessionStore
 from tests.conversation_keys import conv
 
 
@@ -32,14 +33,19 @@ def _summary(real_id: str, title: str = "Title", updated: int = 100) -> Conversa
     )
 
 
-def _session(name: str, real_id: str | None = None, is_active: bool = False) -> SessionInfo:
+def _session(
+    name: str,
+    real_id: str | None = None,
+    is_active: bool = False,
+    prompt_count: int = 0,
+) -> SessionInfo:
     return SessionInfo(
         name=name,
         real_id=real_id,
         title=name,
         created="2026-05-19T00:00:00+00:00",
         last_used=None,
-        prompt_count=0,
+        prompt_count=prompt_count,
         is_active=is_active,
     )
 
@@ -78,9 +84,16 @@ class FakeStore:
         self.updated_ids: list[tuple[Any, str]] = []
         self.updated_titles: list[tuple[Any, str, str]] = []
         self.switched: list[tuple[Any, str]] = []
+        self.pruned: list[str] = []
 
     async def list_sessions(self, conversation_id: Any) -> list[SessionInfo]:
         return list(self.sessions)
+
+    async def prune_session(self, conversation_id: Any, name: str) -> str | None:
+        target = next((s for s in self.sessions if s.name == name), None)
+        self.sessions = [s for s in self.sessions if s.name != name]
+        self.pruned.append(name)
+        return target.real_id if target is not None else None
 
     async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
         return next((session for session in self.sessions if session.is_active), None)
@@ -100,6 +113,20 @@ class FakeStore:
 
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         self.updated_ids.append((conversation_id, real_id))
+
+    async def update_session_id_for(
+        self, conversation_id: Any, name: str, real_id: str
+    ) -> bool:
+        target = next((s for s in self.sessions if s.name == name), None)
+        if target is None or target.real_id is not None:
+            return False
+        if any(s.real_id == real_id for s in self.sessions if s.name != name):
+            return False
+        self.sessions = [
+            replace(s, real_id=real_id) if s.name == name else s for s in self.sessions
+        ]
+        self.updated_ids.append((conversation_id, real_id))
+        return True
 
     async def update_session_title(self, conversation_id: Any, name: str, title: str) -> None:
         self.updated_titles.append((conversation_id, name, title))
@@ -132,12 +159,15 @@ class FakeResolver:
 
 
 class FakePromptState:
-    """Minimal ``PromptService.is_running`` double for the sidebar state."""
+    """Minimal ``PromptService`` double for the sidebar state."""
 
     def __init__(self, running: bool) -> None:
         self._running = running
 
-    def is_running(self, conversation_id: Any) -> bool:
+    def is_running(self, conversation_id: Any, session_name: str) -> bool:
+        return self._running
+
+    def any_running(self, conversation_id: Any) -> bool:
         return self._running
 
 
@@ -338,7 +368,7 @@ async def test_open_rejects_invalid_real_ids_before_touching_state() -> None:
 
     with pytest.raises(InvalidSessionIdError):
         await _service(FakeAgentSessions(), store, catalog=catalog).open(
-            conv(42), "bad-id", "Title"
+            conv(42), "ses_!!!", "Title"
         )
 
     assert store.created == []
@@ -365,7 +395,7 @@ async def test_messages_delegates_arguments_to_the_agent() -> None:
     expected = [Message(id="m1", role="user", text="hi", timestamp=1)]
     agent = FakeAgentSessions(messages=expected)
 
-    result = await _service(agent, FakeStore()).messages("ses_1", limit=5, before=100)
+    result = await _service(agent, FakeStore()).messages(conv(42), "ses_1", limit=5, before=100)
 
     assert result == expected
     assert agent.message_calls == [{"real_id": "ses_1", "limit": 5, "before": 100}]
@@ -379,7 +409,7 @@ async def test_messages_wraps_history_failures_in_a_typed_error() -> None:
             raise RuntimeError("db down")
 
     with pytest.raises(ConversationHistoryError):
-        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages("ses_1")
+        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages(conv(42), "ses_1")
 
 
 async def test_messages_logs_the_original_exception_before_wrapping(
@@ -398,7 +428,7 @@ async def test_messages_logs_the_original_exception_before_wrapping(
         caplog.at_level(logging.WARNING, logger=logger_name),
         pytest.raises(ConversationHistoryError),
     ):
-        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages("ses_1")
+        await _service(cast(Any, _ExplodingAgent()), FakeStore()).messages(conv(42), "ses_1")
 
     records = [
         record
@@ -445,3 +475,146 @@ async def test_sidebar_reports_idle_without_a_running_turn() -> None:
     ).sidebar(conv(42))
 
     assert snapshot.state == "idle"
+
+# -- merge (drafts + dedupe) --------------------------------------------
+
+
+async def test_list_conversations_merges_drafts_and_dedupes() -> None:
+    agent = FakeAgentSessions([_summary("ses_1"), _summary("ses_1")])
+    store = FakeStore(
+        [
+            _session("mine", "ses_1", is_active=True),
+            # A draft survives pruning when it already has a prompt (failed turn).
+            _session("chat-2", None, prompt_count=1),
+        ]
+    )
+
+    result = await _service(agent, store).list_conversations(conv(42))
+
+    assert [item.real_id for item in result] == [None, "ses_1"]
+    assert result[0].name == "chat-2"
+    assert result[0].pending is True
+    assert result[1].name == "mine"
+    assert result[1].pending is False
+
+
+# -- resolve_target -----------------------------------------------------
+
+
+async def test_resolve_target_by_handle_or_real_id() -> None:
+    store = FakeStore([_session("mine", "ses_1")])
+    service = _service(FakeAgentSessions(), store)
+
+    by_name = await service.resolve_target(conv(42), "mine")
+    by_real = await service.resolve_target(conv(42), "ses_1")
+
+    assert by_name.name == "mine"
+    assert by_real.name == "mine"
+
+    with pytest.raises(SessionNotFoundError):
+        await service.resolve_target(conv(42), "ghost")
+
+
+# -- open by handle -----------------------------------------------------
+
+
+async def test_open_by_handle_activates_draft() -> None:
+    store = FakeStore([_session("chat-2", None, is_active=True)])
+    agent = FakeAgentSessions()
+
+    name = await _service(agent, store).open(conv(42), "chat-2", "ignored")
+
+    assert name == "chat-2"
+    assert store.switched == [(conv(42), "chat-2")]
+    assert store.created == []
+
+
+# -- messages by handle -------------------------------------------------
+
+
+async def test_messages_draft_returns_empty() -> None:
+    store = FakeStore([_session("chat-4", None)])
+    agent = FakeAgentSessions(
+        messages=[Message(id="m1", role="user", text="hi", timestamp=1)]
+    )
+
+    result = await _service(agent, store).messages(conv(42), "chat-4")
+
+    assert result == []
+    assert agent.message_calls == []
+
+
+async def test_messages_unknown_handle_404() -> None:
+    store = FakeStore()
+
+    with pytest.raises(SessionNotFoundError):
+        await _service(FakeAgentSessions(), store).messages(conv(42), "ghost")
+
+
+# -- sidebar per session ------------------------------------------------
+
+
+async def test_sidebar_reports_pending_busy_and_active_name() -> None:
+    agent = FakeAgentSessions([_summary("ses_1")])
+    store = FakeStore(
+        [
+            _session("mine", "ses_1", is_active=True),
+            _session("chat-2", None, prompt_count=1),
+        ]
+    )
+
+    snapshot = await _service(
+        agent, store, prompt_service=FakePromptState(True)
+    ).sidebar(conv(42))
+
+    assert snapshot.active_name == "mine"
+    rows = {item.real_id: item for item in snapshot.sessions}
+    assert rows["ses_1"].busy is True
+    assert rows[None].busy is True
+    assert rows[None].pending is True
+
+
+async def test_sidebar_prunes_abandoned_empty_drafts() -> None:
+    agent = FakeAgentSessions([])
+    store = FakeStore(
+        [
+            _session("chat-2", None, is_active=True),
+            _session("chat-9", None),
+        ]
+    )
+
+    snapshot = await _service(agent, store).sidebar(conv(42))
+
+    assert store.pruned == ["chat-9"]
+    assert [(item.name, item.pending) for item in snapshot.sessions] == [
+        ("chat-2", True)
+    ]
+
+
+async def test_list_dedupes_legacy_duplicate_real_ids_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    agent = FakeAgentSessions([_summary("ses_dup")])
+    store = FakeStore(
+        [
+            _session("alpha", "ses_dup", is_active=False, prompt_count=1),
+            _session("beta", "ses_dup", is_active=True, prompt_count=5),
+        ]
+    )
+
+    with caplog.at_level(
+        logging.WARNING, logger="opencode_bot.services.conversations_service"
+    ):
+        result = await _service(agent, store).list_conversations(conv(42))
+
+    assert [summary.real_id for summary in result] == ["ses_dup"]
+    # The active binding wins the dedupe deterministically.
+    assert result[0].name == "beta"
+    warnings = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", "") == "session_real_id_duplicate"
+    ]
+    assert len(warnings) == 1
+    assert getattr(warnings[0], "kept_name", None) == "beta"
+    assert getattr(warnings[0], "dropped_name", None) == "alpha"

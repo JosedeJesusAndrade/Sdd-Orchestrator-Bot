@@ -7,8 +7,9 @@ ran to completion while the screen stayed empty (user turn, progress row
 and answer all invisible).
 
 These tests pin the invariant that fixes it: the conversation column is
-attached and visible from the very first frame, and the view appends every
-turn to that exact column and flushes with ``page.update()``.
+attached and visible from the very first frame, and each ``FletChatView``
+appends every turn to its OWN session column and flushes with
+``page.update()`` (P1 per-session render, R-UI-03).
 """
 
 from __future__ import annotations
@@ -35,14 +36,10 @@ class FakePage:
         self.update_calls += 1
 
 
-def _build_view() -> tuple[FletChatView, ChatScreen, FakePage]:
+def _build_view(session_name: str = "chat-1") -> tuple[FletChatView, ChatScreen, FakePage]:
     chat = build_chat_screen(model="deepseek/deepseek-flash", workdir=_REPO)
     page = FakePage()
-    view = FletChatView(
-        cast(ft.Page, page),
-        chat.conversation,
-        on_first_message=chat.reveal_conversation,
-    )
+    view = FletChatView(cast(ft.Page, page), chat.conversation, session_name)
     return view, chat, page
 
 
@@ -66,12 +63,25 @@ async def test_send_appends_to_the_attached_visible_column() -> None:
     # The SAME column instance that is attached to the screen received it.
     assert chat.conversation_holder.content is chat.conversation
     assert chat.conversation_holder.visible is True
-    # First message fades the welcome overlay out (CH-01); it stays mounted so
-    # the 300ms opacity animation can play, but stops hit-testing so it no
-    # longer swallows the conversation's scroll/tap (W2).
-    assert chat.greeting.opacity == 0.0
-    assert chat.greeting.ignore_interactions is True
     assert page.update_calls == 1
+
+
+async def test_view_writes_only_to_its_own_column() -> None:
+    """Two session views never cross-render (the core P1 invariant)."""
+    page = FakePage()
+    column_a = ft.Column(controls=[])
+    column_b = ft.Column(controls=[])
+    view_a = FletChatView(cast(ft.Page, page), column_a, "chat-1")
+    view_b = FletChatView(cast(ft.Page, page), column_b, "chat-2")
+
+    await view_a.send("para A", role="user")
+    await view_b.send("para B", role="assistant")
+
+    assert view_a.session_name == "chat-1"
+    assert view_b.session_name == "chat-2"
+    assert len(column_a.controls) == 1
+    assert len(column_b.controls) == 1
+    assert column_a.controls[0] is not column_b.controls[0]
 
 
 def test_flet_view_exposes_its_own_strings() -> None:
@@ -92,19 +102,13 @@ async def test_progress_row_is_appended_and_finished_in_place() -> None:
     assert page.update_calls == 2
 
 
-async def test_reset_clears_turns_and_rearms_the_first_message_hook() -> None:
-    """``reset`` empties the attached column and re-arms the welcome hook."""
-    calls: list[int] = []
+async def test_reset_clears_turns_and_keeps_the_column_reusable() -> None:
+    """``reset`` empties the attached column and leaves it mounted/reusable."""
     chat = build_chat_screen(model="deepseek/deepseek-flash", workdir=_REPO)
     page = FakePage()
-    view = FletChatView(
-        cast(ft.Page, page),
-        chat.conversation,
-        on_first_message=lambda: calls.append(1),
-    )
+    view = FletChatView(cast(ft.Page, page), chat.conversation, "chat-1")
 
     await view.send("hola", role="user")
-    assert calls == [1]
     assert len(chat.conversation.controls) == 1
 
     view.reset()
@@ -114,4 +118,4 @@ async def test_reset_clears_turns_and_rearms_the_first_message_hook() -> None:
     assert chat.conversation_holder.content is chat.conversation
 
     await view.send("otra vez", role="user")
-    assert calls == [1, 1]
+    assert len(chat.conversation.controls) == 1

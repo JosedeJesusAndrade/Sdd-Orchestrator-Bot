@@ -22,7 +22,7 @@ from services.prompt_service import PromptService
 from services.session_store import SessionInfo
 from tests.conversation_keys import conv
 
-SID = "ses_live_123"
+SID = "ses_live123"
 
 
 def _session(real_id: str | None) -> SessionInfo:
@@ -48,6 +48,13 @@ class _Store:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return self.active
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        if self.active is not None and self.active.name == name:
+            return self.active
+        return None
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -57,8 +64,27 @@ class _Store:
         self.increments += 1
         return self.increments
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        self.increments += 1
+        return self.increments
+
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         self.updated.append((conversation_id, real_id))
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        if self.active is None or self.active.name != name:
+            return False
+        if self.active.real_id == real_id or self.active.real_id:
+            return False
+        self.updated.append((conversation_id, real_id))
+        from dataclasses import replace
+
+        self.active = replace(self.active, real_id=real_id)
+        return True
 
 
 class _Handle:
@@ -135,6 +161,11 @@ class _Factory:
         return self._backend
 
 
+async def _run(service: PromptService, cid: ConversationKey, view: Any, text: str = "hola") -> str:
+    ctx = await service._capture_turn_context(cid, "default")
+    return await service.execute(ctx, text, view)
+
+
 async def test_live_backend_replaces_the_ticker(monkeypatch) -> None:
     import services.prompt_service as prompt_service
 
@@ -145,7 +176,7 @@ async def test_live_backend_replaces_the_ticker(monkeypatch) -> None:
         session_store=_Store(_session(None)), provider_factory=_Factory(backend)
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=view)
+    await _run(service, conv(1), view)
 
     # Only the live callback touched the placeholder: no "(Ns)" ticker.
     assert view.handle.updates == ["texto en vivo"]
@@ -162,7 +193,7 @@ async def test_cli_backend_keeps_the_ticker(monkeypatch) -> None:
         session_store=_Store(_session(None)), provider_factory=_Factory(backend)
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=view)
+    await _run(service, conv(1), view)
 
     assert backend.received_on_progress is None
     assert view.handle.updates
@@ -176,7 +207,7 @@ async def test_final_text_is_delivered_and_placeholder_finishes() -> None:
         session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=view)
+    await _run(service, conv(1), view)
 
     assert view.sent == ["Respuesta final"]
     assert view.handle.finished == ["\u2705 Completado."]
@@ -195,7 +226,7 @@ async def test_backend_failure_replaces_the_placeholder_and_reraises() -> None:
     )
 
     with pytest.raises(OpenCodeStreamError):
-        await service.execute(conversation_id=conv(1), prompt_text="hola", view=view)
+        await _run(service, conv(1), view)
 
     assert view.handle.errors
     assert view.handle.errors[0].startswith("\u274c Error:")
@@ -211,7 +242,7 @@ async def test_session_id_is_not_scraped_from_stdout() -> None:
     )
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _run(service, conv(1), _View())
 
     assert store.updated == []
 
@@ -225,7 +256,7 @@ async def test_session_id_from_result_is_persisted() -> None:
     )
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=_View())
+    await _run(service, conv(1), _View())
 
     assert store.updated == [(conv(1), SID)]
 
@@ -246,7 +277,7 @@ async def test_unapplied_permission_decision_is_visible_not_a_silent_success() -
         provider_factory=_Factory(backend),
     )
 
-    await service.execute(conversation_id=conv(1), prompt_text="hola", view=view)
+    await _run(service, conv(1), view)
 
     assert view.sent == [f"Respuesta final\n\n{TELEGRAM_STRINGS.permission_not_accepted_notice}"]
     assert view.handle.finished == []

@@ -116,6 +116,11 @@ class FakeStore:
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         pass
 
+    async def update_session_id_for(
+        self, conversation_id: Any, name: str, real_id: str
+    ) -> bool:
+        return True
+
     async def update_session_title(self, conversation_id: Any, name: str, title: str) -> None:
         pass
 

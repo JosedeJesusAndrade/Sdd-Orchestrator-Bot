@@ -57,6 +57,18 @@ def test_flet_on_send_calls_prompt_service_submit() -> None:
     )
 
 
+def test_flet_on_send_passes_the_displayed_session_to_submit() -> None:
+    """P1: submit now carries the origin session (cid, session_name, text, view)."""
+    submit_calls = _attribute_calls(_on_send(), "submit")
+    assert submit_calls
+    call = submit_calls[0]
+
+    assert len(call.args) >= 4, "submit(cid, session_name, text, view)"
+    session_arg = call.args[1]
+    assert isinstance(session_arg, ast.Name)
+    assert session_arg.id == "session_name"
+
+
 def test_flet_on_send_does_not_inline_execute_or_authorize() -> None:
     on_send = _on_send()
     assert not _attribute_calls(on_send, "execute"), "on_send must not call execute directly"

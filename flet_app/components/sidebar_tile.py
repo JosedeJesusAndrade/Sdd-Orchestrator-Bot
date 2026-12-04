@@ -57,7 +57,7 @@ def _title_value(session: ConversationSummary) -> str:
 
 
 def _adopted_badge(name: str) -> ft.Container:
-    """Small pill that marks a bot-adopted (renamable) row."""
+    """Small pill that shows the stable bot handle (renamable when bound)."""
     return ft.Container(
         content=ft.Text(
             value=name,
@@ -75,6 +75,29 @@ def _adopted_badge(name: str) -> ft.Container:
     )
 
 
+def _pending_badge() -> ft.Container:
+    """Small muted pill that marks a draft (no ``real_id`` captured yet)."""
+    return ft.Container(
+        content=ft.Text(
+            value="borrador",
+            size=DS.typography.muted_size,
+            color=DS.colors.text_secondary,
+            max_lines=1,
+        ),
+        padding=ft.Padding.symmetric(
+            horizontal=DS.spacing.sm,
+            vertical=DS.spacing.xs,
+        ),
+        border_radius=DS.radii.pill,
+        bgcolor=DS.colors.alpha(DS.colors.text_secondary, 0.12),
+    )
+
+
+def _is_editable(session: ConversationSummary) -> bool:
+    """Only a bot-bound row (handle + real id) can be renamed by ``real_id``."""
+    return session.name is not None and session.real_id is not None
+
+
 def session_tile(
     session: ConversationSummary,
     *,
@@ -83,14 +106,15 @@ def session_tile(
     edit_mode: bool = False,
     title_ref: ft.Ref[ft.TextField] | None = None,
 ) -> ft.Control:
-    """Render one session row: title, muted meta, active/adopted affordances.
+    """Render one session row: title, muted meta, active/handle/pending cues.
 
     ``edit_mode`` swaps the title for a dense inline ``TextField`` only when the
-    row is bot-bound (``adopted_name`` set); orphans stay read-only (EM-02).
-    ``title_ref`` is the drawer's handle for collecting the edited value on save;
-    ``data`` keeps the original title so the save path can skip unchanged rows.
+    row is bot-bound (``name`` + ``real_id`` set); drafts and orphans stay
+    read-only (EM-02). ``title_ref`` is the drawer's handle for collecting the
+    edited value on save; ``data`` keeps the original title so the save path can
+    skip unchanged rows.
     """
-    if edit_mode and session.adopted_name is not None:
+    if edit_mode and _is_editable(session):
         title: ft.Control = ft.TextField(
             ref=title_ref,
             value=session.title,
@@ -135,8 +159,10 @@ def session_tile(
                 tooltip="Conversación activa",
             )
         )
-    if session.adopted_name is not None:
-        trailing.append(_adopted_badge(session.adopted_name))
+    if session.name is not None:
+        trailing.append(_adopted_badge(session.name))
+    if session.pending:
+        trailing.append(_pending_badge())
 
     def handle_tap(_: ft.Event[ft.Container]) -> None:
         on_tap()

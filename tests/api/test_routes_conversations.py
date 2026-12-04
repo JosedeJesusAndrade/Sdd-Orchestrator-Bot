@@ -66,15 +66,35 @@ class FakeConversations:
             model="deepseek/deepseek-flash",
             profile_name="Tester",
             state="running",
+            active_name="chat-1",
         )
 
     async def messages(
-        self, real_id: str, limit: int = 50, before: int | None = None
+        self,
+        cid: ConversationKey,
+        target: str,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[Message]:
-        self.messages_calls.append({"real_id": real_id, "limit": limit, "before": before})
+        self.messages_calls.append(
+            {"cid": cid, "target": target, "limit": limit, "before": before}
+        )
+        if target == "unknown":
+            from services.session_store import SessionNotFoundError
+
+            raise SessionNotFoundError(target)
         if self._messages_error is not None:
             raise self._messages_error
         return list(self._messages)
+
+    async def resolve_target(self, cid: ConversationKey, target: str) -> SessionInfo:
+        if target in {"chat-1"}:
+            return _session("chat-1", "ses_a")
+        if target in {"chat-2"}:
+            return _session("chat-2", None)
+        from services.session_store import SessionNotFoundError
+
+        raise SessionNotFoundError(target)
 
     async def open(self, cid: ConversationKey, real_id: str, title: str) -> str:
         self.open_calls.append((cid, real_id, title))
@@ -118,7 +138,10 @@ class FakePromptService:
     def __init__(self, running: bool = False) -> None:
         self._running = running
 
-    def is_running(self, cid: ConversationKey) -> bool:
+    def is_running(self, cid: ConversationKey, session_name: str) -> bool:
+        return self._running
+
+    def any_running(self, cid: ConversationKey) -> bool:
         return self._running
 
 
@@ -141,6 +164,7 @@ def test_sidebar_returns_fused_snapshot(tmp_path: Path) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["active_real_id"] == "ses_a"
+    assert body["active_name"] == "chat-1"
     assert body["workdir"] == str(Path("C:/work"))
     assert body["model"] == "deepseek/deepseek-flash"
     assert body["state"] == "running"
@@ -175,7 +199,10 @@ def test_messages_delegate_and_serialize_iso_timestamp(tmp_path: Path) -> None:
     body = response.json()
     assert body[0]["text"] == "hi"
     assert body[0]["timestamp"].endswith("Z")
-    assert conversations.messages_calls == [{"real_id": "ses_a", "limit": 5, "before": 99}]
+    call = conversations.messages_calls[0]
+    assert call["target"] == "ses_a"
+    assert call["limit"] == 5
+    assert call["before"] == 99
 
 
 def test_messages_history_failure_is_503_never_empty(tmp_path: Path) -> None:
@@ -241,3 +268,30 @@ def test_rename_unbound_returns_null(tmp_path: Path) -> None:
         )
     assert response.status_code == 200
     assert response.json() is None
+
+def test_messages_by_handle_delegates_with_target(tmp_path: Path) -> None:
+    conversations = FakeConversations()
+    client, _store, token, _cid = build_client(_core(conversations), tmp_path)
+    with client:
+        response = client.get("/v1/conversations/chat-1/messages", headers=auth(token))
+    assert response.status_code == 200
+    assert conversations.messages_calls[0]["target"] == "chat-1"
+
+
+def test_messages_unknown_handle_is_404(tmp_path: Path) -> None:
+    conversations = FakeConversations()
+    client, _store, token, _cid = build_client(_core(conversations), tmp_path)
+    with client:
+        response = client.get("/v1/conversations/unknown/messages", headers=auth(token))
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_open_by_handle_activates(tmp_path: Path) -> None:
+    conversations = FakeConversations([_summary()])
+    client, _store, token, _cid = build_client(_core(conversations), tmp_path)
+    with client:
+        response = client.post("/v1/conversations/chat-1/open", headers=auth(token))
+    assert response.status_code == 200
+    assert response.json() == {"name": "chat-9"}
+    assert conversations.open_calls[0][1:] == ("chat-1", "chat-1")

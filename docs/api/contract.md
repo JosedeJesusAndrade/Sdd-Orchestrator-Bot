@@ -91,19 +91,21 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 |---|---|---|---|---|
 | `GET /v1/sidebar` | **(P)** | — | `SidebarSnapshot` | `200` |
 | `GET /v1/conversations` | **(P)** | query `limit` (1–200, default 50) | `ConversationSummary[]` | `200` |
-| `GET /v1/conversations/{real_id}/messages` | **(P)** | query `limit` (1–200, default 50), `before` (int, cursor) | `Message[]` | `200`, `503` (historial caído), `404` |
+| `GET /v1/conversations/{handle}/messages` | **(P)** | `{handle}` = handle o `ses_`; query `limit` (1–200, default 50), `before` (int, cursor) | `Message[]` | `200` (draft vacío → `[]`), `404` (handle desconocido), `503` (historial caído) |
 | `POST /v1/conversations/new` | **(P)** | — | `SessionInfo` | `201` |
-| `POST /v1/conversations/{real_id}/open` | **(P)** | body `{title?}` (opcional) | `{name}` | `200`, `404` |
+| `POST /v1/conversations/{handle}/open` | **(P)** | `{handle}` = handle o `ses_`; body `{title?}` (opcional) | `{name}` | `200`, `404` |
 | `PATCH /v1/conversations/{real_id}` | **(P)** | `{title}` | `SessionInfo \| null` | `200` |
 
 DTO principales:
 
-- `SidebarSnapshot`: `sessions: ConversationSummary[]`, `active_real_id`, `workdir`, `model`, `profile_name`, `state` (`"idle"` \| `"running"`).
-- `ConversationSummary`: `real_id`, `title`, `created_at`, `updated_at`, `message_count`, `directory`, `agent`, `is_active`, `adopted_name`.
+- `SidebarSnapshot`: `sessions: ConversationSummary[]`, `active_real_id`, `active_name`, `workdir`, `model`, `profile_name`, `state` (`"idle"` \| `"running"`). `sessions[]` incluye los drafts (`real_id: null`, `name`, `pending: true`, `busy: false`).
+- `ConversationSummary`: `real_id` (**nullable**), `name` (handle estable), `pending`, `busy`, `title`, `created_at`, `updated_at`, `message_count`, `directory`, `agent`, `is_active`, `adopted_name` (alias deprecado de `name`).
 - `Message`: `id`, `role`, `text`, `timestamp`, `parts: [{type, text}]`.
 - `SessionInfo`: `name`, `real_id`, `title`, `created`, `last_used`, `prompt_count`, `is_active`, `workdir`.
 
-Un fallo de historial responde `503 history_unavailable`, nunca `200 []`.
+El **handle** es el `session_name` estable (`chat-N`, `default`, adoptado) y no cambia al capturar el `ses_`. Un draft (creado con "+") es listable y abrible por su handle **antes** del primer prompt: su `real_id` es `null` hasta que el primer turno captura el `ses_`. El sistema auto-limpia los drafts vacíos abandonados (`real_id is null`, `prompt_count == 0`, no activos) y conserva el draft activo vacío y cualquier draft con al menos un prompt.
+
+Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; un draft vacío sí es `200 []` (vacío legítimo).
 
 ### 4.4 Sesiones (recursos secundarios/de depuración)
 
@@ -123,12 +125,15 @@ Un fallo de historial responde `503 history_unavailable`, nunca `200 []`.
 
 | Método y ruta | Auth | Petición | Respuesta | Estados |
 |---|---|---|---|---|
-| `POST /v1/prompts` | **(P)** | `{text, client_msg_id?}` | `{turn_id, status}` | `202`, `409` (busy), `403` (denegado) |
-| `POST /v1/prompts/cancel` | **(P)** | — | `{cancelled}` | `200` |
-| `GET /v1/prompts/state` | **(P)** | — | `{busy, session_id, server_status}` | `200` |
-| `POST /v1/prompts/reconcile` | **(P)** | — | `ReconcileResult` | `200` |
+| `POST /v1/prompts` | **(P)** | `{text, client_msg_id?, session?}` | `202 {turn_id, status, session, session_id?}` | `202`, `409` (busy), `403` (denegado) |
+| `POST /v1/prompts/cancel` | **(P)** | `{session?}` | `{cancelled}` | `200` |
+| `GET /v1/prompts/state` | **(P)** | query `session` (opcional) | `{busy, session_id, server_status, session}` | `200` |
+| `POST /v1/prompts/reconcile` | **(P)** | `{session?}` | `ReconcileResult` | `200` |
 
-- `POST /v1/prompts` responde `202` con `status="running"` y ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP.
+- `session` es el handle de la sesión destino. Omitirlo opera sobre la sesión **activa** (compat con clientes que aún no lo envían).
+- `POST /v1/prompts` responde `202` con `status="running"`, `session` (el handle resuelto) y `session_id?` cuando ya se conoce; ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP. Un segundo prompt mientras hay un turno activo —en la **misma** o en **otra** sesión— responde `409 busy` sin encolar (P1 es serial).
+- `GET /v1/prompts/state?session=` devuelve el estado de **esa** sesión; sin `session` devuelve el agregado compatible (`busy` booleano).
+- `POST /v1/prompts/cancel {session}` cancela **solo** esa sesión (sin `session`, la activa) y es idempotente.
 - `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
 - `ReconcileResult`: `session_id`, `server_status`, `aborted_stale`, `busy`.
 
@@ -179,6 +184,7 @@ Escape de path y operaciones prohibidas responden `403 forbidden` (`error.kind =
 GET /v1/events
 Authorization: Bearer <token>
 Last-Event-ID: <n>        # opcional, para reanudar
+                        # ?session=<handle> opcional, filtra por sesión
 ```
 
 Respuesta `text/event-stream`. Al conectar, el servidor envía:
@@ -188,7 +194,7 @@ Respuesta `text/event-stream`. Al conectar, el servidor envía:
 3. Replay de eventos posteriores a `Last-Event-ID` (si el id sigue en el buffer) **o** un `resync` (si el id es desconocido, hay hueco o el buffer se desbordó).
 4. Eventos en vivo y un heartbeat `: hb <id>` cada `API_SSE_HEARTBEAT` segundos.
 
-El stream está acotado a la conversación del cliente autenticado. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state` al (re)conectar.
+El stream está acotado a la conversación del cliente autenticado. Con `?session=<handle>` se filtran **replay y eventos en vivo** por `session_name` (o `session_id`); los marcos de control `hello` y `resync` **siempre pasan** (no se filtran). Sin `?session` el cliente recibe el stream completo de la conversación. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state?session=` al (re)conectar.
 
 > **R-SSE-09 — DESCARTADO en v1.** El reconcile automático al conectar SSE y el evento `status.changed` de bienvenida **no** se implementan en v1 (el servidor no reconcilia en el handshake). El cliente obtiene el estado real llamando a `GET /v1/prompts/state` al (re)conectar. Esto mantiene el transporte delgado y evita bloquear el handshake en una llamada al engine.
 
@@ -202,6 +208,7 @@ El stream está acotado a la conversación del cliente autenticado. Cerrar la co
   "conversation": "api:4f9a2c1b7e03",
   "turn_id": "t-8d1c0a2f9b3e",
   "session_id": "ses_abc123",
+  "session_name": "chat-1",
   "ts": "2026-12-01T17:04:11.512Z",
   "payload": { "text": "procesando", "coalesced": true }
 }
@@ -216,6 +223,7 @@ data: {"v":1,"type":"turn.progress","event_id":42,...}
 ```
 
 - `event_id` es estrictamente creciente por conversación.
+- Cada evento de turno lleva `session_id`, `turn_id` y `session_name` (nullable en marcos de control), para atribuir el progreso/respuesta a la sesión de origen.
 - El progreso (`turn.progress`) se **coalesce**: solo se emite la última actualización; los intermedios se descartan.
 - Los eventos terminales (`turn.completed`, `turn.cancelled`, `turn.error`) nunca se descartan bajo backpressure.
 

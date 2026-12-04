@@ -78,3 +78,16 @@ def test_custom_clock_sets_timestamp() -> None:
     sink = ConversationEventSink("api:abc", clock=lambda: fixed)
     event = sink.append("turn.started", {})
     assert event.ts == "2026-12-01T12:00:00Z"
+
+def test_append_carries_session_name() -> None:
+    sink = ConversationEventSink("api:abc")
+    event = sink.append(
+        "turn.text", {"t": "x"}, session_id="ses_1", session_name="chat-1"
+    )
+    assert event.session_name == "chat-1"
+    assert event.to_dict()["session_name"] == "chat-1"
+
+    sink.update_progress({"t": "p"}, session_id="ses_1", session_name="chat-1")
+    _version, progress = sink.take_progress(0)
+    assert progress is not None
+    assert progress.session_name == "chat-1"

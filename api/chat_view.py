@@ -79,11 +79,13 @@ class ApiChatView:
         sink: ConversationEventSink,
         *,
         session_id: str | None = None,
+        session_name: str | None = None,
         metrics: MetricsRegistry | None = None,
     ) -> None:
         self.conversation = conversation
         self.turn_id = turn_id
         self.session_id = session_id
+        self.session_name = session_name
         self._sink = sink
         self._metrics = metrics
         self._started_at: float | None = None
@@ -110,6 +112,7 @@ class ApiChatView:
             payload,
             turn_id=self.turn_id,
             session_id=self.session_id,
+            session_name=self.session_name,
         )
 
     def emit_text(self, text: str) -> None:
@@ -122,6 +125,7 @@ class ApiChatView:
             {"text": text, "coalesced": True},
             turn_id=self.turn_id,
             session_id=self.session_id,
+            session_name=self.session_name,
         )
 
     def finish_turn(self, event_type: str, payload: dict[str, object]) -> None:
@@ -144,6 +148,7 @@ class ApiChatView:
             "client_id": client_id_var.get(),
             "chat_id_masked": mask_conversation_key(str(self.conversation)),
             "session_id": self.session_id,
+            "session_name": self.session_name,
             "turn_id": self.turn_id,
         }
         if extra:

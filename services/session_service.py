@@ -25,7 +25,11 @@ from persistence.sessions import (
     fetch_opencode_sessions,
     invalidate_opencode_sessions_cache,
 )
-from services.agent_sessions import SessionCatalog, is_valid_real_id
+from services.agent_sessions import (
+    InvalidSessionIdError,
+    SessionCatalog,
+    is_valid_real_id,
+)
 from services.session_commands import (
     SessionAdopted,
     SessionCommand,
@@ -180,6 +184,19 @@ class InvalidSessionNameError(ValueError):
         super().__init__(f"Invalid session name: '{name}'")
 
 
+class InvalidSessionTargetError(ValueError):
+    """Raised when a provided session target is blank/whitespace-only (F-P1).
+
+    Mapped to ``422 invalid_value/session`` so a client that sends
+    ``{"session": "   "}`` gets a clear validation error instead of silently
+    running the turn on the active session.
+    """
+
+    def __init__(self, target: str) -> None:
+        self.target = target
+        super().__init__(f"Invalid session target: {target!r}")
+
+
 class SessionService:
     """Session operations shared by every frontend."""
 
@@ -299,6 +316,38 @@ class SessionService:
 
         return await self._store.create_session(conversation_id, DEFAULT_SESSION_NAME)
 
+    async def resolve_or_active(
+        self, conversation_id: ConversationKey, requested: str | None
+    ) -> SessionInfo:
+        """Resolve a requested target; the SINGLE owner of the session policy (F-P1).
+
+        - ``None``/absent -> the active session (``ensure_active``; compat).
+        - blank/whitespace-only -> :class:`InvalidSessionTargetError` (``422``).
+        - starts with ``ses_`` -> validate + resolve by ``real_id``; unknown ->
+          ``SessionNotFoundError`` (``404``).
+        - anything else -> resolve by session name; unknown ->
+          ``SessionNotFoundError`` (``404``). A provided-but-unknown target NEVER
+          silently falls back to the active session.
+        """
+        if requested is None:
+            return await self.ensure_active(conversation_id)
+
+        target = requested.strip()
+        if not target:
+            raise InvalidSessionTargetError(requested)
+
+        sessions = await self._store.list_sessions(conversation_id)
+        if target.startswith("ses_"):
+            if not is_valid_real_id(target):
+                raise InvalidSessionIdError(target)
+            match = next((s for s in sessions if s.real_id == target), None)
+        else:
+            match = next((s for s in sessions if s.name == target), None)
+
+        if match is None:
+            raise SessionNotFoundError(target)
+        return match
+
     async def new_chat(self, conversation_id: ConversationKey) -> SessionInfo:
         """Create and activate the next free ``chat-N`` session (SS-02).
 
@@ -308,6 +357,10 @@ class SessionService:
         first prompt creates it. The effective workdir is stamped on the record
         (SS-05).
         """
+        # R-SESS-03: drop abandoned empty drafts before creating a new one so
+        # the list never accumulates stale "+" sessions (the active draft is
+        # preserved).
+        await self.prune_empty_drafts(conversation_id)
         existing = await self._store.list_sessions(conversation_id)
         taken = {session.name for session in existing}
         index = 1
@@ -327,6 +380,25 @@ class SessionService:
         )
         invalidate_opencode_sessions_cache()
         return session
+
+    async def prune_empty_drafts(self, conversation_id: ConversationKey) -> list[str]:
+        """Delete abandoned EMPTY drafts, keeping the active one (R-SESS-03).
+
+        A draft is empty when it has no ``real_id`` and ``prompt_count == 0``.
+        Drafts with at least one prompt (even a failed turn) are preserved, and
+        the currently active draft is never pruned (a single reusable draft is
+        allowed). Uses the low-level store primitive so no ``default`` is
+        resurrected. Returns the names that were removed.
+        """
+        sessions = await self._store.list_sessions(conversation_id)
+        pruned: list[str] = []
+        for session in sessions:
+            if session.is_active:
+                continue
+            if session.real_id is None and session.prompt_count == 0:
+                await self._store.prune_session(conversation_id, session.name)
+                pruned.append(session.name)
+        return pruned
 
     async def rename(
         self, conversation_id: ConversationKey, real_id: str, title: str
@@ -480,10 +552,17 @@ class SessionService:
     async def adopt(self, conversation_id: ConversationKey, real_id: str, name: str) -> None:
         """Adopt an existing OpenCode session under a bot-managed name.
 
+        A ``real_id`` binds to at most ONE bot session (R-TURN-02 / F-P2). The
+        binding goes through the de-duplicated
+        :meth:`SessionStore.update_session_id_for`; re-adopting the same id under
+        the same name is an idempotent success, while adopting it under a
+        different name is a conflict.
+
         Raises:
             InvalidSessionNameError: if ``name`` fails the naming rules.
             SessionNotDiscoveredError: if ``real_id`` is unknown to OpenCode.
-            SessionExistsError: if ``name`` is already used for this chat.
+            SessionExistsError: if ``name`` is already used, or if ``real_id`` is
+                already bound to a different session.
         """
         if not is_valid_session_name(name):
             raise InvalidSessionNameError(name)
@@ -502,11 +581,30 @@ class SessionService:
             title = oc_by_id[real_id].get("title", name)
 
         existing = await self._store.list_sessions(conversation_id)
+
+        # F-P2: refuse to create a second binding for an already-adopted id.
+        bound = next((s for s in existing if s.real_id == real_id), None)
+        if bound is not None:
+            if bound.name == name:
+                logger.info(
+                    "Session already adopted (idempotent)",
+                    extra={
+                        "event": "session_adopt_idempotent",
+                        "session_name": name,
+                        "session_id": real_id,
+                        "chat_id_masked": mask_conversation_key(conversation_id),
+                    },
+                )
+                return
+            raise SessionExistsError(
+                f"OpenCode session '{real_id}' is already bound to '{bound.name}'"
+            )
+
         if any(s.name == name for s in existing):
             raise SessionExistsError(f"Session '{name}' already exists")
 
         await self._store.create_session(conversation_id, name)
-        await self._store.update_session_id(conversation_id, real_id)
+        await self._store.update_session_id_for(conversation_id, name, real_id)
         await self._store.update_session_title(conversation_id, name, title)
         invalidate_opencode_sessions_cache()
 

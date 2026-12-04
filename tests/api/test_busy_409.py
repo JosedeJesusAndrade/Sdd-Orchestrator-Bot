@@ -34,6 +34,16 @@ _SESSION = SessionInfo(
     prompt_count=0,
     is_active=True,
 )
+_SESSION_2 = SessionInfo(
+    name="chat-2",
+    real_id="ses_2",
+    title="Other demo",
+    created="2026-05-19T00:00:00+00:00",
+    last_used=None,
+    prompt_count=0,
+    is_active=False,
+)
+_SESSIONS = {"chat-1": _SESSION, "chat-2": _SESSION_2}
 
 
 async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 5000) -> None:
@@ -51,6 +61,11 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        return _SESSIONS.get(name)
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -59,10 +74,20 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        return 0
+
     async def update_session_id(
         self, conversation_id: ConversationKey, real_id: str
     ) -> None:
         return None
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        return True
 
 
 class BlockingBackend:
@@ -107,8 +132,9 @@ def _build(
     tmp_path: Path,
 ) -> tuple[Any, PromptService, BlockingBackend, str, ConversationKey]:
     backend = BlockingBackend()
+    session_store = FakeStore()
     service = PromptService(
-        session_store=FakeStore(),
+        session_store=session_store,
         provider_factory=cast(Any, FakeFactory(backend)),
     )
     settings = make_settings(tmp_path)
@@ -116,7 +142,7 @@ def _build(
     token, client_id = store.issue()
     cid = mint_conversation_key(client_id)
     app = create_app(
-        cast(Any, fake_core(prompt_service=service)),
+        cast(Any, fake_core(prompt_service=service, session_store=session_store)),
         settings,
         broker=EventBroker(),
         token_store=store,
@@ -135,7 +161,7 @@ async def test_genuine_busy_returns_409_without_enqueuing(tmp_path: Path) -> Non
         assert first.status_code == 202
 
         await _spin_until(lambda: backend.started.is_set())
-        assert service.is_local_running(cid) is True
+        assert service.is_local_running(cid, "chat-1") is True
 
         second = await client.post(
             "/v1/prompts", json={"text": "second"}, headers=auth(token)
@@ -146,7 +172,7 @@ async def test_genuine_busy_returns_409_without_enqueuing(tmp_path: Path) -> Non
         assert backend.calls == 1
 
         backend.release.set()
-        await _spin_until(lambda: not service.is_local_running(cid))
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
 
 
 async def test_busy_with_new_client_msg_id_is_409_and_creates_no_turn(
@@ -178,4 +204,51 @@ async def test_busy_with_new_client_msg_id_is_409_and_creates_no_turn(
         assert first_turn.startswith("t-")
 
         backend.release.set()
-        await _spin_until(lambda: not service.is_local_running(cid))
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
+
+async def test_second_prompt_same_session_returns_409(tmp_path: Path) -> None:
+    app, service, backend, token, cid = _build(tmp_path)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.post(
+            "/v1/prompts", json={"text": "first", "session": "chat-1"}, headers=auth(token)
+        )
+        assert first.status_code == 202
+        assert first.json()["session"] == "chat-1"
+
+        await _spin_until(lambda: backend.started.is_set())
+
+        second = await client.post(
+            "/v1/prompts", json={"text": "second", "session": "chat-1"}, headers=auth(token)
+        )
+        assert second.status_code == 409
+        assert second.json()["error"]["code"] == "busy"
+        assert backend.calls == 1
+
+        backend.release.set()
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
+
+
+async def test_second_prompt_different_session_returns_409(tmp_path: Path) -> None:
+    app, service, backend, token, cid = _build(tmp_path)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.post(
+            "/v1/prompts", json={"text": "first", "session": "chat-1"}, headers=auth(token)
+        )
+        assert first.status_code == 202
+
+        await _spin_until(lambda: backend.started.is_set())
+
+        # P1 is serial: a prompt in ANOTHER session is rejected while chat-1 runs.
+        second = await client.post(
+            "/v1/prompts", json={"text": "second", "session": "chat-2"}, headers=auth(token)
+        )
+        assert second.status_code == 409
+        assert second.json()["error"]["code"] == "busy"
+        assert backend.calls == 1
+
+        backend.release.set()
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))

@@ -55,7 +55,7 @@ class ConversationsPort(Protocol):
 
     async def list_conversations(self, key: ConversationKey) -> list[ConversationSummary]: ...
 
-    async def open(self, key: ConversationKey, real_id: str, title: str) -> str: ...
+    async def open(self, key: ConversationKey, target: str, title: str) -> str: ...
 
 
 class SessionWriterPort(Protocol):
@@ -99,6 +99,8 @@ class SidebarSnapshot:
     state: LoadState[None]
     error: SidebarFailure | None
     profile_name: str
+    #: Stable handle of the active session (drafts have no ``real_id``).
+    active_name: str | None = None
 
 
 # ── Stored-title overlay (D2 — the rename must be VISIBLE) ─────────────
@@ -123,9 +125,9 @@ def _overlay_stored_titles(
     }
     overlaid: list[ConversationSummary] = []
     for summary in sessions:
-        adopted = summary.adopted_name
-        stored_title = stored_titles.get(adopted) if adopted else None
-        if stored_title and stored_title != adopted:
+        handle = summary.name or summary.adopted_name
+        stored_title = stored_titles.get(handle) if handle else None
+        if stored_title and stored_title != handle:
             overlaid.append(replace(summary, title=stored_title))
         else:
             overlaid.append(summary)
@@ -174,6 +176,7 @@ class SidebarController(Loadable[None]):
             state=self._state,
             error=None,
             profile_name=default_profile_name() if profile_name is None else profile_name,
+            active_name=None,
         )
 
     @property
@@ -206,43 +209,51 @@ class SidebarController(Loadable[None]):
                 self._snapshot,
                 sessions=tuple(data.sessions),
                 active_real_id=data.active.real_id if data.active is not None else None,
+                active_name=data.active.name if data.active is not None else None,
                 workdir=str(data.workdir.path),
                 model=data.model,
             )
         return self._snapshot
 
-    async def select(self, real_id: str) -> SidebarSnapshot:
-        """Activate ``real_id`` (adopting it when needed) WITHOUT re-listing.
+    async def select(self, target: str) -> SidebarSnapshot:
+        """Activate a session by HANDLE (or ``ses_`` id) WITHOUT re-listing.
 
-        Switching sessions used to call :meth:`load`, which re-queries the agent
-        history (a ~2 s CLI boot). The active highlight and the (possibly new)
-        adopted name are patched into the cached snapshot instead, so a switch
-        costs no history read at all (FD-04).
+        Selection is by handle because drafts have no ``real_id``. ``open`` also
+        accepts a raw ``ses_`` id (adopting it when new), so an orphan engine row
+        can still be opened. The active highlight and adopted name are patched
+        into the cached snapshot — a switch costs no history read (FD-04).
         """
         title = next(
-            (session.title for session in self._snapshot.sessions if session.real_id == real_id),
-            real_id,
+            (
+                session.title
+                for session in self._snapshot.sessions
+                if session.name == target or session.real_id == target
+            ),
+            target,
         )
         try:
-            name = await self._conversations.open(self._key, real_id, title)
+            active_name = await self._conversations.open(self._key, target, title)
         except Exception as exc:
             self._fail(exc)
             return self._snapshot
+
+        def patch(session: ConversationSummary) -> ConversationSummary:
+            selected = session.name == active_name or (
+                target.startswith("ses_") and session.real_id == target
+            )
+            name = active_name if selected and session.name is None else session.name
+            adopted = (
+                active_name if selected and session.adopted_name is None else session.adopted_name
+            )
+            return replace(session, is_active=selected, name=name, adopted_name=adopted)
+
+        sessions = tuple(patch(session) for session in self._snapshot.sessions)
+        active_real_id = next((session.real_id for session in sessions if session.is_active), None)
         self._snapshot = replace(
             self._snapshot,
-            active_real_id=real_id,
-            sessions=tuple(
-                replace(
-                    session,
-                    is_active=session.real_id == real_id,
-                    adopted_name=(
-                        name
-                        if session.real_id == real_id and session.adopted_name is None
-                        else session.adopted_name
-                    ),
-                )
-                for session in self._snapshot.sessions
-            ),
+            active_name=active_name,
+            active_real_id=active_real_id,
+            sessions=sessions,
         )
         return self._snapshot
 

@@ -123,3 +123,45 @@ def test_error_envelope_shape() -> None:
         error=ErrorDetail(code="busy", kind="busy", detail="already running")
     ).model_dump()
     assert payload == {"error": {"code": "busy", "kind": "busy", "detail": "already running"}}
+
+def test_conversation_summary_nullable_and_new_fields() -> None:
+    core = ConversationSummary(
+        real_id=None,
+        title="draft",
+        created_at=0,
+        updated_at=0,
+        message_count=0,
+        directory="",
+        agent="",
+        is_active=True,
+        adopted_name="chat-1",
+        name="chat-1",
+        pending=True,
+        busy=False,
+    )
+    payload = json.loads(ConversationSummaryOut.from_core(core).model_dump_json())
+    assert payload["real_id"] is None
+    assert payload["name"] == "chat-1"
+    assert payload["pending"] is True
+    assert payload["busy"] is False
+
+
+def test_prompt_dtos_carry_session() -> None:
+    from api.schemas import (
+        PromptCancelRequest,
+        PromptReconcileRequest,
+        PromptStateResponse,
+        PromptSubmitRequest,
+        PromptSubmitResponse,
+    )
+
+    assert PromptSubmitRequest(text="hi", session="chat-1").session == "chat-1"
+    response = PromptSubmitResponse(turn_id="t-1", status="running", session="chat-1")
+    assert response.session == "chat-1"
+    assert response.session_id is None
+    state = PromptStateResponse(
+        busy=False, session_id=None, server_status=None, session="chat-1"
+    )
+    assert state.session == "chat-1"
+    assert PromptCancelRequest(session="chat-2").session == "chat-2"
+    assert PromptReconcileRequest().session is None

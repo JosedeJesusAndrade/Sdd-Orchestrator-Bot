@@ -88,11 +88,14 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode=ParseMode.MARKDOWN_V2,
         )
 
-        # Delegate to PromptService via container
+        # Delegate to PromptService via container. Capture the origin context
+        # BEFORE the await so a session switch mid-turn cannot re-attribute it.
+        key = telegram_key(chat_id)
+        ctx = await container.prompt_service.active_turn_context(key)
         await container.prompt_service.execute(
-            conversation_id=telegram_key(chat_id),
-            prompt_text=text,
-            view=TelegramChatView(container.message_sender, chat_id),
+            ctx,
+            text,
+            TelegramChatView(container.message_sender, chat_id),
         )
 
     except PromptAlreadyRunningError:
@@ -148,10 +151,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     try:
+        key = telegram_key(chat_id)
+        ctx = await container.prompt_service.active_turn_context(key)
         await container.prompt_service.execute(
-            conversation_id=telegram_key(chat_id),
-            prompt_text=prompt,
-            view=TelegramChatView(container.message_sender, chat_id),
+            ctx,
+            prompt,
+            TelegramChatView(container.message_sender, chat_id),
         )
     except PromptAlreadyRunningError:
         await msg.reply_text("\u23f3 Ya hay un prompt en proceso. Usa /cancel para cancelarlo.")

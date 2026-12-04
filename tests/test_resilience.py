@@ -24,8 +24,8 @@ from flet_app.flet_chat_view import render_history
 from flet_app.resilience import BUSY_NOTICE, DisconnectGuard, busy_notice
 from frontends.telegram.strings import TELEGRAM_STRINGS
 from services.agent_sessions import Message
-from services.prompt_service import PromptService, ReconcileResult
-from services.session_store import SessionInfo
+from services.prompt_service import PromptService, ReconcileResult, SessionTurnKey
+from services.session_store import SessionInfo, SessionStore
 from tests.conversation_keys import conv
 
 SID = "ses_resilience_1"
@@ -49,9 +49,17 @@ class _Store:
     async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
         return self.active
 
+    async def get_session(self, conversation_id: Any, name: str) -> SessionInfo | None:
+        if self.active is not None and self.active.name == name:
+            return self.active
+        return None
+
 
 class _Workdir:
     async def resolve(self, conversation_id: Any) -> Any:
+        return SimpleNamespace(path=Path(r"C:\project"))
+
+    async def resolve_for(self, conversation_id: Any, session_name: str) -> Any:
         return SimpleNamespace(path=Path(r"C:\project"))
 
 
@@ -107,14 +115,25 @@ class _FakeStore:
     async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
         return _session()
 
+    async def get_session(self, conversation_id: Any, name: str) -> SessionInfo | None:
+        return _session()
+
     async def get_chat_setting(self, conversation_id: Any, key: str, default: Any = None) -> Any:
         return default
 
     async def increment_prompt_count(self, conversation_id: Any) -> int:
         return 1
 
+    async def increment_prompt_count_for(self, conversation_id: Any, name: str) -> int:
+        return 1
+
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         return None
+
+    async def update_session_id_for(
+        self, conversation_id: Any, name: str, real_id: str
+    ) -> bool:
+        return False
 
 
 class _Handle:
@@ -188,19 +207,20 @@ async def test_disconnect_with_running_prompt_aborts_the_server_turn() -> None:
     client = _Client(status="busy")
     service = _service(client)
     key = conv(1)
+    turn = SessionTurnKey(key, "default")
     backend = _Backend()
     # Simulate an in-flight prompt owned by this process.
-    service._running[key] = asyncio.current_task()  # type: ignore[assignment]
-    service._backends[key] = backend  # type: ignore[assignment]
+    service._running[turn] = asyncio.current_task()  # type: ignore[assignment]
+    service._backends[turn] = backend  # type: ignore[assignment]
 
-    handled = await service.abort_on_disconnect(key)
+    handled = await service.abort_on_disconnect(key, "default")
 
     assert handled is True
     assert backend.cancelled == 1
     assert client.aborted == [SID]
     # The server-abort clears the cached busy flag; ``_running`` is cleared by
     # the execute() finally when the cancelled task unwinds.
-    assert service._server_busy.get(key) is False
+    assert service._server_busy.get(turn) is False
 
 
 async def test_disconnect_abort_logs_info_not_error(
@@ -222,11 +242,10 @@ async def test_disconnect_abort_logs_info_not_error(
     view: Any = _View()
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
-        task = asyncio.create_task(
-            service.execute(conversation_id=key, prompt_text="hola", view=view)
-        )
+        ctx = await service._capture_turn_context(key, "default")
+        task = asyncio.create_task(service.execute(ctx, "hola", view))
         await backend.started.wait()
-        await service.abort_on_disconnect(key)
+        await service.abort_on_disconnect(key, "default")
         with pytest.raises(RuntimeError):
             await task
 
@@ -258,14 +277,14 @@ async def test_reconcile_aborts_stale_busy_turn_and_loads_real_history() -> None
     service = _service(client)
     key = conv(1)
 
-    result = await service.reconcile(key)
+    result = await service.reconcile(key, "default")
 
     assert result.aborted_stale is True
     assert result.busy is False
     assert client.aborted == [SID]
-    assert service.is_running(key) is False
+    assert service.is_running(key, "default") is False
 
-    messages = await service.load_server_history(key)
+    messages = await service.load_server_history(key, "default")
 
     assert messages is not None
     assert [(m.role, m.text) for m in messages] == [
@@ -287,7 +306,7 @@ async def test_reconcile_resets_local_when_abort_fails_and_server_stays_busy(
     key = conv(1)
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
-        result = await service.reconcile(key)
+        result = await service.reconcile(key, "default")
 
     assert result.aborted_stale is False
     assert result.busy is False
@@ -295,7 +314,7 @@ async def test_reconcile_resets_local_when_abort_fails_and_server_stays_busy(
     assert client.aborted == [SID, SID, SID]
     assert len(client.status_queries) == 1 + 3  # initial probe + one per attempt
     # The local state is NOT stuck.
-    assert service.is_running(key) is False
+    assert service.is_running(key, "default") is False
     assert busy_notice(result) is None
     # ...and the real failure is recorded as an ERROR.
     errors = [
@@ -312,9 +331,9 @@ async def test_reconcile_keeps_a_live_local_turn_untouched() -> None:
     client = _Client(status="busy")
     service = _service(client)
     key = conv(1)
-    service._running[key] = asyncio.current_task()  # type: ignore[assignment]
+    service._running[SessionTurnKey(key, "default")] = asyncio.current_task()  # type: ignore[assignment]
 
-    result = await service.reconcile(key)
+    result = await service.reconcile(key, "default")
 
     assert result.busy is True
     assert result.aborted_stale is False
@@ -329,15 +348,97 @@ async def test_reconcile_with_idle_server_is_clean(
     key = conv(1)
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
-        result = await service.reconcile(key)
+        result = await service.reconcile(key, "default")
 
     assert result.busy is False
     assert result.aborted_stale is False
     assert client.aborted == []
-    assert service.is_running(key) is False
+    assert service.is_running(key, "default") is False
     assert busy_notice(result) is None
     # An idle server is not a failure: no ERROR record at all.
     assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+class _PerSessionClient:
+    """Server double with independent busy state per OpenCode session id."""
+
+    def __init__(self, busy_ids: set[str]) -> None:
+        self._busy = dict.fromkeys(busy_ids, True)
+        self.aborted: list[str] = []
+        self.status_queries: list[str] = []
+
+    async def get_session_status(
+        self, session_id: str, *, directory: Any = None
+    ) -> str | None:
+        self.status_queries.append(session_id)
+        return "busy" if self._busy.get(session_id) else "idle"
+
+    async def abort(self, session_id: str, *, directory: Any = None) -> bool:
+        self.aborted.append(session_id)
+        self._busy[session_id] = False
+        return True
+
+    async def get_messages(
+        self, session_id: str, limit: int = 50, *, directory: Any = None
+    ) -> list[dict[str, Any]]:
+        return []
+
+
+async def test_reconcile_targets_named_session(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    cid = conv(1)
+    await store.create_session(cid, "chat-1")
+    await store.create_session(cid, "chat-2")
+    await store.update_session_id_for(cid, "chat-1", "ses_a")
+    await store.update_session_id_for(cid, "chat-2", "ses_b")
+    client = _Client(status="busy")
+    service = PromptService(
+        session_store=store,
+        provider_factory=object(),  # type: ignore[arg-type]
+        effective_workdir=_Workdir(),  # type: ignore[arg-type]
+        server_client=client,  # type: ignore[arg-type]
+        stale_abort_attempts=2,
+        stale_abort_backoff_s=0.01,
+    )
+
+    result = await service.reconcile(cid, "chat-2")
+
+    assert result.session_id == "ses_b"
+    # Only the NAMED session's server id is probed/aborted; chat-1 is untouched.
+    assert client.aborted == ["ses_b"]
+    assert set(client.status_queries) == {"ses_b"}
+    assert service.is_running(cid, "chat-2") is False
+    assert service.is_running(cid, "chat-1") is False
+
+
+async def test_reconnect_reconciles_each_session_and_clears_orphans(
+    tmp_path: Path,
+) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    cid = conv(1)
+    await store.create_session(cid, "chat-1")
+    await store.create_session(cid, "chat-2")
+    await store.update_session_id_for(cid, "chat-1", "ses_a")
+    await store.update_session_id_for(cid, "chat-2", "ses_b")
+    client = _PerSessionClient({"ses_a", "ses_b"})
+    service = PromptService(
+        session_store=store,
+        provider_factory=object(),  # type: ignore[arg-type]
+        effective_workdir=_Workdir(),  # type: ignore[arg-type]
+        server_client=client,  # type: ignore[arg-type]
+        stale_abort_attempts=2,
+        stale_abort_backoff_s=0.01,
+    )
+
+    # The reconnect loop reconciles every visible/known session (R-RES-01).
+    for name in ("chat-1", "chat-2"):
+        await service.reconcile(cid, name)
+
+    # Each orphan was aborted once and nothing is left "loading"/busy.
+    assert client.aborted == ["ses_a", "ses_b"]
+    assert service.running_sessions(cid) == frozenset()
+    assert service.is_running(cid, "chat-1") is False
+    assert service.is_running(cid, "chat-2") is False
 
 
 # 3. reconnect -> real history replaces a static partial --------------------

@@ -58,7 +58,7 @@ def _summary(
     title: str = "t",
     *,
     active: bool = False,
-    adopted_name: str | None = None,
+    name: str | None = None,
 ) -> ConversationSummary:
     return ConversationSummary(
         real_id=real_id,
@@ -69,7 +69,8 @@ def _summary(
         directory="/w",
         agent="opencode",
         is_active=active,
-        adopted_name=adopted_name,
+        adopted_name=name,
+        name=name,
     )
 
 
@@ -97,10 +98,12 @@ class FakeConversations:
         *,
         list_error: Exception | None = None,
         open_error: Exception | None = None,
+        open_result: str | None = None,
     ) -> None:
         self.items = items or []
         self.list_error = list_error
         self.open_error = open_error
+        self.open_result = open_result
         self.list_calls: list[object] = []
         self.open_calls: list[tuple[object, str, str]] = []
 
@@ -110,11 +113,14 @@ class FakeConversations:
             raise self.list_error
         return list(self.items)
 
-    async def open(self, key: object, real_id: str, title: str) -> str:
-        self.open_calls.append((key, real_id, title))
+    async def open(self, key: object, target: str, title: str) -> str:
+        self.open_calls.append((key, target, title))
         if self.open_error is not None:
             raise self.open_error
-        return "default"
+        if self.open_result is not None:
+            return self.open_result
+        # A handle stays itself; a raw ``ses_`` id becomes an adopted name.
+        return "adopted" if target.startswith("ses_") else target
 
 
 class FakeSessionWriter:
@@ -218,7 +224,7 @@ def test_load_error_carries_a_typed_failure() -> None:
 # ── SidebarSnapshot shape ──────────────────────────────────────────────
 
 
-def test_sidebar_snapshot_has_exactly_eight_fields() -> None:
+def test_sidebar_snapshot_has_the_expected_fields() -> None:
     assert [field.name for field in dataclasses.fields(SidebarSnapshot)] == [
         "expanded",
         "sessions",
@@ -228,6 +234,7 @@ def test_sidebar_snapshot_has_exactly_eight_fields() -> None:
         "state",
         "error",
         "profile_name",
+        "active_name",
     ]
 
 
@@ -330,31 +337,41 @@ async def test_load_failure_is_a_typed_error_snapshot() -> None:
 
 
 async def test_select_activates_without_relisting() -> None:
-    conversations = FakeConversations([_summary("ses_a", "Alpha"), _summary("ses_b", "Beta")])
+    conversations = FakeConversations(
+        [
+            _summary("ses_a", "Alpha", name="chat-a"),
+            _summary("ses_b", "Beta", name="chat-b"),
+        ]
+    )
     controller = _controller(conversations)
     await controller.load()
 
-    snapshot = await controller.select("ses_b")
+    snapshot = await controller.select("chat-b")
 
     # No extra list: the active row is patched in place (BUG #2, no re-list).
-    assert conversations.open_calls == [(_KEY, "ses_b", "Beta")]
+    assert conversations.open_calls == [(_KEY, "chat-b", "Beta")]
     assert len(conversations.list_calls) == 1
+    assert snapshot.active_name == "chat-b"
     assert snapshot.active_real_id == "ses_b"
     assert [item.is_active for item in snapshot.sessions] == [False, True]
     assert snapshot.state == LoadReady(None)
 
 
 async def test_select_patches_the_adopted_name_locally() -> None:
-    conversations = FakeConversations([_summary("ses_b", "Beta", adopted_name=None)])
+    conversations = FakeConversations(
+        [_summary("ses_b", "Beta", name=None)], open_result="default"
+    )
     controller = _controller(conversations)
     await controller.load()
 
+    # An orphan row (no handle) is opened by its ``ses_`` id and adopted.
     snapshot = await controller.select("ses_b")
 
-    # ``FakeConversations.open`` returns "default": the freshly adopted row now
-    # carries that name without a re-list.
+    assert snapshot.sessions[0].name == "default"
     assert snapshot.sessions[0].adopted_name == "default"
     assert snapshot.sessions[0].is_active is True
+    assert snapshot.active_name == "default"
+    assert snapshot.active_real_id == "ses_b"
 
 
 async def test_select_uses_the_real_id_when_no_title_is_cached() -> None:
@@ -435,7 +452,7 @@ async def test_rename_failure_publishes_a_typed_error() -> None:
 
 async def test_load_overlays_the_stored_title_over_opencode() -> None:
     conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", adopted_name="chat-2")]
+        [_summary("ses_a", "Título de OpenCode", name="chat-2")]
     )
     state = FakeSessionState(stored=[_session("ses_a", name="chat-2", title="Mi proyecto")])
     controller = _controller(conversations, state=state)
@@ -448,7 +465,7 @@ async def test_load_overlays_the_stored_title_over_opencode() -> None:
 
 async def test_load_keeps_the_opencode_title_when_stored_equals_name() -> None:
     conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", adopted_name="chat-1")]
+        [_summary("ses_a", "Título de OpenCode", name="chat-1")]
     )
     state = FakeSessionState(stored=[_session("ses_a", name="chat-1", title="chat-1")])
     controller = _controller(conversations, state=state)
@@ -471,7 +488,7 @@ async def test_load_does_not_overlay_orphans() -> None:
 async def test_rename_is_visible_after_reload() -> None:
     # The CRITICAL proof: OpenCode's title never changes; only the store does.
     conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", adopted_name="chat-2")]
+        [_summary("ses_a", "Título de OpenCode", name="chat-2")]
     )
     state = FakeSessionState(stored=[_session("ses_a", name="chat-2", title="chat-2")])
     writer = FakeSessionWriter()

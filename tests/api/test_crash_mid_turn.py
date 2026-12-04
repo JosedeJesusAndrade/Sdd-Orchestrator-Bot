@@ -57,6 +57,11 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        return _SESSION if name == _SESSION.name else None
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -65,10 +70,20 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        return 0
+
     async def update_session_id(
         self, conversation_id: ConversationKey, real_id: str
     ) -> None:
         return None
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        return True
 
 
 class FakeServerClient:
@@ -145,14 +160,14 @@ async def test_reconcile_hard_cleanup_aborts_orphan_turn() -> None:
     backend = ImmediateBackend()
     service = _service(server, backend)
 
-    result = await service.reconcile(_CID)
+    result = await service.reconcile(_CID, "chat-1")
 
     assert result.session_id == "ses_1"
     assert result.aborted_stale is True
     assert result.busy is False
     assert server.aborts >= 1
     assert server.status == "idle"
-    assert service.is_running(_CID) is False
+    assert service.is_running(_CID, "chat-1") is False
 
 
 async def test_new_prompt_accepted_after_stale_abort() -> None:
@@ -162,7 +177,7 @@ async def test_new_prompt_accepted_after_stale_abort() -> None:
     sink = ConversationEventSink(str(_CID))
     view = ApiChatView(_CID, "t-new", sink)
 
-    result = await service.submit(_CID, "after crash", view, background=False)
+    result = await service.submit(_CID, "chat-1", "after crash", view, background=False)
 
     assert result.accepted is True
     assert result.aborted_stale is True
@@ -178,12 +193,12 @@ async def test_stale_cleanup_resets_local_even_when_abort_never_confirms_idle() 
     server = FakeServerClient(go_idle_on_abort=False)
     service = _service(server, ImmediateBackend(), attempts=2)
 
-    result = await service.reconcile(_CID)
+    result = await service.reconcile(_CID, "chat-1")
 
     assert result.aborted_stale is True
     assert result.busy is False
     assert server.aborts == 2
-    assert service.is_running(_CID) is False
+    assert service.is_running(_CID, "chat-1") is False
 
 
 async def test_restart_prompt_returns_202_after_stale_abort(tmp_path: Path) -> None:
@@ -197,7 +212,7 @@ async def test_restart_prompt_returns_202_after_stale_abort(tmp_path: Path) -> N
     cid = mint_conversation_key(client_id)
     broker = EventBroker()
     app = create_app(
-        cast(Any, fake_core(prompt_service=service)),
+        cast(Any, fake_core(prompt_service=service, session_store=FakeStore())),
         settings,
         broker=broker,
         token_store=store,
@@ -209,7 +224,7 @@ async def test_restart_prompt_returns_202_after_stale_abort(tmp_path: Path) -> N
             "/v1/prompts", json={"text": "after crash"}, headers=auth(token)
         )
         assert response.status_code == 202
-        await _spin_until(lambda: not service.is_local_running(cid))
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
 
     assert server.aborts >= 1
     assert backend.calls == 1

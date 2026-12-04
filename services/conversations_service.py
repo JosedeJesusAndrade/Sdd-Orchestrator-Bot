@@ -26,8 +26,8 @@ from services.agent_sessions import (
 )
 from services.effective_workdir import env_fallback_workdir
 from services.session_service import SessionService
-from services.session_store import SessionStore
-from utils.logging import log_exception
+from services.session_store import SessionInfo, SessionNotFoundError, SessionStore
+from utils.logging import get_module_logger, log_exception, mask_conversation_key
 
 if TYPE_CHECKING:
     from services.conversation import ConversationKey
@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 
 _SLUG_MAX_LENGTH = 30
 _DEFAULT_PROFILE_NAME = "Local"
+
+logger = get_module_logger(__name__)
 
 
 class ConversationHistoryError(Exception):
@@ -60,6 +62,7 @@ class SidebarSnapshot:
     model: str
     profile_name: str
     state: str
+    active_name: str | None = None
 
 
 def _profile_name() -> str:
@@ -91,6 +94,49 @@ def _unique_name(base: str, taken: set[str]) -> str:
         if candidate not in taken:
             return candidate
         counter += 1
+
+
+def _prefer_session(current: SessionInfo, candidate: SessionInfo) -> SessionInfo:
+    """Deterministic winner when two bindings share a ``real_id`` (F-P6)."""
+    if current.is_active != candidate.is_active:
+        return current if current.is_active else candidate
+    if current.prompt_count != candidate.prompt_count:
+        return current if current.prompt_count > candidate.prompt_count else candidate
+    return current
+
+
+def _dedupe_by_real_id(
+    stored: list[SessionInfo], conversation_id: ConversationKey
+) -> dict[str, SessionInfo]:
+    """Collapse legacy duplicate ``real_id`` bindings deterministically (F-P6).
+
+    F-P2 guarantees a ``real_id`` binds to one session; this defends against a
+    store written before that guarantee. The winner prefers the active session,
+    then the one with more prompts, then the first seen. A dropped binding is
+    always logged so a handle never disappears silently.
+    """
+    by_real_id: dict[str, SessionInfo] = {}
+    for info in stored:
+        if not info.real_id:
+            continue
+        current = by_real_id.get(info.real_id)
+        if current is None:
+            by_real_id[info.real_id] = info
+            continue
+        winner = _prefer_session(current, info)
+        loser = info if winner is current else current
+        by_real_id[info.real_id] = winner
+        logger.warning(
+            "Duplicate real_id in session store; keeping one binding",
+            extra={
+                "event": "session_real_id_duplicate",
+                "chat_id_masked": mask_conversation_key(conversation_id),
+                "session_id": info.real_id,
+                "kept_name": winner.name,
+                "dropped_name": loser.name,
+            },
+        )
+    return by_real_id
 
 
 class ConversationsService:
@@ -130,7 +176,7 @@ class ConversationsService:
         )
         model = await self._session_store.get_model(conversation_id)
         running = (
-            self._prompt_service.is_running(conversation_id)
+            self._prompt_service.any_running(conversation_id)
             if self._prompt_service is not None
             else False
         )
@@ -141,12 +187,28 @@ class ConversationsService:
             model=model,
             profile_name=_profile_name(),
             state="running" if running else "idle",
+            active_name=active.name if active is not None else None,
         )
+
+    def _session_busy(self, conversation_id: ConversationKey, name: str | None) -> bool:
+        """Per-session turn state for the sidebar row (R-SESS-01, R-API-06)."""
+        if name is None or self._prompt_service is None:
+            return False
+        return self._prompt_service.is_running(conversation_id, name)
 
     async def list_conversations(
         self, conversation_id: ConversationKey
     ) -> list[ConversationSummary]:
-        """List root conversations, annotated with adoption/active state."""
+        """Merge the store ∪ engine into one listable set (R-SESS-01..03).
+
+        Engine summaries drive the real conversations (dedupe by ``real_id``),
+        annotated with their adoption handle and per-session busy state. Store
+        drafts (``real_id is None``) become first-class rows so a "+" session is
+        listable BEFORE its first prompt. Abandoned empty drafts are pruned
+        lazily here.
+        """
+        await self._session_service.prune_empty_drafts(conversation_id)
+
         directory: str | None = None
         if self._effective_workdir is not None:
             directory = str((await self._effective_workdir.resolve(conversation_id)).path)
@@ -158,49 +220,116 @@ class ConversationsService:
             raise ConversationHistoryError(str(exc)) from exc
 
         active_name = next((s.name for s in stored if s.is_active), None)
-        by_real_id = {s.real_id: s for s in stored if s.real_id}
+        by_real_id = _dedupe_by_real_id(stored, conversation_id)
+
+        drafts = [
+            ConversationSummary(
+                real_id=None,
+                title=info.title,
+                created_at=0,
+                updated_at=0,
+                message_count=0,
+                directory=directory or "",
+                agent="",
+                is_active=info.is_active,
+                adopted_name=info.name,
+                name=info.name,
+                pending=True,
+                busy=self._session_busy(conversation_id, info.name),
+            )
+            for info in stored
+            if info.real_id is None
+        ]
 
         result: list[ConversationSummary] = []
+        seen: set[str] = set()
         for summary in summaries:
-            info = by_real_id.get(summary.real_id)
+            if summary.real_id is not None:
+                if summary.real_id in seen:
+                    continue
+                seen.add(summary.real_id)
+            info = by_real_id.get(summary.real_id) if summary.real_id is not None else None
+            name = info.name if info is not None else None
             result.append(
                 replace(
                     summary,
-                    adopted_name=info.name if info is not None else None,
-                    is_active=info is not None and info.name == active_name,
+                    adopted_name=name,
+                    name=name,
+                    pending=False,
+                    busy=self._session_busy(conversation_id, name),
+                    is_active=name is not None and name == active_name,
                 )
             )
-        return result
+        return drafts + result
 
-    async def open(self, conversation_id: ConversationKey, real_id: str, title: str) -> str:
-        """Activate a conversation, adopting it first when it is new.
+    async def resolve_target(
+        self, conversation_id: ConversationKey, target: str
+    ) -> SessionInfo:
+        """Resolve a handle or ``ses_`` id to its bot session (R-SESS-04).
 
-        Returns the bot session name that is now active.
+        A target starting with ``ses_`` is matched by ``real_id``; anything else
+        is a session handle matched by ``name``. Unknown targets raise
+        :class:`SessionNotFoundError` so the transport maps them to ``404``.
         """
-        if not is_valid_real_id(real_id):
-            raise InvalidSessionIdError(real_id)
-
         stored = await self._session_store.list_sessions(conversation_id)
-        existing = next((s for s in stored if s.real_id == real_id), None)
-        if existing is not None:
-            await self._session_service.switch(conversation_id, existing.name)
-            return existing.name
+        if target.startswith("ses_"):
+            match = next((s for s in stored if s.real_id == target), None)
+        else:
+            match = next((s for s in stored if s.name == target), None)
+        if match is None:
+            raise SessionNotFoundError(target)
+        return match
 
-        name = _unique_name(_slugify(title, real_id), {s.name for s in stored})
-        await self._session_service.adopt(conversation_id, real_id, name)
-        return name
+    async def open(self, conversation_id: ConversationKey, target: str, title: str) -> str:
+        """Activate a conversation by handle OR ``ses_`` id (R-SESS-04).
+
+        A ``ses_`` id is adopted first when it is new (compat with the previous
+        real-id flow); a handle must already exist. Returns the active name.
+        """
+        if target.startswith("ses_"):
+            if not is_valid_real_id(target):
+                raise InvalidSessionIdError(target)
+
+            stored = await self._session_store.list_sessions(conversation_id)
+            existing = next((s for s in stored if s.real_id == target), None)
+            if existing is not None:
+                await self._session_service.switch(conversation_id, existing.name)
+                return existing.name
+
+            name = _unique_name(_slugify(title, target), {s.name for s in stored})
+            await self._session_service.adopt(conversation_id, target, name)
+            return name
+
+        resolved = await self.resolve_target(conversation_id, target)
+        await self._session_service.switch(conversation_id, resolved.name)
+        return resolved.name
 
     async def messages(
-        self, real_id: str, limit: int = 50, before: int | None = None
+        self,
+        conversation_id: ConversationKey,
+        target: str,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[Message]:
-        """Load a page of messages, wrapping history outages in a typed error.
+        """Load messages by handle or ``ses_`` id (R-SESS-04).
 
-        R-CONV-07: a dead history source must surface as a typed failure (the
-        transport maps it to ``503``), never as a misleading empty list. This is
-        the seam that decides what counts as a history outage, mirroring
-        :meth:`list_conversations`; a programming error above this layer is left
+        A ``ses_`` id is read directly (compat with raw history reads). A handle
+        is resolved through the store; a draft with no ``real_id`` returns
+        ``[]`` — an empty conversation is legitimate, never ``503``. A real
+        history outage still surfaces as a typed error (``503``).
+
+        R-CONV-07: a dead history source must surface as a typed failure, never
+        as a misleading empty list; a programming error above this layer is left
         untouched so the transport maps it to ``500`` (O9).
         """
+        if is_valid_real_id(target):
+            real_id = target
+        else:
+            session = await self.resolve_target(conversation_id, target)
+            if session.real_id is None:
+                return []
+            real_id = session.real_id
+
         try:
             return await self._agent_sessions.get_messages(
                 real_id, limit=limit, before=before

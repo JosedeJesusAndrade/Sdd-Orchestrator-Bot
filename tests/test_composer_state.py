@@ -14,6 +14,8 @@ import flet as ft
 
 from flet_app.components.composer import build_composer
 from flet_app.core.design_system import DS
+from flet_app.session_views import composer_running
+from tests.conversation_keys import conv
 
 
 def test_field_is_multiline_one_to_five_lines_and_never_submits() -> None:
@@ -111,3 +113,32 @@ def test_set_workdir_updates_the_caption() -> None:
 
     assert composer.workdir_text.value == "…\\python\\Sdd-Orchestrator-Telegram-Bot"
     assert composer.workdir_caption.tooltip == path
+
+
+class _FakeRunningPrompt:
+    """Reports which session handles currently own a turn."""
+
+    def __init__(self, running: set[str]) -> None:
+        self._running = running
+
+    def is_running(self, conversation_id: object, session_name: str) -> bool:
+        return session_name in self._running
+
+
+def test_running_reflects_displayed_session() -> None:
+    """The composer follows the DISPLAYED session, not a global busy boolean."""
+    composer = build_composer(workdir=".")
+    prompt = _FakeRunningPrompt({"chat-1"})
+    key = conv("flet:local")
+
+    # Displayed chat-1 (running) => cancel.
+    composer.set_running(composer_running(prompt, key, "chat-1"))
+    assert composer.running is True
+    assert cast(ft.Icon, composer.icon_switcher.content).icon == ft.Icons.STOP_CIRCLE
+    assert composer.send_button.tooltip == "Cancelar"
+
+    # Displayed chat-2 (idle while chat-1 runs) => send.
+    composer.set_running(composer_running(prompt, key, "chat-2"))
+    assert composer.running is False
+    assert cast(ft.Icon, composer.icon_switcher.content).icon == ft.Icons.ARROW_UPWARD
+    assert composer.send_button.tooltip == "Enviar"

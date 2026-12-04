@@ -223,8 +223,11 @@ class _FakePromptService:
         self.calls: list[tuple[Any, str, Any]] = []
         self._error = error
 
-    async def execute(self, *, conversation_id: Any, prompt_text: str, view: Any) -> None:
-        self.calls.append((conversation_id, prompt_text, view))
+    async def active_turn_context(self, conversation_id: Any) -> Any:
+        return SimpleNamespace(conversation_id=conversation_id, session_name="default")
+
+    async def execute(self, ctx: Any, prompt_text: str, view: Any) -> None:
+        self.calls.append((ctx.conversation_id, prompt_text, view))
         if self._error is not None:
             raise self._error
 

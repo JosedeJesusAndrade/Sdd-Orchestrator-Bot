@@ -19,10 +19,11 @@ from services.agent_sessions import ConversationSummary
 
 def _summary(
     *,
-    real_id: str = "ses_abc123",
+    real_id: str | None = "ses_abc123",
     title: str = "Saludo desde la app Flet",
     message_count: int = 3,
-    adopted_name: str | None = "saludo-desde-la-app-flet",
+    name: str | None = "saludo-desde-la-app-flet",
+    pending: bool = False,
 ) -> ConversationSummary:
     now_ms = int(time.time() * 1000)
     return ConversationSummary(
@@ -34,7 +35,9 @@ def _summary(
         directory="C:/repo",
         agent="opencode",
         is_active=False,
-        adopted_name=adopted_name,
+        adopted_name=name,
+        name=name,
+        pending=pending,
     )
 
 
@@ -68,7 +71,7 @@ def test_message_count_label() -> None:
     assert message_count_label(3) == "3 mensajes"
 
 
-def test_session_tile_renders_title_meta_and_adopted_badge() -> None:
+def test_session_tile_renders_title_meta_and_handle_badge() -> None:
     calls: list[str] = []
     tile = cast(
         ft.Container,
@@ -101,8 +104,23 @@ def test_session_tile_edit_mode_edits_bot_bound_rows() -> None:
 
 
 def test_session_tile_edit_mode_keeps_orphans_read_only() -> None:
-    orphan = _summary(adopted_name=None)
+    orphan = _summary(name=None)
     tile = session_tile(orphan, active=False, on_tap=lambda: None, edit_mode=True)
 
     assert not any(isinstance(c, ft.TextField) for c in _walk(tile))
     assert "Saludo desde la app Flet" in _texts(tile)
+
+
+def test_session_tile_pending_draft_shows_a_badge_and_is_not_editable() -> None:
+    draft = _summary(real_id=None, name="chat-3", pending=True)
+
+    tile = cast(
+        ft.Container,
+        session_tile(draft, active=False, on_tap=lambda: None, edit_mode=True),
+    )
+
+    texts = _texts(tile)
+    assert "chat-3" in texts
+    assert "borrador" in texts
+    # A draft has no real_id, so it cannot be renamed by real_id.
+    assert not any(isinstance(c, ft.TextField) for c in _walk(tile))

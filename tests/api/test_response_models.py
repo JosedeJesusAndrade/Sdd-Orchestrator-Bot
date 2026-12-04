@@ -146,7 +146,7 @@ def test_open_takes_title_in_body_and_returns_name(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json() == {"name": "chat-9"}
     _assert_response_model(
-        client, "/v1/conversations/{real_id}/open", "POST", "OpenConversationResponse"
+        client, "/v1/conversations/{handle}/open", "POST", "OpenConversationResponse"
     )
 
 
@@ -220,6 +220,7 @@ def test_sidebar_response_model_declared(tmp_path: Path) -> None:
     assert set(response.json()) == {
         "sessions",
         "active_real_id",
+        "active_name",
         "workdir",
         "model",
         "profile_name",

@@ -14,8 +14,11 @@ class _RecordingPromptService:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, str]] = []
 
-    async def execute(self, *, conversation_id: Any, prompt_text: str, view: Any) -> None:
-        self.calls.append((conversation_id, prompt_text))
+    async def active_turn_context(self, conversation_id: Any) -> Any:
+        return SimpleNamespace(conversation_id=conversation_id, session_name="default")
+
+    async def execute(self, ctx: Any, prompt_text: str, view: Any) -> None:
+        self.calls.append((ctx.conversation_id, prompt_text))
 
 
 async def test_telegram_text_handler_mints_the_namespaced_key() -> None:

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core_config import DEFAULT_MODEL, DEFAULT_SESSION_NAME
+from services.agent_sessions import is_valid_real_id
 from services.conversation import ConversationKey
 from utils.logging import get_module_logger, mask_conversation_key
 
@@ -127,13 +128,25 @@ class SessionStorePort(Protocol):
 
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None: ...
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None: ...
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any: ...
 
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int: ...
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int: ...
+
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None: ...
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool: ...
 
 
 # ── Service ────────────────────────────────────────────────────────────
@@ -285,6 +298,33 @@ class SessionStore:
             last_used=session.get("last_used"),
             prompt_count=session.get("prompt_count", 0),
             is_active=True,
+            workdir=session.get("workdir"),
+        )
+
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        """Return a session by NAME, independent of which one is active.
+
+        Unlike :meth:`get_active_session`, this never resolves the ``active``
+        pointer: it is the primitive used to attribute a turn to its origin
+        session (R-TURN-01).
+        """
+        data = await self._load()
+        cid = str(conversation_id)
+        chat_data = data.get(cid, {})
+        session = chat_data.get("sessions", {}).get(name)
+        if not session:
+            return None
+        active_name = chat_data.get("active")
+        return SessionInfo(
+            name=name,
+            real_id=session.get("id"),
+            title=session.get("title", name),
+            created=session.get("created", ""),
+            last_used=session.get("last_used"),
+            prompt_count=session.get("prompt_count", 0),
+            is_active=(name == active_name),
             workdir=session.get("workdir"),
         )
 
@@ -490,6 +530,26 @@ class SessionStore:
         count: int = session["prompt_count"]
         return count
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        """Increment the prompt count for the NAMED session (not the active one).
+
+        Returns the new count, or ``0`` when the session does not exist. The
+        named session's ``last_used`` is refreshed; the ``active`` pointer is
+        never moved (R-SESS-03, R-TURN-01).
+        """
+        data = await self._load()
+        cid = str(conversation_id)
+        session = data.get(cid, {}).get("sessions", {}).get(name)
+        if session is None:
+            return 0
+        session["prompt_count"] = session.get("prompt_count", 0) + 1
+        session["last_used"] = datetime.now(UTC).isoformat()
+        await self._save(data)
+        count: int = session["prompt_count"]
+        return count
+
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         """Update the real OpenCode session ID for the active session."""
         data = await self._load()
@@ -499,6 +559,91 @@ class SessionStore:
         if active_name in sessions:
             sessions[active_name]["id"] = real_id
         await self._save(data)
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        """Bind ``real_id`` to the NAMED session, idempotently and de-duplicated.
+
+        Returns ``True`` when the binding was written, ``False`` for any no-op.
+        Guards (R-TURN-02):
+          1. the named session must exist;
+          2. it must not already carry the same ``real_id`` (idempotent);
+          3. it must not already be bound to a DIFFERENT real id (first wins);
+          4. that ``real_id`` must not already belong to another session of
+             this conversation (two sessions never share a ``real_id``).
+
+        A malformed ``real_id`` (failing ``is_valid_real_id``) is rejected as a
+        no-op and logged, so a bad backend value can never poison the store
+        (F-P3).
+        """
+        if not is_valid_real_id(real_id):
+            logger.warning(
+                "Rejected malformed real_id (no binding written)",
+                extra={
+                    "event": "session_id_rejected",
+                    "session_name": name,
+                    "session_id": real_id,
+                    "chat_id_masked": mask_conversation_key(conversation_id),
+                },
+            )
+            return False
+
+        data = await self._load()
+        cid = str(conversation_id)
+        sessions = data.get(cid, {}).get("sessions", {})
+        session = sessions.get(name)
+        if session is None:
+            return False
+        existing = session.get("id")
+        if existing == real_id:
+            return False
+        if existing:
+            # Already bound to another real id: the first binding wins so a
+            # late, mis-attributed write cannot overwrite it.
+            return False
+        if any(
+            other_name != name and other.get("id") == real_id
+            for other_name, other in sessions.items()
+        ):
+            return False
+        session["id"] = real_id
+        await self._save(data)
+        return True
+
+    async def prune_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> str | None:
+        """Low-level removal of a session record (no auto-``default`` seeding).
+
+        Unlike :meth:`delete_session`, this never creates a replacement
+        ``default`` and never auto-switches to a surviving session. It is the
+        primitive used by :meth:`SessionService.prune_empty_drafts` (R-SESS-03).
+        Returns the removed session's ``real_id`` (or ``None``).
+        """
+        data = await self._load()
+        cid = str(conversation_id)
+        chat_data = data.get(cid, {})
+        sessions = chat_data.get("sessions", {})
+        session = sessions.get(name)
+        if session is None:
+            return None
+        real_id: str | None = session.get("id")
+        del sessions[name]
+        if chat_data.get("active") == name:
+            # Never seed a replacement here: a dangling pointer is harmless and
+            # the caller owns any re-selection policy.
+            chat_data["active"] = None
+        await self._save(data)
+        logger.info(
+            "Session pruned",
+            extra={
+                "event": "session_pruned",
+                "session_name": name,
+                "chat_id_masked": mask_conversation_key(conversation_id),
+            },
+        )
+        return real_id
 
     async def update_session_title(
         self, conversation_id: ConversationKey, name: str, title: str

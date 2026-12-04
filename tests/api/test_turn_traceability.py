@@ -30,6 +30,7 @@ async def test_turn_logs_include_trace_fields(caplog: pytest.LogCaptureFixture) 
             "t-1",
             sink,
             session_id="ses_x",
+            session_name="chat-1",
         )
         with caplog.at_level(logging.INFO, logger=_LOGGER):
             handle = await view.start_progress()
@@ -48,6 +49,7 @@ async def test_turn_logs_include_trace_fields(caplog: pytest.LogCaptureFixture) 
     assert started.request_id == "req-123"
     assert started.client_id == "dev-9"
     assert started.session_id == "ses_x"
+    assert started.session_name == "chat-1"
     assert str(started.chat_id_masked).startswith("api:")
     assert "*" in started.chat_id_masked
 
@@ -55,4 +57,5 @@ async def test_turn_logs_include_trace_fields(caplog: pytest.LogCaptureFixture) 
     assert finished.request_id == "req-123"
     assert finished.client_id == "dev-9"
     assert finished.session_id == "ses_x"
+    assert finished.session_name == "chat-1"
     assert finished.terminal_event == "turn.completed"

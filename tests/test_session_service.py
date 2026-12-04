@@ -15,17 +15,23 @@ from typing import Any, cast
 
 import pytest
 
-from services.agent_sessions import ConversationSummary
+from services.agent_sessions import ConversationSummary, InvalidSessionIdError
 from services.effective_workdir import WorkdirResolution, WorkdirSource
 from services.session_service import (
     DeleteOutcome,
     DiscoveredSession,
     InvalidSessionNameError,
+    InvalidSessionTargetError,
     SessionListSnapshot,
     SessionNotDiscoveredError,
     SessionService,
 )
-from services.session_store import SessionExistsError, SessionInfo, SessionStore
+from services.session_store import (
+    SessionExistsError,
+    SessionInfo,
+    SessionNotFoundError,
+    SessionStore,
+)
 from tests.conversation_keys import conv
 
 
@@ -92,6 +98,9 @@ class FakeStore:
     async def list_sessions(self, conversation_id: Any) -> list[SessionInfo]:
         return list(self.sessions)
 
+    async def get_session(self, conversation_id: Any, name: str) -> SessionInfo | None:
+        return next((s for s in self.sessions if s.name == name), None)
+
     async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
         return next((s for s in self.sessions if s.is_active), None)
 
@@ -119,6 +128,20 @@ class FakeStore:
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         self.updated_ids.append((conversation_id, real_id))
 
+    async def update_session_id_for(
+        self, conversation_id: Any, name: str, real_id: str
+    ) -> bool:
+        target = next((s for s in self.sessions if s.name == name), None)
+        if target is None or target.real_id is not None:
+            return False
+        if any(s.real_id == real_id for s in self.sessions if s.name != name):
+            return False
+        self.sessions = [
+            replace(s, real_id=real_id) if s.name == name else s for s in self.sessions
+        ]
+        self.updated_ids.append((conversation_id, real_id))
+        return True
+
     async def update_session_title(self, conversation_id: Any, name: str, title: str) -> None:
         self.updated_titles.append((conversation_id, name, title))
 
@@ -126,6 +149,12 @@ class FakeStore:
         self.deleted.append((conversation_id, name))
         self.sessions = [s for s in self.sessions if s.name != name]
         return self.delete_real_id
+
+    async def prune_session(self, conversation_id: Any, name: str) -> str | None:
+        target = next((s for s in self.sessions if s.name == name), None)
+        self.deleted.append((conversation_id, name))
+        self.sessions = [s for s in self.sessions if s.name != name]
+        return target.real_id if target is not None else None
 
 
 class FixedResolver:
@@ -367,9 +396,99 @@ async def test_adopt_without_catalog_keeps_the_cli_validation(
     assert store.updated_titles == [(conv(42), "mine", "From CLI")]
 
 
+# ── adopt real_id dedupe (F-P2 / R-TURN-02) ────────────────────────────
+
+
+async def test_adopt_same_real_id_same_name_is_idempotent(
+    invalidations: list[bool],
+) -> None:
+    store = FakeStore()
+    catalog = FakeCatalog([_summary("ses_dup")])
+    service = SessionService(cast(SessionStore, store), catalog=catalog)
+
+    await service.adopt(conv(42), "ses_dup", "alpha")
+    await service.adopt(conv(42), "ses_dup", "alpha")
+
+    assert [(s.name, s.real_id) for s in store.sessions] == [("alpha", "ses_dup")]
+    # The second adopt created no second binding for the same real id.
+    assert store.created == [(conv(42), "alpha")]
+
+
+async def test_adopt_real_id_bound_to_another_name_conflicts(
+    invalidations: list[bool],
+) -> None:
+    store = FakeStore()
+    catalog = FakeCatalog([_summary("ses_dup")])
+    service = SessionService(cast(SessionStore, store), catalog=catalog)
+
+    await service.adopt(conv(42), "ses_dup", "alpha")
+
+    with pytest.raises(SessionExistsError):
+        await service.adopt(conv(42), "ses_dup", "beta")
+
+    # Only one handle carries the real id; the conflicting adopt wrote nothing.
+    assert [(s.name, s.real_id) for s in store.sessions] == [("alpha", "ses_dup")]
+    assert store.created == [(conv(42), "alpha")]
+
+
+# ── resolve_or_active (F-P1 / P-O1) ───────────────────────────────────
+
+
+async def test_resolve_or_active_uses_active_when_omitted() -> None:
+    store = FakeStore([_session("default", is_active=True)])
+
+    session = await _service(store).resolve_or_active(conv(42), None)
+
+    assert session.name == "default"
+
+
+async def test_resolve_or_active_rejects_blank() -> None:
+    store = FakeStore([_session("default", is_active=True)])
+
+    with pytest.raises(InvalidSessionTargetError):
+        await _service(store).resolve_or_active(conv(42), "   ")
+
+
+async def test_resolve_or_active_by_name_strips_whitespace() -> None:
+    store = FakeStore(
+        [_session("chat-1", "ses_1"), _session("default", is_active=True)]
+    )
+
+    session = await _service(store).resolve_or_active(conv(42), "  chat-1 ")
+
+    assert session.name == "chat-1"
+
+
+async def test_resolve_or_active_unknown_name_is_not_found() -> None:
+    store = FakeStore([_session("chat-1", "ses_1")])
+
+    with pytest.raises(SessionNotFoundError):
+        await _service(store).resolve_or_active(conv(42), "chat-99")
+
+
+async def test_resolve_or_active_by_real_id_returns_canonical_handle() -> None:
+    store = FakeStore([_session("chat-1", "ses_live")])
+
+    session = await _service(store).resolve_or_active(conv(42), "ses_live")
+
+    assert session.name == "chat-1"
+
+
+async def test_resolve_or_active_rejects_malformed_real_id() -> None:
+    store = FakeStore([_session("chat-1", "ses_1")])
+
+    with pytest.raises(InvalidSessionIdError):
+        await _service(store).resolve_or_active(conv(42), "ses_!!")
+
+
+async def test_resolve_or_active_unknown_real_id_is_not_found() -> None:
+    store = FakeStore([_session("chat-1", "ses_1")])
+
+    with pytest.raises(SessionNotFoundError):
+        await _service(store).resolve_or_active(conv(42), "ses_missing")
+
+
 # ── ensure_active / new_chat ───────────────────────────────────────────
-
-
 async def test_ensure_active_returns_the_active_session(invalidations: list[bool]) -> None:
     store = FakeStore([_session("default", is_active=True)])
     service = _service(store)
@@ -496,12 +615,26 @@ async def test_new_chat_creates_chat_1_when_empty(invalidations: list[bool]) -> 
 
 
 async def test_new_chat_uses_the_smallest_free_chat_n(invalidations: list[bool]) -> None:
-    store = FakeStore([_session("chat-1"), _session("chat-3")])
+    # Sessions with a prompt survive the lazy draft-prune in ``new_chat``.
+    store = FakeStore([_session("chat-1", prompt_count=1), _session("chat-3", prompt_count=1)])
 
     session = await _service(store).new_chat(conv(42))
 
     assert session.name == "chat-2"
     assert store.created == [(conv(42), "chat-2")]
+    assert invalidations == [True]
+
+
+async def test_new_chat_prunes_abandoned_empty_drafts_first(
+    invalidations: list[bool],
+) -> None:
+    # Empty, non-active drafts are pruned before the next ``chat-N`` is chosen.
+    store = FakeStore([_session("chat-1"), _session("chat-3")])
+
+    session = await _service(store).new_chat(conv(42))
+
+    assert session.name == "chat-1"
+    assert {name for _cid, name in store.deleted} == {"chat-1", "chat-3"}
     assert invalidations == [True]
 
 
@@ -514,6 +647,62 @@ async def test_new_chat_stamps_the_effective_workdir(invalidations: list[bool]) 
     assert store.created_workdirs == [str(Path("C:/wA"))]
     assert session.workdir == str(Path("C:/wA"))
     assert resolver.calls == [conv(42)]
+
+
+# ── prune_empty_drafts (R-SESS-03) ────────────────────────────────────
+
+
+async def test_prune_removes_abandoned_empty_drafts(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    service = SessionService(store)
+    await store.create_session(conv(42), "chat-1")  # becomes non-active, empty
+    await store.create_session(conv(42), "chat-2")  # active, empty
+
+    pruned = await service.prune_empty_drafts(conv(42))
+
+    assert pruned == ["chat-1"]
+    names = {s.name for s in await store.list_sessions(conv(42))}
+    assert names == {"chat-2"}
+
+
+async def test_prune_keeps_a_draft_with_a_prompt(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    service = SessionService(store)
+    await store.create_session(conv(42), "chat-1")
+    await store.create_session(conv(42), "chat-2")  # active
+    await store.increment_prompt_count_for(conv(42), "chat-1")
+
+    pruned = await service.prune_empty_drafts(conv(42))
+
+    assert pruned == []
+    names = {s.name for s in await store.list_sessions(conv(42))}
+    assert names == {"chat-1", "chat-2"}
+
+
+async def test_prune_keeps_the_active_empty_draft(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    service = SessionService(store)
+    await store.create_session(conv(42), "chat-1")  # active, empty
+
+    pruned = await service.prune_empty_drafts(conv(42))
+
+    assert pruned == []
+    names = {s.name for s in await store.list_sessions(conv(42))}
+    assert names == {"chat-1"}
+
+
+async def test_prune_keeps_a_bound_draft_without_prompts(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "sessions.json")
+    service = SessionService(store)
+    await store.create_session(conv(42), "chat-1")
+    await store.create_session(conv(42), "chat-2")  # active
+    await store.update_session_id_for(conv(42), "chat-1", "ses_bound")
+
+    pruned = await service.prune_empty_drafts(conv(42))
+
+    assert pruned == []
+    names = {s.name for s in await store.list_sessions(conv(42))}
+    assert names == {"chat-1", "chat-2"}
 
 
 # ── delete ─────────────────────────────────────────────────────────────

@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from api.chat_view import ApiChatView
 from api.deps import (
@@ -31,14 +31,18 @@ from api.idempotency import IdempotencyStore
 from api.metrics import MetricsRegistry
 from api.permission_presenter import SessionConvIndex
 from api.schemas import (
+    PromptCancelRequest,
     PromptCancelResponse,
+    PromptReconcileRequest,
     PromptStateResponse,
     PromptSubmitRequest,
     PromptSubmitResponse,
     ReconcileResultOut,
 )
 from api.sse import EventBroker
+from core_config import DEFAULT_SESSION_NAME
 from services.composition import CoreStack
+from services.conversation import ConversationKey
 from services.frontend_gate import AllowAllGate
 from services.prompt_service import ReconcileResult
 
@@ -57,6 +61,57 @@ def _reconcile_label(result: ReconcileResult) -> str:
     return "idle"
 
 
+async def _resolve_session_name(
+    core: CoreStack, conversation_id: ConversationKey, requested: str | None
+) -> str:
+    """Resolve the target session: explicit handle or the ACTIVE session (R-API-01).
+
+    Compatibility path for clients that omit ``session``: they operate on the
+    active session, exactly like the pre-P1 API. When no active session exists
+    yet, ``ensure_active`` materializes ``default`` (SS-01); fakes without a
+    store simply fall back to the default name.
+    """
+    if requested:
+        return requested
+
+    store = getattr(core, "session_store", None)
+    if store is not None:
+        try:
+            active = await store.get_active_session(conversation_id)
+        except Exception:
+            active = None
+        if active is not None:
+            return str(active.name)
+
+    service = getattr(core, "session_service", None)
+    if service is not None:
+        try:
+            ensured = await service.ensure_active(conversation_id)
+            return str(ensured.name)
+        except Exception:
+            pass
+    return DEFAULT_SESSION_NAME
+
+
+async def _resolve_submit_target(
+    core: CoreStack, conversation_id: ConversationKey, requested: str | None
+) -> str:
+    """Resolve the SUBMIT target through the single-owner service policy (F-P1).
+
+    ``SessionService.resolve_or_active`` is the only place that decides
+    handle vs ``ses_`` vs active. An unknown provided target raises a 404 and a
+    blank one a 422 instead of silently running the turn on the active session.
+    The returned name is the CANONICAL handle used for the view/202/SSE.
+    """
+    service = getattr(core, "session_service", None)
+    resolver = getattr(service, "resolve_or_active", None)
+    if resolver is not None:
+        session = await resolver(conversation_id, requested)
+        return str(session.name)
+    # Minimal fakes without a session service keep the compat behavior.
+    return await _resolve_session_name(core, conversation_id, requested)
+
+
 @router.post("/prompts", response_model=PromptSubmitResponse, status_code=202)
 async def submit_prompt(
     body: PromptSubmitRequest,
@@ -68,17 +123,23 @@ async def submit_prompt(
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
 ) -> PromptSubmitResponse:
     """Accept a prompt as a background turn (``202``) or report ``409 busy``."""
+    session_name = await _resolve_submit_target(core, identity.cid, body.session)
     if body.client_msg_id is not None:
         cached = idempotency.get(identity.cid, body.client_msg_id)
         if cached is not None:
-            return PromptSubmitResponse(turn_id=cached.turn_id, status=cached.status)
+            return PromptSubmitResponse(
+                turn_id=cached.turn_id, status=cached.status, session=session_name
+            )
 
     turn_id = f"t-{uuid4().hex[:12]}"
     # ``create_app`` always installs the broker (O14); there is no orphan sink.
     sink = broker.sink_for(str(identity.cid))
-    view = ApiChatView(identity.cid, turn_id, sink, metrics=metrics)
+    view = ApiChatView(
+        identity.cid, turn_id, sink, session_name=session_name, metrics=metrics
+    )
     result = await core.prompt_service.submit(
         identity.cid,
+        session_name,
         body.text,
         view,
         gate=AllowAllGate(),
@@ -88,6 +149,8 @@ async def submit_prompt(
     if result.reconcile is not None:
         metrics.record_reconcile(_reconcile_label(result.reconcile))
     if result.busy:
+        # P1 is serial: a second turn in the SAME or another session is a clear
+        # 409 and never enqueued (R-API-08 / R-UI-04).
         metrics.record_prompt_outcome("busy")
         raise ApiError(409, "busy", "busy", "a turn is already running")
     if not result.accepted:
@@ -101,18 +164,26 @@ async def submit_prompt(
 
     if body.client_msg_id is not None:
         idempotency.put(identity.cid, body.client_msg_id, turn_id, _ACCEPTED_STATUS)
-    return PromptSubmitResponse(turn_id=turn_id, status=_ACCEPTED_STATUS)
-
+    return PromptSubmitResponse(
+        turn_id=turn_id,
+        status=_ACCEPTED_STATUS,
+        session=session_name,
+        session_id=result.session_id,
+    )
 
 
 @router.post("/prompts/cancel", response_model=PromptCancelResponse)
 async def cancel_prompt(
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
+    body: PromptCancelRequest | None = None,
 ) -> PromptCancelResponse:
-    """Cancel the active turn; repeating it is a harmless no-op (R-TURN-05)."""
-    cancelled = core.prompt_service.cancel(identity.cid)
-    aborted = await core.prompt_service.abort_active(identity.cid)
+    """Cancel the target (or active) session; repeating it is a no-op (R-API-03)."""
+    session_name = await _resolve_session_name(
+        core, identity.cid, body.session if body is not None else None
+    )
+    cancelled = core.prompt_service.cancel(identity.cid, session_name)
+    aborted = await core.prompt_service.abort_session(identity.cid, session_name)
     return PromptCancelResponse(cancelled=cancelled or aborted)
 
 
@@ -121,14 +192,26 @@ async def prompt_state(
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
+    session: Annotated[str | None, Query()] = None,
 ) -> PromptStateResponse:
-    """Return the SERVER-derived turn state (fresh reconcile, R-TURN-06)."""
-    result = await core.prompt_service.reconcile(identity.cid)
+    """Return the SERVER-derived turn state for ``session`` (R-API-02).
+
+    Without ``session`` it reconciles the active session and reports an
+    aggregate boolean (compat with the previous single-session API).
+    """
+    session_name = await _resolve_session_name(core, identity.cid, session)
+    result = await core.prompt_service.reconcile(identity.cid, session_name)
     metrics.record_reconcile(_reconcile_label(result))
+    busy = result.busy
+    if session is None:
+        any_running = getattr(core.prompt_service, "any_running", None)
+        if any_running is not None:
+            busy = busy or bool(any_running(identity.cid))
     return PromptStateResponse(
-        busy=result.busy,
+        busy=busy,
         session_id=result.session_id,
         server_status=result.server_status,
+        session=session_name,
     )
 
 
@@ -137,8 +220,12 @@ async def reconcile_prompt(
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
+    body: PromptReconcileRequest | None = None,
 ) -> ReconcileResultOut:
-    """Run an explicit stale-turn cleanup and report the outcome (R-TURN-07)."""
-    result = await core.prompt_service.reconcile(identity.cid)
+    """Run an explicit stale-turn cleanup for a session and report it (R-API-04)."""
+    session_name = await _resolve_session_name(
+        core, identity.cid, body.session if body is not None else None
+    )
+    result = await core.prompt_service.reconcile(identity.cid, session_name)
     metrics.record_reconcile(_reconcile_label(result))
     return ReconcileResultOut.from_core(result)

@@ -10,7 +10,7 @@ only decides *where* rendered turns go (the conversation column).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Literal
 
 import flet as ft
@@ -83,7 +83,12 @@ class FletProgressHandle(ProgressHandle):
 
 
 class FletChatView(ChatView):
-    """Render conversation turns as Markdown in a scrollable Column."""
+    """Render conversation turns as Markdown in a per-session scrollable Column.
+
+    The view is bound to ONE session ``name`` and writes exclusively into its own
+    column. A background turn's view therefore renders into a detached column
+    (R-UI-03): the visible session never receives another session's progress.
+    """
 
     source_label = "📱 Flet"
     strings = FLET_STRINGS
@@ -92,25 +97,18 @@ class FletChatView(ChatView):
         self,
         page: ft.Page,
         conversation_column: ft.Column,
-        *,
-        on_first_message: Callable[[], None] | None = None,
+        session_name: str,
     ) -> None:
         self._page = page
         self._column = conversation_column
-        self._on_first_message = on_first_message
-        self._started = False
+        self.session_name = session_name
 
     def reset(self) -> None:
-        """Clear the rendered turns and re-arm the first-message hook (CH-03)."""
+        """Clear this session's rendered turns (new chat / re-load)."""
         self._column.controls.clear()
-        self._started = False
         self._page.update()
 
     def _append(self, control: ft.Control) -> None:
-        if not self._started:
-            self._started = True
-            if self._on_first_message is not None:
-                self._on_first_message()
         self._column.controls.append(control)
         self._page.update()
 

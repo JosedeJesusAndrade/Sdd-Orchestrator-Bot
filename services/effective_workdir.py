@@ -93,6 +93,10 @@ class WorkdirSettingsReader(Protocol):
 
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None: ...
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None: ...
+
 
 class EffectiveWorkdir:
     """Resolve the workdir for a conversation by precedence.
@@ -128,8 +132,27 @@ class EffectiveWorkdir:
         return self._fallback
 
     async def resolve(self, key: ConversationKey) -> WorkdirResolution:
-        """Return the effective workdir for ``key`` (never writes state)."""
-        active_directory = await self._active_directory(key)
+        """Return the effective workdir for the ACTIVE session of ``key``."""
+        session = await self._store.get_active_session(key)
+        return await self._resolve(key, session)
+
+    async def resolve_for(
+        self, key: ConversationKey, session_name: str
+    ) -> WorkdirResolution:
+        """Return the workdir for the NAMED session, not the ``active`` one.
+
+        Used to attribute a turn to its ORIGIN session (R-TURN-03/04): the
+        client-level ``settings["workdir"]`` still wins; the fallback is the
+        named session's bound directory, then the env default.
+        """
+        session = await self._store.get_session(key, session_name)
+        return await self._resolve(key, session)
+
+    async def _resolve(
+        self, key: ConversationKey, session: SessionInfo | None
+    ) -> WorkdirResolution:
+        """Precedence resolver shared by :meth:`resolve` / :meth:`resolve_for`."""
+        active_directory = await self._session_directory(session)
 
         raw_setting = await self._store.get_chat_setting(key, "workdir", None)
         setting_path = self._normalize(raw_setting)
@@ -174,13 +197,12 @@ class EffectiveWorkdir:
             mismatch=False,
         )
 
-    async def _active_directory(self, key: ConversationKey) -> Path | None:
-        """Return the active session's bound directory, or ``None``."""
-        active = await self._store.get_active_session(key)
-        if active is None or not active.real_id:
+    async def _session_directory(self, session: SessionInfo | None) -> Path | None:
+        """Return the given session's bound directory, or ``None``."""
+        if session is None or not session.real_id:
             return None
         try:
-            summary = await self._catalog.get_session(active.real_id)
+            summary = await self._catalog.get_session(session.real_id)
         except Exception:
             # A history-catalog failure must not break prompts/config: the
             # resolver simply skips level 2 and falls through.
@@ -188,7 +210,7 @@ class EffectiveWorkdir:
                 "workdir_active_session_lookup_failed",
                 module=__name__,
                 level=logging.DEBUG,
-                real_id=active.real_id,
+                real_id=session.real_id,
             )
             return None
         if summary is None:

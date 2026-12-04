@@ -52,6 +52,11 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        return _SESSION if name == _SESSION.name else None
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -60,10 +65,20 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        return 0
+
     async def update_session_id(
         self, conversation_id: ConversationKey, real_id: str
     ) -> None:
         return None
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        return True
 
 
 class BlockingBackend:
@@ -105,8 +120,9 @@ def _build(
     tmp_path: Path,
 ) -> tuple[Any, PromptService, BlockingBackend, IdempotencyStore, str, ConversationKey]:
     backend = BlockingBackend()
+    session_store = FakeStore()
     service = PromptService(
-        session_store=FakeStore(),
+        session_store=session_store,
         provider_factory=cast(Any, FakeFactory(backend)),
     )
     settings = make_settings(tmp_path)
@@ -115,7 +131,7 @@ def _build(
     cid = mint_conversation_key(client_id)
     idempotency = IdempotencyStore(window=600.0)
     app = create_app(
-        cast(Any, fake_core(prompt_service=service)),
+        cast(Any, fake_core(prompt_service=service, session_store=session_store)),
         settings,
         broker=EventBroker(),
         token_store=store,
@@ -146,10 +162,10 @@ async def test_same_client_msg_id_returns_same_turn_without_second_prompt(
         # No second execution and exactly one remembered prompt.
         assert backend.calls == 1
         assert len(idempotency) == 1
-        assert service.is_local_running(cid) is True
+        assert service.is_local_running(cid, "chat-1") is True
 
         backend.release.set()
-        await _spin_until(lambda: not service.is_local_running(cid))
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
 
 
 async def test_retry_after_completion_still_returns_the_same_turn(tmp_path: Path) -> None:
@@ -163,7 +179,7 @@ async def test_retry_after_completion_still_returns_the_same_turn(tmp_path: Path
         await _spin_until(lambda: backend.started.is_set())
 
         backend.release.set()
-        await _spin_until(lambda: not service.is_local_running(cid))
+        await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
 
         retry = await client.post("/v1/prompts", json=payload, headers=auth(token))
 

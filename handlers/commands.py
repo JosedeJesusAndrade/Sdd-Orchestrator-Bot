@@ -209,11 +209,14 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     container = _get_container(context)
     strings = get_strings()
 
-    if not container.prompt_service.is_running(key):
+    ctx = await container.prompt_service.active_turn_context(key)
+    session_name = ctx.session_name
+
+    if not container.prompt_service.is_running(key, session_name):
         await msg.reply_text(strings.CANCEL_NO_PROMPT)
         return
 
-    cancelled = container.prompt_service.cancel(key)
+    cancelled = container.prompt_service.cancel(key, session_name)
     if cancelled:
         logger.info(
             "Prompt cancelled by user",
@@ -242,10 +245,11 @@ async def open_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     try:
+        ctx = await container.prompt_service.active_turn_context(key)
         await container.prompt_service.execute(
-            conversation_id=key,
-            prompt_text=prompt,
-            view=TelegramChatView(container.message_sender, chat_id),
+            ctx,
+            prompt,
+            TelegramChatView(container.message_sender, chat_id),
         )
     except PromptAlreadyRunningError:
         await msg.reply_text(strings.OPEN_BUSY)

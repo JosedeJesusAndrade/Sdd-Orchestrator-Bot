@@ -113,7 +113,7 @@ class MessageOut(_ApiModel):
 
 
 class ConversationSummaryOut(_ApiModel):
-    real_id: str
+    real_id: str | None
     title: str
     created_at: UtcDateTime
     updated_at: UtcDateTime
@@ -122,6 +122,9 @@ class ConversationSummaryOut(_ApiModel):
     agent: str
     is_active: bool
     adopted_name: str | None
+    name: str | None = None
+    pending: bool = False
+    busy: bool = False
 
     @classmethod
     def from_core(cls, summary: CoreConversationSummary) -> ConversationSummaryOut:
@@ -135,6 +138,9 @@ class ConversationSummaryOut(_ApiModel):
             agent=summary.agent,
             is_active=summary.is_active,
             adopted_name=summary.adopted_name,
+            name=summary.name,
+            pending=summary.pending,
+            busy=summary.busy,
         )
 
 
@@ -263,6 +269,7 @@ class SidebarSnapshotOut(_ApiModel):
     model: str
     profile_name: str
     state: str
+    active_name: str | None = None
 
     @classmethod
     def from_core(cls, snapshot: CoreSidebarSnapshot) -> SidebarSnapshotOut:
@@ -275,6 +282,7 @@ class SidebarSnapshotOut(_ApiModel):
             model=snapshot.model,
             profile_name=snapshot.profile_name,
             state=snapshot.state,
+            active_name=snapshot.active_name,
         )
 
 
@@ -494,17 +502,33 @@ class PromptSubmitRequest(_ApiModel):
     #: blank/whitespace-only turn is rejected with ``422`` before any service call.
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     client_msg_id: str | None = None
+    #: Target bot session handle or ``ses_`` id. Omitted -> the active session
+    #: (compat, R-API-01). Present but blank after stripping -> 422 (F-P1).
+    session: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
 
 
 class PromptSubmitResponse(_ApiModel):
     turn_id: str
     status: str
+    session: str | None = None
+    session_id: str | None = None
 
 
 class PromptStateResponse(_ApiModel):
     busy: bool
     session_id: str | None
     server_status: str | None
+    session: str | None = None
+
+
+class PromptCancelRequest(_ApiModel):
+    #: Session to cancel. Omitted -> the active session (compat, R-API-03).
+    session: str | None = None
+
+
+class PromptReconcileRequest(_ApiModel):
+    #: Session to reconcile. Omitted -> the active session (R-API-04).
+    session: str | None = None
 
 
 class PromptCancelResponse(_ApiModel):

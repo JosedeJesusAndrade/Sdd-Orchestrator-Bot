@@ -80,6 +80,7 @@ class EventEnvelope:
     session_id: str | None
     ts: str
     payload: dict[str, Any]
+    session_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-ready mapping carried inside ``data:``."""
@@ -90,6 +91,7 @@ class EventEnvelope:
             "conversation": self.conversation,
             "turn_id": self.turn_id,
             "session_id": self.session_id,
+            "session_name": self.session_name,
             "ts": self.ts,
             "payload": self.payload,
         }
@@ -307,6 +309,7 @@ class ConversationEventSink:
         *,
         turn_id: str | None = None,
         session_id: str | None = None,
+        session_name: str | None = None,
     ) -> EventEnvelope:
         """Append a discrete event: assign an id, store it and fan out.
 
@@ -321,6 +324,7 @@ class ConversationEventSink:
             event_id=self._next_id(),
             turn_id=turn_id,
             session_id=session_id,
+            session_name=session_name,
         )
         # Store BEFORE promoting the terminal so eviction still sees the previous
         # terminal as protected (an evicted terminal is never counted as lost).
@@ -336,6 +340,7 @@ class ConversationEventSink:
         *,
         turn_id: str | None = None,
         session_id: str | None = None,
+        session_name: str | None = None,
     ) -> int:
         """Overwrite the coalesced progress slot; returns the new version.
 
@@ -349,6 +354,7 @@ class ConversationEventSink:
             event_id=0,
             turn_id=turn_id,
             session_id=session_id,
+            session_name=session_name,
         )
         return self._progress_version
 
@@ -370,6 +376,7 @@ class ConversationEventSink:
         *,
         turn_id: str | None = None,
         session_id: str | None = None,
+        session_name: str | None = None,
     ) -> EventEnvelope:
         """Build a per-connection event (``hello``/``resync``) without storing it."""
         return self._build(
@@ -378,6 +385,7 @@ class ConversationEventSink:
             event_id=self._next_id(),
             turn_id=turn_id,
             session_id=session_id,
+            session_name=session_name,
         )
 
     # -- replay (task 2.5) ---------------------------------------------
@@ -421,6 +429,7 @@ class ConversationEventSink:
         event_id: int,
         turn_id: str | None,
         session_id: str | None,
+        session_name: str | None = None,
     ) -> EventEnvelope:
         return EventEnvelope(
             v=PROTOCOL_VERSION,
@@ -429,6 +438,7 @@ class ConversationEventSink:
             conversation=self.conversation,
             turn_id=turn_id,
             session_id=session_id,
+            session_name=session_name,
             ts=self._now(),
             payload=dict(payload),
         )
@@ -527,6 +537,13 @@ class EventBroker:
 # ── SSE generator (task 2.8) ───────────────────────────────────────────
 
 
+def _matches_session(event: EventEnvelope, session_filter: str | None) -> bool:
+    """Whether ``event`` belongs to the requested session (handle or ``ses_`` id)."""
+    if session_filter is None:
+        return True
+    return event.session_name == session_filter or event.session_id == session_filter
+
+
 async def event_stream(
     sink: ConversationEventSink,
     subscription: Subscription,
@@ -538,6 +555,7 @@ async def event_stream(
     sleep: Sleeper | None = None,
     client_id: str | None = None,
     replay_result: ReplayResult | None = None,
+    session_filter: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Yield SSE frames: ``retry:`` + ``hello`` + replay/resync + live/heartbeat.
 
@@ -603,6 +621,9 @@ async def event_stream(
             )
             yield resync.to_wire()
         elif replay.events:
+            replayed = [
+                event for event in replay.events if _matches_session(event, session_filter)
+            ]
             logger.info(
                 "SSE replaying buffered events",
                 extra={
@@ -611,10 +632,11 @@ async def event_stream(
                     "chat_id_masked": masked,
                     "client_id": client_id,
                     "last_event_id": last_event_id,
-                    "count": len(replay.events),
+                    "count": len(replayed),
+                    "session_filter": session_filter,
                 },
             )
-            for event in replay.events:
+            for event in replayed:
                 yield event.to_wire()
 
         last_heartbeat = monotonic()
@@ -625,7 +647,8 @@ async def event_stream(
             new_version, progress = sink.take_progress(seen_progress)
             if progress is not None:
                 seen_progress = new_version
-                frames.append(progress.to_wire())
+                if _matches_session(progress, session_filter):
+                    frames.append(progress.to_wire())
 
             if subscription.needs_resync:
                 subscription.needs_resync = False
@@ -653,7 +676,8 @@ async def event_stream(
                     event = subscription.queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-                frames.append(event.to_wire())
+                if _matches_session(event, session_filter):
+                    frames.append(event.to_wire())
 
             now = monotonic()
             if now - last_heartbeat >= interval:

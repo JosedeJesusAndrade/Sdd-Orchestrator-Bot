@@ -53,7 +53,12 @@ class FakeConversations:
     """History source that returns a real (non-empty) message list."""
 
     async def messages(
-        self, real_id: str, *, limit: int = 50, before: int | None = None
+        self,
+        cid: Any,
+        target: str,
+        *,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[Message]:
         return [
             Message(id="m1", role="user", text="hi", timestamp=0),
@@ -64,7 +69,7 @@ class FakeConversations:
 class FakePromptService:
     """Server-derived state: the orphaned turn is gone and the session is idle."""
 
-    async def reconcile(self, cid: Any) -> ReconcileResult:
+    async def reconcile(self, cid: Any, session_name: str) -> ReconcileResult:
         return ReconcileResult(session_id="ses_1", server_status="idle", busy=False)
 
 
@@ -136,7 +141,12 @@ async def test_restart_empty_buffer_emits_resync_then_state_is_reconciled(
         state = await client.get("/v1/prompts/state", headers=auth(token))
         assert state.status_code == 200
         body = state.json()
-        assert body == {"busy": False, "session_id": "ses_1", "server_status": "idle"}
+        assert body == {
+            "busy": False,
+            "session_id": "ses_1",
+            "server_status": "idle",
+            "session": "default",
+        }
 
     # The REST path used a different token; the resync conversation is unaffected.
     assert str(cid) != _CID

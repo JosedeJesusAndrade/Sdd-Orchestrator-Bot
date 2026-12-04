@@ -37,14 +37,21 @@ import asyncio
 import contextlib
 import logging
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from core_config import OPENCODE_TIMEOUT, PROGRESS_UPDATE_INTERVAL
-from services.agent_sessions import Message, MessagePart
+from core_config import (
+    DEFAULT_MODEL,
+    DEFAULT_SESSION_NAME,
+    OPENCODE_TIMEOUT,
+    PROGRESS_UPDATE_INTERVAL,
+)
+from services.agent_sessions import Message, MessagePart, is_valid_real_id
 from services.effective_workdir import env_fallback_workdir
 from services.frontend_gate import authorize_request
+from services.session_store import SessionNotFoundError
 from utils.logging import get_module_logger, log_exception
 
 if TYPE_CHECKING:
@@ -70,8 +77,68 @@ DEFAULT_STALE_ABORT_ATTEMPTS = 3
 DEFAULT_STALE_ABORT_BACKOFF_S = 1.0
 
 
+def _new_turn_id() -> str:
+    """Return a fresh opaque turn identifier for traceability (R-RES-02)."""
+    return f"turn_{uuid.uuid4().hex[:16]}"
+
+
 class PromptAlreadyRunningError(Exception):
-    """Raised when a prompt is already running for a chat."""
+    """Raised when a prompt is already running for a session."""
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTurnKey:
+    """Identity of a *turn*: a client conversation plus a bot session name.
+
+    ``ConversationKey`` alone identifies the CLIENT (its settings, auth and
+    workdir ownership). A turn belongs to a bot SESSION (handle ``chat-N`` /
+    ``default``), so every per-turn map is keyed by this pair (R-TURN-01/03).
+    """
+
+    conversation_id: ConversationKey
+    session_name: str
+
+    def __post_init__(self) -> None:
+        """Reject a blank session handle at construction (F-P5)."""
+        if not self.session_name or not self.session_name.strip():
+            raise ValueError(
+                "SessionTurnKey.session_name must be a non-empty, non-blank string"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class TurnContext:
+    """Immutable snapshot captured at submit time (R-TURN-03/04).
+
+    It governs persistence, render and abort of the turn: a later switch of the
+    active session, settings or workdir never mutates an in-flight turn. Settings
+    stay client-level (K2) and are snapshotted here.
+    """
+
+    conversation_id: ConversationKey
+    session_name: str
+    real_id: str | None
+    workdir: str | None
+    model: str
+    provider: str
+    agent: str
+    timeout: int | str
+    turn_id: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the frozen invariants at construction (F-P5)."""
+        if not self.session_name or not self.session_name.strip():
+            raise ValueError(
+                "TurnContext.session_name must be a non-empty, non-blank string"
+            )
+        if not self.model or not str(self.model).strip():
+            raise ValueError("TurnContext.model must be a non-empty string")
+        if (
+            isinstance(self.timeout, (int, float))
+            and not isinstance(self.timeout, bool)
+            and self.timeout <= 0
+        ):
+            raise ValueError("TurnContext.timeout must be positive")
 
 
 @dataclass(frozen=True)
@@ -107,6 +174,7 @@ class SubmissionResult:
     server_status: str | None = None
     aborted_stale: bool = False
     reconcile: ReconcileResult | None = None
+    turn_id: str | None = None
 
 
 class PromptService:
@@ -153,68 +221,172 @@ class PromptService:
         self._stale_abort_attempts = max(1, stale_abort_attempts)
         self._stale_abort_backoff_s = max(0.0, stale_abort_backoff_s)
 
-        # Per-conversation running tasks
-        self._running: dict[ConversationKey, asyncio.Task[Any]] = {}
-        # Per-conversation cancel flags (set by cancel() before process terminates)
-        self._cancel: set[ConversationKey] = set()
-        # Conversations whose in-flight turn was aborted because the UI went
-        # away. The resulting exception is an EXPECTED abort, so it is logged as
-        # INFO (prompt_aborted), never as a real prompt_error.
-        self._disconnect_aborted: set[ConversationKey] = set()
-        # Last server-reported busy state per conversation (resilience). Kept
-        # in sync by ``reconcile`` so ``is_running`` reflects the server even
-        # after the local task (and its memory) is gone.
-        self._server_busy: dict[ConversationKey, bool] = {}
-        # Per-conversation backend instances (F3). One conversation = one
-        # backend = one process, so cancel(cid) can only ever touch that
-        # conversation's process. Lifetime == the running prompt: created in
-        # _execute_prompt, dropped in execute()'s finally. Bounded by the
-        # number of *concurrently running* prompts (not by total chats).
-        self._backends: dict[ConversationKey, AIBackend] = {}
+        # P1 maps are keyed PER SESSION (SessionTurnKey), not per client, so a
+        # turn belongs to the bot session that started it even when Flet
+        # multiplexes every session under one ``flet:local`` key.
+        self._running: dict[SessionTurnKey, asyncio.Task[Any]] = {}
+        # Cancel flags (set by cancel() before the process terminates).
+        self._cancel: set[SessionTurnKey] = set()
+        # Turns aborted because the UI went away. Their exception is an
+        # EXPECTED abort, so it is logged as INFO (prompt_aborted), never as a
+        # real prompt_error.
+        self._disconnect_aborted: set[SessionTurnKey] = set()
+        # Last server-reported busy state per session (resilience). Kept in sync
+        # by ``reconcile`` so ``is_running`` reflects the server even after the
+        # local task (and its memory) is gone.
+        self._server_busy: dict[SessionTurnKey, bool] = {}
+        # Per-session backend instances (F3). One session = one backend = one
+        # process, so cancel(cid, name) can only ever touch that session's
+        # process. Lifetime == the running prompt: created in execute(), dropped
+        # in its finally. Bounded by concurrently running prompts.
+        self._backends: dict[SessionTurnKey, AIBackend] = {}
 
     # ── Public API ──────────────────────────────────────────────────
 
-    def is_running(self, conversation_id: ConversationKey) -> bool:
-        """Check if a prompt is executing for this chat.
+    def is_running(self, conversation_id: ConversationKey, session_name: str) -> bool:
+        """Check if THIS session's turn is executing.
 
         Derived from the SERVER's last known state as well as the local task:
         after a crash/restart the local task is gone, but a stale busy turn on
         the server must still be treated as running until it is aborted.
         """
-        return self.is_local_running(conversation_id) or self._server_busy.get(
-            conversation_id, False
+        return self.is_local_running(conversation_id, session_name) or self._server_busy.get(
+            SessionTurnKey(conversation_id, session_name), False
         )
 
-    def is_local_running(self, conversation_id: ConversationKey) -> bool:
-        """True only when THIS process owns a live task for the conversation."""
-        return conversation_id in self._running
+    def is_local_running(self, conversation_id: ConversationKey, session_name: str) -> bool:
+        """True only when THIS process owns a live task for the named session."""
+        return SessionTurnKey(conversation_id, session_name) in self._running
+
+    def running_sessions(self, conversation_id: ConversationKey) -> frozenset[str]:
+        """Names of this client's sessions that are running (local or server)."""
+        names: set[str] = set()
+        for key in self._running:
+            if key.conversation_id == conversation_id:
+                names.add(key.session_name)
+        for key, busy in self._server_busy.items():
+            if key.conversation_id == conversation_id and busy:
+                names.add(key.session_name)
+        return frozenset(names)
+
+    def any_running(self, conversation_id: ConversationKey) -> bool:
+        """True when ANY session of this client has a turn in flight."""
+        return bool(self.running_sessions(conversation_id))
+
+    def _serial_busy_guard(self, conversation_id: ConversationKey) -> bool:
+        """P1 SERIAL guard: at most one turn per client at a time (R-UI-04).
+
+        Isolated so P2 can swap it for a per-session counter without touching
+        the submit contract.
+        """
+        return self.any_running(conversation_id)
+
+    async def _capture_turn_context(
+        self,
+        conversation_id: ConversationKey,
+        session_name: str,
+        turn_id: str | None = None,
+    ) -> TurnContext:
+        """Snapshot everything a turn needs BEFORE it runs (R-TURN-03/04).
+
+        Resolves the ORIGIN session by name (never ``active``), its ``real_id``,
+        the client-level settings and the per-session effective workdir.
+
+        An explicit, non-empty ``session_name`` MUST exist: an unknown handle
+        raises :class:`SessionNotFoundError` instead of silently running the turn
+        on the active session (F-P1 defense in depth). Only a missing/blank name
+        falls back to (and ensures) the active session.
+        """
+        if session_name and session_name.strip():
+            session: SessionInfo | None = await self._store.get_session(
+                conversation_id, session_name
+            )
+            if session is None:
+                raise SessionNotFoundError(session_name)
+        else:
+            session = None
+            if self._session_service is not None:
+                session = await self._session_service.ensure_active(conversation_id)
+            if session is None:
+                session = await self._store.get_active_session(conversation_id)
+
+        resolved_name = session.name if session is not None else session_name
+        origin_name = resolved_name.strip() or DEFAULT_SESSION_NAME
+        real_id = session.real_id if session is not None else None
+        model = await self._store.get_model(conversation_id)
+        if not model or not str(model).strip():
+            # F-P5: TurnContext rejects an empty model; fall back to the default.
+            model = DEFAULT_MODEL
+        provider = await self._store.get_chat_setting(conversation_id, "provider", "opencode")
+        agent = await self._store.get_chat_setting(
+            conversation_id, "agent", "sdd-orchestrator"
+        )
+        timeout = await self._store.get_chat_setting(
+            conversation_id, "timeout", OPENCODE_TIMEOUT
+        )
+        if (
+            isinstance(timeout, (int, float))
+            and not isinstance(timeout, bool)
+            and timeout <= 0
+        ):
+            # F-P5: a non-positive timeout is invalid; fall back to the default.
+            timeout = OPENCODE_TIMEOUT
+        workdir = await self._resolve_workdir_for(conversation_id, origin_name)
+        return TurnContext(
+            conversation_id=conversation_id,
+            session_name=origin_name,
+            real_id=real_id,
+            workdir=workdir,
+            model=model,
+            provider=provider,
+            agent=agent,
+            timeout=timeout,
+            turn_id=turn_id or _new_turn_id(),
+        )
+
+    async def active_turn_context(self, conversation_id: ConversationKey) -> TurnContext:
+        """Capture the turn context for the client's ACTIVE session.
+
+        Public seam for frontends that execute directly instead of going through
+        :meth:`submit` (the Telegram text/voice/open handlers). The origin is the
+        active session at capture time, so a later switch cannot re-attribute the
+        turn (R-TURN-01/03). The captured context stays frozen (R-TURN-04).
+
+        The ACTIVE handle is resolved and passed EXPLICITLY so the capture
+        validates a real session; only when there is no active session yet do we
+        pass a blank name — the single value that bootstraps the default.
+        """
+        session = await self._store.get_active_session(conversation_id)
+        session_name = session.name if session is not None else ""
+        return await self._capture_turn_context(conversation_id, session_name)
 
     async def submit(
         self,
         conversation_id: ConversationKey,
+        session_name: str,
         prompt_text: str,
         view: ChatView,
         *,
         gate: FrontendGate | None = None,
         handler: str = "submit",
         background: bool = False,
+        turn_id: str | None = None,
     ) -> SubmissionResult:
-        """Single entry point: authorize → reconcile → busy-guard → execute.
+        """Single entry point: authorize → capture → reconcile → guard → execute.
 
         Encapsulates the whole pre-send sequence so every frontend shares ONE
-        path (G2, R-CORE-01) instead of duplicating it. Flet calls this with
-        ``background=False`` and awaits the turn; the API uses
-        ``background=True`` so ``execute`` runs as its own task and the caller
-        can answer ``202`` before the turn finishes.
-
-        The busy-guard runs AFTER ``reconcile`` (which hard-cleans an orphaned
-        turn) and BEFORE any execution, so a genuinely busy session is rejected
-        instead of silently queued (R-TURN-02/03).
+        path (G2, R-CORE-01). The ORIGIN context is captured FIRST, then the
+        target session is reconciled (hard-cleaning an orphan) and the serial
+        guard is applied before any execution.
         """
         if gate is not None and not authorize_request(gate, conversation_id, handler):
             return SubmissionResult(accepted=False)
 
-        result = await self.reconcile(conversation_id)
+        # Capture the origin context FIRST: everything below uses this snapshot,
+        # so a switch while reconcile/execute runs cannot re-attribute the turn.
+        ctx = await self._capture_turn_context(conversation_id, session_name, turn_id)
+
+        result = await self.reconcile(conversation_id, ctx.session_name)
         if result.busy:
             return SubmissionResult(
                 accepted=False,
@@ -223,6 +395,20 @@ class PromptService:
                 server_status=result.server_status,
                 aborted_stale=result.aborted_stale,
                 reconcile=result,
+                turn_id=ctx.turn_id,
+            )
+
+        if self._serial_busy_guard(conversation_id):
+            # A turn is already in flight (P1 is serial): reject instead of
+            # queuing, in the same session or another one (R-API-08/R-UI-04).
+            return SubmissionResult(
+                accepted=False,
+                busy=True,
+                session_id=result.session_id,
+                server_status=result.server_status,
+                aborted_stale=result.aborted_stale,
+                reconcile=result,
+                turn_id=ctx.turn_id,
             )
 
         reconciled = SubmissionResult(
@@ -231,28 +417,28 @@ class PromptService:
             server_status=result.server_status,
             aborted_stale=result.aborted_stale,
             reconcile=result,
+            turn_id=ctx.turn_id,
         )
 
         if not background:
-            await self.execute(conversation_id, prompt_text, view)
+            await self.execute(ctx, prompt_text, view)
             return reconciled
 
-        task = asyncio.create_task(
-            self.execute(conversation_id, prompt_text, view)
-        )
+        key = SessionTurnKey(conversation_id, ctx.session_name)
+        task = asyncio.create_task(self.execute(ctx, prompt_text, view))
         # Register BEFORE the task starts so ``is_running``/``cancel`` see it
         # immediately. ``execute`` recognizes its own task (identity check) and
         # does not treat this pre-registration as a double execution.
-        self._running[conversation_id] = task
+        self._running[key] = task
 
         def _on_done(done: asyncio.Task[Any]) -> None:
-            self._clear_background_task(conversation_id, done)
+            self._clear_background_task(key, done)
 
         task.add_done_callback(_on_done)
         return reconciled
 
     def _clear_background_task(
-        self, conversation_id: ConversationKey, task: asyncio.Task[Any]
+        self, key: SessionTurnKey, task: asyncio.Task[Any]
     ) -> None:
         """Consume a background task outcome and drop a stale registration.
 
@@ -261,31 +447,34 @@ class PromptService:
         and it retrieves the exception so asyncio never warns about an
         un-awaited task.
         """
-        if self._running.get(conversation_id) is task:
-            self._running.pop(conversation_id, None)
+        if self._running.get(key) is task:
+            self._running.pop(key, None)
         if not task.cancelled():
             task.exception()
 
-    async def reconcile(self, conversation_id: ConversationKey) -> ReconcileResult:
-        """Reconcile the local state with the SERVER's session status.
+    async def reconcile(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> ReconcileResult:
+        """Reconcile the NAMED session with the SERVER's session status.
 
         The memory (``_running``) is lost on a crash/restart, so the server is
         asked whether the session is still busy. When it is busy but no local
         task owns it, the turn is an orphan: it is aborted so the next prompt is
         not queued/frozen behind it.
         """
-        session = await self._store.get_active_session(conversation_id)
+        key = SessionTurnKey(conversation_id, session_name)
+        session = await self._store.get_session(conversation_id, session_name)
         if session is None or not session.real_id:
-            self._server_busy.pop(conversation_id, None)
+            self._server_busy.pop(key, None)
             return ReconcileResult()
 
         session_id = session.real_id
-        local_running = self.is_local_running(conversation_id)
+        local_running = self.is_local_running(conversation_id, session_name)
         if self._server_client is None:
-            self._server_busy[conversation_id] = local_running
+            self._server_busy[key] = local_running
             return ReconcileResult(session_id=session_id, busy=local_running)
 
-        workdir = await self._resolve_workdir(conversation_id)
+        workdir = await self._resolve_workdir_for(conversation_id, session_name)
         try:
             status = await self._server_client.get_session_status(session_id, directory=workdir)
         except Exception as exc:
@@ -295,10 +484,11 @@ class PromptService:
                 extra={
                     "event": "opencode_reconcile_status_failed",
                     "session_id": session_id,
+                    "session_name": session_name,
                     "error_type": type(exc).__name__,
                 },
             )
-            self._server_busy[conversation_id] = local_running
+            self._server_busy[key] = local_running
             return ReconcileResult(session_id=session_id, busy=local_running)
 
         busy = status in _BUSY_STATUSES
@@ -312,12 +502,13 @@ class PromptService:
             # startup reconcile and the pre-send reconcile go through here.
             aborted, busy = await self._hard_cleanup_stale_turn(session_id, workdir)
 
-        self._server_busy[conversation_id] = busy
+        self._server_busy[key] = busy
         logger.info(
             "Estado de sesión reconciliado con el servidor",
             extra={
                 "event": "opencode_session_reconciled",
                 "session_id": session_id,
+                "session_name": session_name,
                 "server_status": status,
                 "local_running": local_running,
                 "aborted_stale": aborted,
@@ -388,25 +579,29 @@ class PromptService:
             )
             return None
 
-    async def abort_active(self, conversation_id: ConversationKey) -> bool:
-        """Best-effort abort of the conversation's active session on the server.
+    async def abort_session(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> bool:
+        """Best-effort abort of the NAMED session's turn on the server.
 
         Returns True when the abort was requested. Used on disconnect so a
         closing UI does not leave a busy turn behind.
         """
         if self._server_client is None:
             return False
-        session = await self._store.get_active_session(conversation_id)
+        session = await self._store.get_session(conversation_id, session_name)
         if session is None or not session.real_id:
             return False
-        workdir = await self._resolve_workdir(conversation_id)
+        workdir = await self._resolve_workdir_for(conversation_id, session_name)
         aborted = await self._abort_session(session.real_id, workdir)
         if aborted:
-            self._server_busy[conversation_id] = False
+            self._server_busy[SessionTurnKey(conversation_id, session_name)] = False
         return aborted
 
-    async def abort_on_disconnect(self, conversation_id: ConversationKey) -> bool:
-        """Handle the UI going away: stop the local turn AND clear the server.
+    async def abort_on_disconnect(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> bool:
+        """Handle the UI going away: stop that SESSION's turn AND clear the server.
 
         A hard disconnect may end the event loop before the backend's scheduled
         abort runs, so the session is aborted directly here as well. Idempotent:
@@ -418,13 +613,14 @@ class PromptService:
         """
         from utils.logging import mask_conversation_key
 
-        was_running = self.is_local_running(conversation_id)
+        key = SessionTurnKey(conversation_id, session_name)
+        was_running = self.is_local_running(conversation_id, session_name)
         if was_running:
             # Mark BEFORE cancelling: the prompt task may unwind and raise; that
             # exception must be classified as an expected abort, not a failure.
-            self._disconnect_aborted.add(conversation_id)
-            self.cancel(conversation_id)
-        aborted = await self.abort_active(conversation_id)
+            self._disconnect_aborted.add(key)
+            self.cancel(conversation_id, session_name)
+        aborted = await self.abort_session(conversation_id, session_name)
         if was_running or aborted:
             logger.info(
                 "Turno abortado por desconexión de la interfaz",
@@ -432,6 +628,7 @@ class PromptService:
                     "event": "prompt_aborted",
                     "reason": "disconnect",
                     "chat_id_masked": mask_conversation_key(conversation_id),
+                    "session_name": session_name,
                     "aborted_server": aborted,
                 },
             )
@@ -440,21 +637,22 @@ class PromptService:
     async def load_server_history(
         self,
         conversation_id: ConversationKey,
+        session_name: str,
         *,
         limit: int = 50,
     ) -> list[Message] | None:
-        """Fetch the REAL conversation history from the server.
+        """Fetch the REAL history for the NAMED session from the server.
 
-        ``None`` means "not available" (no server client, no active session or
-        transport failure); the caller then falls back to the DB-backed seam.
-        This is what replaces a stale partial snapshot on reconnect.
+        ``None`` means "not available" (no server client or transport failure);
+        a draft without a ``real_id`` returns ``[]`` — an empty conversation is
+        legitimate, never an error (R-SESS-04).
         """
         if self._server_client is None:
             return None
-        session = await self._store.get_active_session(conversation_id)
+        session = await self._store.get_session(conversation_id, session_name)
         if session is None or not session.real_id:
-            return None
-        workdir = await self._resolve_workdir(conversation_id)
+            return []
+        workdir = await self._resolve_workdir_for(conversation_id, session_name)
         try:
             raw = await self._server_client.get_messages(
                 session.real_id, limit=limit, directory=workdir
@@ -465,17 +663,20 @@ class PromptService:
                 extra={
                     "event": "opencode_history_sync_failed",
                     "session_id": session.real_id,
+                    "session_name": session_name,
                     "error_type": type(exc).__name__,
                 },
             )
             return None
         return _messages_from_server(raw)
 
-    async def _resolve_workdir(self, conversation_id: ConversationKey) -> str | None:
+    async def _resolve_workdir_for(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> str | None:
         if self._effective_workdir is None:
             return None
         try:
-            resolved = await self._effective_workdir.resolve(conversation_id)
+            resolved = await self._effective_workdir.resolve_for(conversation_id, session_name)
         except Exception:
             log_exception(
                 "resilience_workdir_resolve_failed",
@@ -499,20 +700,20 @@ class PromptService:
             )
             return False
 
-    def cancel(self, conversation_id: ConversationKey) -> bool:
-        """Request cancellation of a running prompt.
+    def cancel(self, conversation_id: ConversationKey, session_name: str) -> bool:
+        """Request cancellation of the NAMED session's running prompt.
 
         Returns True if there was a prompt to cancel, False otherwise.
-        Cancellation is asynchronous — the prompt may take a moment
-        to actually stop after this returns.
+        Cancellation is asynchronous — the prompt may take a moment to actually
+        stop after this returns.
         """
-        if conversation_id not in self._running:
+        key = SessionTurnKey(conversation_id, session_name)
+        if key not in self._running:
             return False
-        self._cancel.add(conversation_id)
-        # F3: cancel ONLY this conversation's backend. The old code looped
-        # over every cached provider instance and killed whatever shared
-        # process the field pointed at — cross-killing other conversations.
-        backend = self._backends.get(conversation_id)
+        self._cancel.add(key)
+        # F3: cancel ONLY this session's backend. Never touch another session's
+        # process.
+        backend = self._backends.get(key)
         if backend is not None:
             try:
                 backend.cancel()
@@ -525,40 +726,64 @@ class PromptService:
                 )
         return True
 
+    async def increment_prompt_count(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> int:
+        """Increment the ORIGIN session's prompt count (not the active one)."""
+        try:
+            return await self._store.increment_prompt_count_for(
+                conversation_id, session_name
+            )
+        except Exception as e:
+            logger.warning(
+                "Failed to increment prompt count",
+                extra={
+                    "event": "prompt_count_error",
+                    "chat_id": conversation_id,
+                    "session_name": session_name,
+                    "error_type": type(e).__name__,
+                },
+                exc_info=True,
+            )
+            return 0
+
     async def execute(
         self,
-        conversation_id: ConversationKey,
+        ctx: TurnContext,
         prompt_text: str,
         view: ChatView,
     ) -> str:
-        """Execute a prompt for the given conversation.
+        """Execute a prompt for the captured turn context.
 
-        This is the main entry point. It handles the full lifecycle:
-        session sync → execution → delivery → cleanup.
+        The context is FROZEN: persistence, render and abort use ``ctx`` only,
+        never the (possibly switched) active session. Logs carry
+        ``session_name``/``session_id``/``turn_id`` for traceability (R-RES-02).
 
-        Phase 2 logging: emits prompt_start, prompt_complete, prompt_error
-        events with duration tracking and chat_id_masked.
-
-        Args:
-            conversation_id: Conversation key used for session state.
-            prompt_text: The user's prompt text.
-            view: Frontend surface for progress + delivery (per-conversation).
-
-        Returns:
-            The raw stdout output from OpenCode.
+        Returns the raw stdout output from OpenCode.
 
         Raises:
-            PromptAlreadyRunningError: if a prompt is already running.
+            PromptAlreadyRunningError: if this session already has a running prompt.
         """
         from utils.logging import mask_conversation_key
 
+        conversation_id = ctx.conversation_id
+        session_name = ctx.session_name
+        key = SessionTurnKey(conversation_id, session_name)
+
         current = asyncio.current_task()
-        if conversation_id in self._running and self._running[conversation_id] is not current:
-            raise PromptAlreadyRunningError(f"Chat {conversation_id} already has a running prompt")
+        if key in self._running and self._running[key] is not current:
+            raise PromptAlreadyRunningError(
+                f"Session {session_name} already has a running prompt"
+            )
 
         masked_cid = mask_conversation_key(conversation_id)
         start_time = time.monotonic()
-        model = await self._store.get_model(conversation_id)
+        model = ctx.model
+        trace: dict[str, Any] = {
+            "session_name": session_name,
+            "session_id": ctx.real_id,
+            "turn_id": ctx.turn_id,
+        }
 
         logger.info(
             "Prompt started",
@@ -566,22 +791,18 @@ class PromptService:
                 "event": "prompt_start",
                 "chat_id_masked": masked_cid,
                 "model": model,
+                **trace,
             },
         )
 
         try:
             task = asyncio.current_task()
             if task is not None:
-                self._running[conversation_id] = task
+                self._running[key] = task
 
-            # 1. Resolve session (model already resolved above for logging).
-            # SS-01: bootstrap the active bot session first so the id returned
-            # by the very first prompt can be persisted (``_persist_session_id``).
-            session: SessionInfo | None
-            if self._session_service is not None:
-                session = await self._session_service.ensure_active(conversation_id)
-            else:
-                session = await self._store.get_active_session(conversation_id)
+            # Count the accepted turn ONCE, on acceptance (success or failure):
+            # a failed turn still counts so its draft is never pruned (R-SESS-03).
+            await self.increment_prompt_count(conversation_id, session_name)
 
             self._log_prompt(conversation_id, prompt_text, model)
 
@@ -589,18 +810,17 @@ class PromptService:
             # (strings.processing); the core passes no copy (item 4).
             handle = await view.start_progress()
 
-            # F3: one backend instance per conversation, created before the
-            # ticker decision so a live-progress backend can replace the
-            # elapsed-time ticker with real streamed text.
-            backend = await self._create_backend(conversation_id)
+            # F3: one backend instance per session, created before the ticker
+            # decision so a live-progress backend can replace the ticker.
+            backend = await self._create_backend(key, ctx.provider)
             live_progress = getattr(backend, "supports_live_progress", False)
 
             progress_task: asyncio.Task[Any] | None = None
             if not live_progress:
                 progress_task = asyncio.create_task(self._update_progress(handle, view.strings))
 
-            # Check if cancelled during session sync (before backend execution)
-            if conversation_id in self._cancel:
+            # Check if cancelled during setup (before backend execution)
+            if key in self._cancel:
                 # Stop the periodic updater BEFORE painting the terminal state.
                 # Otherwise it would keep ticking and overwrite the cancelled
                 # text with the elapsed-time progress text.
@@ -612,10 +832,8 @@ class PromptService:
             # 3. Execute OpenCode via AI backend
             try:
                 result = await self._execute_prompt(
-                    conversation_id,
+                    ctx,
                     prompt_text,
-                    session,
-                    model,
                     view.source_label,
                     backend=backend,
                     on_progress=handle.update if live_progress else None,
@@ -633,19 +851,23 @@ class PromptService:
                     await self._stop_progress(progress_task)
 
             # Persist the OpenCode session id BEFORE delivery: a cancelled or
-            # failed delivery must never drop it, or the next prompt would start
-            # a brand-new OpenCode session. Idempotent with the backend sink.
-            await self._persist_session_id(conversation_id, result.get("session_id"))
+            # failed delivery must never drop it. Idempotent with the sink.
+            await self.persist_session_id(
+                conversation_id,
+                session_name,
+                result.get("session_id"),
+                turn_id=ctx.turn_id,
+            )
 
             # 4. Deliver response
-            await self._deliver_response(conversation_id, result, handle, view, session)
+            await self._deliver_response(ctx, result, handle, view)
 
             stdout: str = result["stdout"]
             return stdout
 
         except Exception as exc:
             elapsed = time.monotonic() - start_time
-            if conversation_id in self._disconnect_aborted:
+            if key in self._disconnect_aborted:
                 # The UI went away and we aborted on purpose. Any exception here
                 # (a dead page rejecting the final edit, the aborted stream, ...)
                 # is an EXPECTED abort, not a prompt failure: log INFO, and keep
@@ -659,6 +881,7 @@ class PromptService:
                         "model": model,
                         "duration_s": round(elapsed, 3),
                         "error_type": type(exc).__name__,
+                        **trace,
                     },
                 )
             else:
@@ -671,6 +894,7 @@ class PromptService:
                         "duration_s": round(elapsed, 3),
                         "error_type": type(exc).__name__,
                         "error": str(exc),
+                        **trace,
                     },
                 )
             raise
@@ -683,70 +907,66 @@ class PromptService:
                     "chat_id_masked": masked_cid,
                     "model": model,
                     "duration_s": round(elapsed, 3),
+                    **trace,
                 },
             )
         finally:
-            self._running.pop(conversation_id, None)
-            self._cancel.discard(conversation_id)
-            self._disconnect_aborted.discard(conversation_id)
+            self._running.pop(key, None)
+            self._cancel.discard(key)
+            self._disconnect_aborted.discard(key)
             # The server reports idle (or will after the backend's abort); drop
             # the cached busy flag so the UI does not stay on the stop button.
-            self._server_busy.pop(conversation_id, None)
-            # Release this conversation's backend so the instance count stays
-            # bounded by live executions (F3). The process is already gone by
-            # now; the object holds no state worth keeping.
-            self._backends.pop(conversation_id, None)
+            self._server_busy.pop(key, None)
+            # Release this session's backend so the instance count stays bounded
+            # by live executions (F3). The process is already gone by now; the
+            # object holds no state worth keeping.
+            self._backends.pop(key, None)
 
     # ── Internal: AI backend execution ──────────────────────────────
 
-    async def _create_backend(self, conversation_id: ConversationKey) -> AIBackend:
-        """Resolve the per-chat provider and build a fresh backend instance.
+    async def _create_backend(
+        self, key: SessionTurnKey, provider: str
+    ) -> AIBackend:
+        """Build a fresh backend for this session and cache it under its key.
 
-        F3: one backend instance per conversation. Stored BEFORE the cancel
-        check so a cancel arriving during settings resolution targets *this*
-        conversation's backend (and, if the process has not started yet, at
-        worst cancels a process-less instance — a harmless no-op).
+        F3: one backend instance per session. Stored BEFORE the cancel check so a
+        cancel arriving during setup targets *this* session's backend (and, if
+        the process has not started yet, at worst cancels a process-less
+        instance — a harmless no-op). The provider comes from the frozen
+        ``TurnContext`` (never re-read from the live settings).
         """
-        provider = await self._store.get_chat_setting(conversation_id, "provider", "opencode")
         backend = self._factory.create(provider)
-        self._backends[conversation_id] = backend
+        self._backends[key] = backend
         return backend
 
     async def _execute_prompt(
         self,
-        conversation_id: ConversationKey,
+        ctx: TurnContext,
         prompt: str,
-        session: SessionInfo | None,
-        model: str,
         source_label: str = "",
         *,
         backend: AIBackend,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
-        """Execute prompt via the resolved AI backend.
+        """Execute the prompt using ONLY the frozen :class:`TurnContext`.
 
-        Reads ``timeout``/``agent`` from SessionStore; the workdir comes from
-        the single :class:`EffectiveWorkdir` resolver (WD-02).
+        Model, provider, agent, timeout, workdir and ``real_id`` all come from
+        the context snapshot; a settings/session change during the turn cannot
+        alter it (R-TURN-03/04).
 
         Returns a dict with keys: stdout, stderr, returncode, cancelled.
         """
-        timeout_val = await self._store.get_chat_setting(
-            conversation_id, "timeout", OPENCODE_TIMEOUT
-        )
-        if self._effective_workdir is not None:
-            workdir = str((await self._effective_workdir.resolve(conversation_id)).path)
-        else:
-            workdir = await self._store.get_chat_setting(
-                conversation_id, "workdir", str(env_fallback_workdir())
-            )
-        agent = await self._store.get_chat_setting(conversation_id, "agent", "sdd-orchestrator")
+        key = SessionTurnKey(ctx.conversation_id, ctx.session_name)
+        workdir = ctx.workdir
+        if workdir is None:
+            workdir = str(env_fallback_workdir())
 
         # Install the early-persist sink so the id is stored the instant the
         # backend creates the session (a cancelled turn must not lose it).
-        self._install_session_id_sink(backend, conversation_id)
+        self._install_session_id_sink(backend, ctx)
 
-        # Check if cancelled during settings resolution (before subprocess)
-        if conversation_id in self._cancel:
+        # Check if cancelled during setup (before subprocess)
+        if key in self._cancel:
             return {
                 "stdout": "",
                 "stderr": "",
@@ -761,42 +981,42 @@ class PromptService:
         if on_progress is None:
             result = await backend.execute(
                 prompt=prompt,
-                model=model,
-                session_id=session.real_id if session else None,
-                agent=agent,
+                model=ctx.model,
+                session_id=ctx.real_id,
+                agent=ctx.agent,
                 workdir=str(workdir),
                 source_label=source_label,
-                timeout=timeout_val,
+                timeout=cast("float | None", ctx.timeout),
             )
         else:
             result = await backend.execute(
                 prompt=prompt,
-                model=model,
-                session_id=session.real_id if session else None,
-                agent=agent,
+                model=ctx.model,
+                session_id=ctx.real_id,
+                agent=ctx.agent,
                 workdir=str(workdir),
                 source_label=source_label,
-                timeout=timeout_val,
+                timeout=cast("float | None", ctx.timeout),
                 on_progress=on_progress,
             )
         return {
             "stdout": result.stdout,
             "stderr": result.stderr,
             "returncode": result.returncode,
-            "cancelled": conversation_id in self._cancel or result.cancelled,
+            "cancelled": key in self._cancel or result.cancelled,
             "session_id": result.session_id,
             "permission_reply_not_accepted": result.permission_reply_not_accepted,
         }
 
     def _install_session_id_sink(
-        self, backend: AIBackend, conversation_id: ConversationKey
+        self, backend: AIBackend, ctx: TurnContext
     ) -> None:
         """Wire the backend's early-persist hook when it supports one.
 
         Backends that can report the id before the turn ends (the server and
-        the CLI) persist it through :meth:`_persist_session_id`. Doubles without
-        ``set_session_id_sink`` are left untouched, so their behavior is
-        unchanged.
+        the CLI) persist it through :meth:`persist_session_id`, attributed to
+        the ORIGIN session in ``ctx``. Doubles without ``set_session_id_sink``
+        are left untouched, so their behavior is unchanged.
         """
         from services.ai_backend import SessionIdSinkBackend
 
@@ -804,7 +1024,12 @@ class PromptService:
             return
 
         async def sink(session_id: str) -> None:
-            await self._persist_session_id(conversation_id, session_id)
+            await self.persist_session_id(
+                ctx.conversation_id,
+                ctx.session_name,
+                session_id,
+                turn_id=ctx.turn_id,
+            )
 
         backend.set_session_id_sink(sink)
 
@@ -812,16 +1037,15 @@ class PromptService:
 
     async def _deliver_response(
         self,
-        conversation_id: ConversationKey,
+        ctx: TurnContext,
         result: dict[str, Any],
         handle: ProgressHandle,
         view: ChatView,
-        session: SessionInfo | None,
     ) -> None:
         """Format and send the OpenCode response, or show an error.
 
-        UI copy comes exclusively from ``view.strings``: this method supplies
-        only the data (status, result, error) and the substitutions.
+        UI copy comes exclusively from ``view.strings``. Rendering uses the
+        ORIGIN ``TurnContext`` only (the view already belongs to that session).
         """
         from formatting.markdown import _assemble_response, clean_opencode_output
 
@@ -857,9 +1081,9 @@ class PromptService:
         if not_accepted:
             response = f"{response}\n\n{strings.permission_not_accepted_notice}"
 
-        # Prepend new-session header for brand-new sessions
-        if session is not None and not session.real_id and session.name:
-            response = strings.new_session.format(name=session.name) + response
+        # Prepend new-session header for brand-new sessions (origin ctx)
+        if ctx.real_id is None and ctx.session_name:
+            response = strings.new_session.format(name=ctx.session_name) + response
 
         # Track whether we actually delivered content
         is_success = result["returncode"] == 0
@@ -875,7 +1099,10 @@ class PromptService:
             "OpenCode response delivered",
             extra={
                 "event": "opencode_response_delivered",
-                "chat_id_masked": mask_conversation_key(conversation_id),
+                "chat_id_masked": mask_conversation_key(ctx.conversation_id),
+                "session_name": ctx.session_name,
+                "session_id": ctx.real_id,
+                "turn_id": ctx.turn_id,
                 "response_length": len(response),
                 "delivered": response_sent,
             },
@@ -904,48 +1131,56 @@ class PromptService:
             # placeholder from sticking if that changes.
             await handle.error(strings.error_code.format(code=result["returncode"]))
 
-        # Increment prompt count
-        try:
-            await self._store.increment_prompt_count(conversation_id)
-        except Exception as e:
-            logger.warning(
-                "Failed to increment prompt count",
-                extra={
-                    "event": "prompt_count_error",
-                    "chat_id": conversation_id,
-                    "error_type": type(e).__name__,
-                },
-                exc_info=True,
-            )
-
-    async def _persist_session_id(
+    async def persist_session_id(
         self,
         conversation_id: ConversationKey,
-        session_id: str | None,
+        session_name: str,
+        real_id: str | None,
+        *,
+        turn_id: str | None = None,
     ) -> None:
-        """Persist the real OpenCode session ID so the next prompt continues it.
+        """Persist the real OpenCode session ID to its ORIGIN session (R-TURN-01/02).
 
-        Both transports return the id EXPLICITLY (CLI JSON events, or the
-        server-created session), so there is no stdout regex anymore: an
-        absent ``session_id`` simply means "nothing to persist".
+        Attributed by ``session_name`` — never by "active at write time". The
+        store write is idempotent and de-duplicated, so the early sink and the
+        pre-delivery write are both harmless. ``session_id_captured`` is logged
+        ONLY when the binding was actually written.
         """
-        if not session_id:
+        if not real_id:
             return
 
-        active = await self._store.get_active_session(conversation_id)
-        if active is not None and not active.real_id:
-            await self._store.update_session_id(conversation_id, session_id)
-            from utils.logging import mask_conversation_key
-
-            logger.info(
-                "Captured OpenCode session ID",
+        if not is_valid_real_id(real_id):
+            # F-P3: never persist a malformed id and never emit a false-positive
+            # ``session_id_captured`` for it.
+            logger.warning(
+                "Ignoring malformed OpenCode session id",
                 extra={
-                    "event": "session_id_captured",
-                    "chat_id_masked": mask_conversation_key(conversation_id),
-                    "session_name": active.name,
-                    "session_id": session_id,
+                    "event": "session_id_rejected",
+                    "session_name": session_name,
+                    "session_id": real_id,
+                    "turn_id": turn_id,
                 },
             )
+            return
+
+        bound = await self._store.update_session_id_for(
+            conversation_id, session_name, real_id
+        )
+        if not bound:
+            return
+
+        from utils.logging import mask_conversation_key
+
+        logger.info(
+            "Captured OpenCode session ID",
+            extra={
+                "event": "session_id_captured",
+                "chat_id_masked": mask_conversation_key(conversation_id),
+                "session_name": session_name,
+                "session_id": real_id,
+                "turn_id": turn_id,
+            },
+        )
 
     # ── Internal: logging ───────────────────────────────────────────
 

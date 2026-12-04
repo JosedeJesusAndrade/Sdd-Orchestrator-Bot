@@ -28,6 +28,7 @@ class _SpyPromptService:
     async def submit(
         self,
         cid: ConversationKey,
+        session_name: str,
         text: str,
         view: object,
         *,
@@ -35,10 +36,12 @@ class _SpyPromptService:
         handler: str = "submit",
         background: bool = False,
     ) -> SubmissionResult:
-        self.submit_calls.append({"text": text, "cid": cid})
+        self.submit_calls.append({"text": text, "cid": cid, "session": session_name})
         return SubmissionResult(accepted=True)
 
-    async def reconcile(self, cid: ConversationKey) -> ReconcileResult:
+    async def reconcile(
+        self, cid: ConversationKey, session_name: str
+    ) -> ReconcileResult:
         return ReconcileResult()
 
 
@@ -69,13 +72,26 @@ class _SpyConversationsService:
         self.open_calls: list[str] = []
 
     async def messages(
-        self, real_id: str, *, limit: int = 50, before: int | None = None
+        self,
+        cid: ConversationKey,
+        target: str,
+        *,
+        limit: int = 50,
+        before: int | None = None,
     ) -> list[Message]:
-        self.messages_calls.append(real_id)
+        self.messages_calls.append(target)
+        if target not in {"ses_abc", "chat-1"}:
+            from services.session_store import SessionNotFoundError
+
+            raise SessionNotFoundError(target)
         return []
 
-    async def open(self, cid: ConversationKey, real_id: str, title: str) -> str:
-        self.open_calls.append(real_id)
+    async def open(self, cid: ConversationKey, target: str, title: str) -> str:
+        self.open_calls.append(target)
+        if target not in {"ses_abc", "chat-1"}:
+            from services.session_store import SessionNotFoundError
+
+            raise SessionNotFoundError(target)
         return "chat-1"
 
 
@@ -189,7 +205,8 @@ def test_valid_session_name_creates_exactly_once(tmp_path: Path) -> None:
 # ── F3: messages / adopt / open validate real_id (and adopt name) at edge ───
 
 
-def test_messages_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> None:
+def test_messages_unknown_handle_is_404_via_service(tmp_path: Path) -> None:
+    """Handle-vs-``ses_`` resolution lives in the service, which returns 404."""
     service = _SpyConversationsService()
     client, _store, token, _cid = build_client(
         fake_core(conversations_service=service), tmp_path
@@ -200,10 +217,10 @@ def test_messages_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) 
         )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
-    assert service.messages_calls == []
+    assert service.messages_calls == ["NOT_A_SES_ID"]
 
 
-def test_open_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> None:
+def test_open_unknown_handle_is_404_via_service(tmp_path: Path) -> None:
     service = _SpyConversationsService()
     client, _store, token, _cid = build_client(
         fake_core(conversations_service=service), tmp_path
@@ -213,7 +230,7 @@ def test_open_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> N
             "/v1/conversations/NOT_A_SES_ID/open", headers=auth(token)
         )
     assert response.status_code == 404
-    assert service.open_calls == []
+    assert service.open_calls == ["NOT_A_SES_ID"]
 
 
 def test_adopt_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> None:

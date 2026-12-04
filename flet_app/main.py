@@ -16,7 +16,7 @@ import asyncio
 import logging
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Protocol, cast
 
@@ -39,18 +39,21 @@ from flet_app.core.design_system import DS  # noqa: E402
 from flet_app.core.navigation import ScreenHost  # noqa: E402
 from flet_app.data.explorer import ExplorerController  # noqa: E402
 from flet_app.data.model_selector import ModelSelectorController  # noqa: E402
-from flet_app.data.session_switch import SessionSwitcher  # noqa: E402
+from flet_app.data.session_switch import SessionSwitcher, SwitchResult  # noqa: E402
 from flet_app.data.sidebar import SidebarController  # noqa: E402
 from flet_app.data.status_strip import StatusStripController  # noqa: E402
 from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
-from flet_app.flet_chat_view import FletChatView, render_history  # noqa: E402
+from flet_app.flet_chat_view import render_history  # noqa: E402
 from flet_app.flet_permission_presenter import FletPermissionPresenter  # noqa: E402
 from flet_app.keys import flet_key  # noqa: E402
 from flet_app.resilience import DisconnectGuard, busy_notice  # noqa: E402
 from flet_app.screens.chat_screen import build_chat_screen  # noqa: E402
 from flet_app.screens.explorer_screen import build_explorer_screen  # noqa: E402
+from flet_app.session_views import SessionViewRegistry, composer_running  # noqa: E402
 from flet_app.ui_strings import TOAST_COMING_SOON  # noqa: E402
+from services.agent_sessions import Message  # noqa: E402
 from services.composition import build_prompt_stack  # noqa: E402
+from services.conversation import ConversationKey  # noqa: E402
 from services.frontend_gate import (  # noqa: E402
     AllowAllGate,
     finish_request,
@@ -136,6 +139,93 @@ async def warm_up_gui(
     if not ready:
         await send_notice(WARM_UP_FAILED_MESSAGE)
     return ready
+
+
+class MountTarget(Protocol):
+    """The chat-screen operations a session mount drives."""
+
+    def set_conversation(self, column: ft.Column) -> None: ...
+
+    def reveal_conversation(self) -> None: ...
+
+    def reset(self) -> None: ...
+
+
+class LocalRunningPort(Protocol):
+    """The subset of ``PromptService`` the mount reads (F-P4)."""
+
+    def is_local_running(
+        self, conversation_id: ConversationKey, session_name: str
+    ) -> bool: ...
+
+
+class SwitcherPort(Protocol):
+    """The subset of ``SessionSwitcher`` the select flow drives."""
+
+    async def switch(self, name: str) -> SwitchResult | None: ...
+
+
+def mount_session_column(
+    name: str,
+    messages: Iterable[Message],
+    *,
+    registry: SessionViewRegistry,
+    chat: MountTarget,
+    prompt_service: LocalRunningPort,
+    conversation_id: ConversationKey,
+    after_mount: Callable[[], None],
+) -> None:
+    """Mount ``name``'s column, preserving an in-flight session's progress (F-P4).
+
+    When the target is still running locally, its detached column already holds
+    the user bubble and the progress placeholder. Rendering a history — empty OR
+    non-empty — would wipe them, so the live column is only revealed. Only a
+    NON-running session with a non-empty history is rendered; an idle session
+    with no history is reset.
+    """
+    column = registry.column_for(name)
+    chat.set_conversation(column)
+    history = tuple(messages)
+    if prompt_service.is_local_running(conversation_id, name):
+        chat.reveal_conversation()
+    elif history:
+        render_history(column, history)
+        chat.reveal_conversation()
+    else:
+        chat.reset()
+    after_mount()
+
+
+async def select_session_and_mount(
+    name: str,
+    *,
+    switcher: SwitcherPort,
+    mount: Callable[[str, Iterable[Message]], None],
+    refresh_after_select: Callable[[], Awaitable[None]],
+    on_dismiss: Callable[[], None],
+) -> None:
+    """Activate ``name`` and mount its column, handling history failures (F-P4).
+
+    Extracted from ``main()`` so the return-to-a-running-session path is
+    unit-testable without a live Flet session.
+    """
+    try:
+        result = await switcher.switch(name)
+    except Exception:
+        logger.exception(
+            "No se pudo cargar el historial de la sesión",
+            extra={"event": "flet_history_failed"},
+        )
+        mount(name, ())
+        await refresh_after_select()
+        on_dismiss()
+        return
+    if result is not None:
+        # ``sidebar.select`` may normalize a ``ses_`` target into its adopted
+        # handle; mount the canonical name.
+        mount(result.snapshot.active_name or name, result.messages)
+        await refresh_after_select()
+    on_dismiss()
 
 
 class ExplorerView(Protocol):
@@ -286,7 +376,9 @@ async def main(page: ft.Page) -> None:
     # tap costs zero history reads after the first visit (BUG #2).
     switcher = SessionSwitcher(
         sidebar,
-        lambda real_id: core.conversations_service.messages(real_id, limit=50),
+        lambda name: core.conversations_service.messages(
+            CONVERSATION_ID, name, limit=50
+        ),
     )
     logger.debug(
         "Flet data layer lista",
@@ -320,6 +412,13 @@ async def main(page: ft.Page) -> None:
 
     initial_snapshot = await sidebar.load()
     edit_mode: EditMode | None = None
+
+    # Per-session render models: one column + one FletChatView per session
+    # handle. Only the displayed session's column is mounted at a time, so a
+    # background turn writes into a detached column (R-UI-03/05).
+    registry = SessionViewRegistry(page)
+    #: The stable handle whose column is currently mounted and being composed.
+    displayed_session: str = initial_snapshot.active_name or "default"
 
     def show_snackbar(message: str) -> None:
         page.show_dialog(
@@ -421,6 +520,40 @@ async def main(page: ft.Page) -> None:
         chat.set_status(status_snapshot)
         page.update()
 
+    def sync_composer() -> None:
+        """Derive the composer state from the DISPLAYED session (R-UI-01).
+
+        Cancel only shows while the displayed session's own turn runs; switching
+        to a session with no turn shows send again even if another session runs.
+        """
+        running = composer_running(core.prompt_service, CONVERSATION_ID, displayed_session)
+        chat.composer.set_running(running)
+        chat.composer.set_busy(running)
+
+    def mount_session(name: str, messages: Iterable[Message]) -> None:
+        """Mount ``name``'s isolated column and render its history (R-UI-03/05).
+
+        Only this session's column is attached; every other session's column
+        stays detached with its own rendered turns intact. A still-running
+        session with an empty fetched history keeps its live column (F-P4).
+        """
+        nonlocal displayed_session
+        displayed_session = name
+
+        def _after_mount() -> None:
+            sync_composer()
+            page.update()
+
+        mount_session_column(
+            name,
+            messages,
+            registry=registry,
+            chat=chat,
+            prompt_service=core.prompt_service,
+            conversation_id=CONVERSATION_ID,
+            after_mount=_after_mount,
+        )
+
     async def on_send(
         event: ft.Event[ft.TextField] | ft.Event[ft.Container] | None = None,
     ) -> None:
@@ -428,6 +561,10 @@ async def main(page: ft.Page) -> None:
         if not text:
             return
 
+        # Capture the origin session NOW: a switch while the turn runs must not
+        # re-attribute the send (R-TURN-01) nor retarget the render.
+        session_name = displayed_session
+        view = registry.view_for(session_name)
         started = time.monotonic()
         try:
             # Clear the composer and show the user bubble BEFORE the turn so the
@@ -435,15 +572,18 @@ async def main(page: ft.Page) -> None:
             chat.composer.field.value = ""
             chat.composer.set_busy(True)
             chat.composer.set_running(True)
+            chat.reveal_conversation()
             page.update()
             await view.send(text, role="user")
 
             # G2: ONE shared path for authorize → reconcile → busy-guard →
             # execute. ``submit`` runs it inline (background=False), so the Flet
-            # flow keeps awaiting the turn exactly like before.
+            # flow keeps awaiting the turn exactly like before. The turn is
+            # attributed to ``session_name`` (the displayed session at send time).
             try:
                 result = await core.prompt_service.submit(
                     CONVERSATION_ID,
+                    session_name,
                     text,
                     view,
                     gate=gate,
@@ -462,7 +602,7 @@ async def main(page: ft.Page) -> None:
                 if result.busy and result.reconcile is not None:
                     notice = busy_notice(result.reconcile)
                     chat.composer.field.value = text
-                    chat.composer.set_running(True)
+                    sync_composer()
                     page.update()
                     if notice is not None:
                         await view.send(notice)
@@ -471,50 +611,47 @@ async def main(page: ft.Page) -> None:
                     await view.send("⛔ No autorizado.")
         finally:
             chat.composer.set_busy(False)
-            chat.composer.set_running(False)
+            sync_composer()
             page.update()
             finish_request("flet_on_send", CONVERSATION_ID, started)
-        # The active session just gained turns (and may have a new real id):
-        # drop the cached history so a later revisit reloads the fresh state.
-        switcher.invalidate()
+        # The ORIGIN session just gained turns (and may have a new real id):
+        # drop its cached history so a later revisit reloads the fresh state.
+        switcher.invalidate(session_name)
         await refresh_all()
 
     async def on_cancel(
         event: ft.Event[ft.TextField] | ft.Event[ft.Container] | None = None,
     ) -> None:
-        core.prompt_service.cancel(CONVERSATION_ID)
+        # Cancel ONLY the displayed session (R-UI-02): switching away never
+        # touches another session's in-flight turn.
+        core.prompt_service.cancel(CONVERSATION_ID, displayed_session)
 
-    async def select_session(real_id: str) -> None:
+    async def select_session(name: str) -> None:
         # The switcher returns ``None`` only for the session the chat is ALREADY
         # showing: just close the drawer, no reload (the user's "way back"). At
         # startup the newest is active but not loaded, so its tap loads it.
-        try:
-            result = await switcher.switch(real_id)
-        except Exception:
-            logger.exception(
-                "No se pudo cargar el historial de la sesión",
-                extra={"event": "flet_history_failed"},
-            )
-            render_history(chat.conversation, [])
-            chat.reveal_conversation()
-            await refresh_after_select()
-            on_dismiss()
-            return
-        if result is not None:
-            render_history(chat.conversation, result.messages)
-            chat.reveal_conversation()
-            await refresh_after_select()
-        on_dismiss()
+        await select_session_and_mount(
+            name,
+            switcher=switcher,
+            mount=mount_session,
+            refresh_after_select=refresh_after_select,
+            on_dismiss=on_dismiss,
+        )
 
-    def on_select(real_id: str) -> None:
-        page.run_task(select_session, real_id)
+    def on_select(target: str) -> None:
+        page.run_task(select_session, target)
 
     async def new_chat() -> None:
+        nonlocal displayed_session
         await sidebar.new_chat()
-        view.reset()
-        chat.reset()
         switcher.invalidate()
         switcher.reset_current()
+        name = sidebar.snapshot.active_name or "default"
+        registry.reset(name)
+        displayed_session = name
+        chat.set_conversation(registry.column_for(name))
+        chat.reset()
+        sync_composer()
         await refresh_all()
         on_dismiss()
 
@@ -551,54 +688,70 @@ async def main(page: ft.Page) -> None:
         on_edit=on_edit,
         on_refresh_status=on_status_refresh,
     )
-    view = FletChatView(
-        page,
-        chat.conversation,
-        on_first_message=chat.reveal_conversation,
-    )
+    # Mount the startup session's OWN column (the active handle, or ``default``).
+    chat.set_conversation(registry.column_for(displayed_session))
 
     async def resync_history(*, force: bool) -> bool:
-        """Replace any stale partial with the REAL conversation history.
+        """Replace any stale partial with the REAL history of the DISPLAYED session.
 
         The server is the source of truth (``GET /session/{id}/message``); the
         DB-backed seam is the fallback when the server is unreachable. ``force``
         also wipes a leftover partial when the history turned out to be empty
         (reconnect/restart), instead of leaving a frozen snapshot on screen.
         """
-        messages = await core.prompt_service.load_server_history(CONVERSATION_ID)
-        if not messages:
-            active = await core.session_store.get_active_session(CONVERSATION_ID)
-            if active is not None and active.real_id:
-                try:
-                    messages = await core.conversations_service.messages(active.real_id, limit=50)
-                except Exception:
-                    logger.exception(
-                        "No se pudo cargar el historial de respaldo",
-                        extra={"event": "flet_history_fallback_failed"},
-                    )
-                    messages = None
+        messages = await core.prompt_service.load_server_history(
+            CONVERSATION_ID, displayed_session
+        )
+        if messages is None:
+            # ``None`` means the server is unavailable; fall back to the store.
+            # An empty list is a legitimate empty draft and is NOT an error.
+            try:
+                messages = await core.conversations_service.messages(
+                    CONVERSATION_ID, displayed_session, limit=50
+                )
+            except Exception:
+                logger.exception(
+                    "No se pudo cargar el historial de respaldo",
+                    extra={"event": "flet_history_fallback_failed"},
+                )
+                messages = None
+        column = registry.column_for(displayed_session)
+        chat.set_conversation(column)
         if messages:
-            render_history(chat.conversation, messages)
+            render_history(column, messages)
             chat.reveal_conversation()
-            switcher.invalidate()
+            switcher.invalidate(displayed_session)
         elif force:
             chat.reset()
         page.update()
         return bool(messages)
 
     async def reconcile_and_resync(*, force: bool, reset_composer: bool = False) -> None:
-        """Abort a stale busy turn, then render the server's real history.
+        """Reconcile EVERY session, then render the displayed session's history.
 
-        Called on startup and on (re)connect. If THIS process still owns a live
-        turn, it is left untouched (nothing to reconcile, no history to reload).
+        Called on startup and on (re)connect. Each visible session plus any
+        session the frontend considers running is reconciled against the server
+        so none stays stuck "loading" (R-RES-01). A session THIS process still
+        owns a live turn for is left untouched.
         """
-        if core.prompt_service.is_local_running(CONVERSATION_ID):
-            return
-        result = await core.prompt_service.reconcile(CONVERSATION_ID)
+        names: set[str] = {displayed_session}
+        names.update(core.prompt_service.running_sessions(CONVERSATION_ID))
+        names.update(
+            session.name for session in sidebar.snapshot.sessions if session.name is not None
+        )
+        for name in sorted(names):
+            if core.prompt_service.is_local_running(CONVERSATION_ID, name):
+                continue
+            try:
+                await core.prompt_service.reconcile(CONVERSATION_ID, name)
+            except Exception:
+                logger.exception(
+                    "No se pudo reconciliar la sesión",
+                    extra={"event": "flet_reconcile_failed", "session_name": name},
+                )
         await resync_history(force=force)
         if reset_composer:
-            chat.composer.set_busy(result.busy)
-            chat.composer.set_running(result.busy)
+            sync_composer()
             page.update()
 
     async def reconnect() -> None:
@@ -737,10 +890,22 @@ async def main(page: ft.Page) -> None:
     # F5: a dropped connection is often only a transient network blip, so it
     # must NOT abort a legitimately running turn. ``DisconnectGuard`` arms a
     # grace timer on disconnect (cancelled by a quick reconnect) and aborts only
-    # if the grace elapses or the app is actually closed.
-    disconnect_guard = DisconnectGuard(
-        lambda: core.prompt_service.abort_on_disconnect(CONVERSATION_ID)
-    )
+    # if the grace elapses or the app is actually closed. It aborts every session
+    # THIS process still owns (one turn per session, R-RES-01).
+    async def abort_owned_sessions() -> bool:
+        aborted = False
+        for name in core.prompt_service.running_sessions(CONVERSATION_ID):
+            try:
+                if await core.prompt_service.abort_on_disconnect(CONVERSATION_ID, name):
+                    aborted = True
+            except Exception:
+                logger.exception(
+                    "No se pudo abortar la sesión al desconectar",
+                    extra={"event": "flet_disconnect_abort_failed", "session_name": name},
+                )
+        return aborted
+
+    disconnect_guard = DisconnectGuard(abort_owned_sessions)
 
     def on_page_disconnect(event: object = None) -> None:
         # Transient blip (e.g. the phone loses Wi-Fi for a couple seconds):
@@ -772,7 +937,8 @@ async def main(page: ft.Page) -> None:
 
     # Eager warm-up AFTER the UI is mounted: adopt/spawn the shared server now
     # instead of on the first prompt, and surface a clear notice on failure.
-    await warm_up_gui(view.send, core.server_manager, directory=workdir)
+    # The notice renders into the DISPLAYED session's mounted column.
+    await warm_up_gui(registry.view_for(displayed_session).send, core.server_manager, directory=workdir)
 
     # Startup reconciliation: abort any turn orphaned by a previous crash and
     # render the real history instead of an empty/partial screen.

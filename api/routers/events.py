@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 
 from api.config import ApiSettings
@@ -43,8 +43,13 @@ async def stream_events(
     settings: Annotated[ApiSettings, Depends(get_settings)],
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
     last_event_id: Annotated[int | None, Header(alias="Last-Event-ID")] = None,
+    session: Annotated[str | None, Query()] = None,
 ) -> StreamingResponse:
-    """Open the authenticated SSE stream (resumable via Last-Event-ID)."""
+    """Open the authenticated SSE stream (resumable via Last-Event-ID).
+
+    ``?session=`` filters replay and live events to that session (handle or
+    ``ses_`` id); ``hello``/``resync`` always pass (R-API-05).
+    """
     conversation = str(identity.cid)
     sink, subscription, replay = broker.subscribe(conversation, last_event_id=last_event_id)
 
@@ -62,6 +67,7 @@ async def stream_events(
                 retry_ms=settings.sse_retry_ms,
                 client_id=identity.client_id,
                 replay_result=replay,
+                session_filter=session,
             ):
                 yield frame
         finally:

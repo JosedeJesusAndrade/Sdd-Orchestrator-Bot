@@ -33,9 +33,11 @@ class FakeStore:
         *,
         setting: Any = None,
         active: SessionInfo | None = None,
+        named: dict[str, SessionInfo] | None = None,
     ) -> None:
         self._setting = setting
         self._active = active
+        self._named = named or {}
         self.setting_calls: list[tuple[Any, str, Any]] = []
 
     async def get_chat_setting(self, conversation_id: Any, key: str, default: Any = None) -> Any:
@@ -44,6 +46,9 @@ class FakeStore:
 
     async def get_active_session(self, conversation_id: Any) -> SessionInfo | None:
         return self._active
+
+    async def get_session(self, conversation_id: Any, name: str) -> SessionInfo | None:
+        return self._named.get(name)
 
 
 class FakeCatalog:
@@ -231,6 +236,67 @@ async def test_catalog_failure_does_not_break_resolution() -> None:
     assert result.path == Path("C:/wA")
     assert result.source is WorkdirSource.SETTING
     assert result.mismatch is False
+
+
+# ── resolve_for: origin session workdir (T2.8) ─────────────────────────
+
+
+def _named(name: str, real_id: str | None) -> SessionInfo:
+    return SessionInfo(
+        name=name,
+        real_id=real_id,
+        title=name,
+        created="2026-05-19T00:00:00+00:00",
+        last_used=None,
+        prompt_count=0,
+    )
+
+
+async def test_resolve_for_uses_the_named_session() -> None:
+    store = FakeStore(
+        active=_session("ses_active"),
+        named={"chat-2": _named("chat-2", "ses_two")},
+    )
+    catalog = FakeCatalog(
+        {
+            "ses_active": _summary("ses_active", "C:/wA"),
+            "ses_two": _summary("ses_two", "C:/wC"),
+        }
+    )
+
+    result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
+
+    assert result.path == Path("C:/wC")
+    assert result.source is WorkdirSource.ACTIVE_SESSION
+    # Only the NAMED session's directory is consulted, never the active one.
+    assert catalog.calls == ["ses_two"]
+
+
+async def test_resolve_for_setting_still_wins_over_the_named_session() -> None:
+    store = FakeStore(
+        setting="C:/wSetting",
+        active=_session("ses_active"),
+        named={"chat-2": _named("chat-2", "ses_two")},
+    )
+    catalog = FakeCatalog({"ses_two": _summary("ses_two", "C:/wC")})
+
+    result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
+
+    assert result.path == Path("C:/wSetting")
+    assert result.source is WorkdirSource.SETTING
+
+
+async def test_resolve_for_draft_falls_back_to_env() -> None:
+    store = FakeStore(
+        active=_session("ses_active"),
+        named={"chat-2": _named("chat-2", None)},
+    )
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wA")})
+
+    result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
+
+    assert result.path == _FALLBACK
+    assert result.source is WorkdirSource.ENV_FALLBACK
 
 
 async def test_fallback_property_exposes_the_env_default() -> None:

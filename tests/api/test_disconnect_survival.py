@@ -72,6 +72,11 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return self._session
 
+    async def get_session(
+        self, conversation_id: ConversationKey, name: str
+    ) -> SessionInfo | None:
+        return self._session if name == self._session.name else None
+
     async def get_chat_setting(
         self, conversation_id: ConversationKey, key: str, default: Any = None
     ) -> Any:
@@ -80,8 +85,18 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
+    async def increment_prompt_count_for(
+        self, conversation_id: ConversationKey, name: str
+    ) -> int:
+        return 0
+
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         return None
+
+    async def update_session_id_for(
+        self, conversation_id: ConversationKey, name: str, real_id: str
+    ) -> bool:
+        return True
 
 
 class FakeBackend:
@@ -142,7 +157,7 @@ async def test_turn_survives_subscriber_disconnect_and_replays_result() -> None:
     service = _service(backend)
 
     view = ApiChatView(_CID, "t-1", sink)
-    result = await service.submit(_CID, "hello", view, background=True)
+    result = await service.submit(_CID, "chat-1", "hello", view, background=True)
     assert result.accepted is True
     view.session_id = result.session_id
 
@@ -155,7 +170,7 @@ async def test_turn_survives_subscriber_disconnect_and_replays_result() -> None:
     assert backend.cancelled is False
 
     gate.set()
-    await _wait_until(lambda: not service.is_local_running(_CID))
+    await _wait_until(lambda: not service.is_local_running(_CID, "chat-1"))
 
     # The turn ran to completion with no subscriber attached.
     assert sink.terminal is not None
@@ -181,7 +196,7 @@ async def test_disconnect_does_not_end_the_turn_early() -> None:
     service = _service(backend)
 
     view = ApiChatView(_CID, "t-1", sink)
-    result = await service.submit(_CID, "hello", view, background=True)
+    result = await service.submit(_CID, "chat-1", "hello", view, background=True)
     assert result.accepted is True
     view.session_id = result.session_id
 
@@ -190,11 +205,11 @@ async def test_disconnect_does_not_end_the_turn_early() -> None:
     broker.unsubscribe(str(_CID), subscription)
 
     # Still busy, no terminal yet: the turn did not stop when the subscriber left.
-    assert service.is_local_running(_CID) is True
+    assert service.is_local_running(_CID, "chat-1") is True
     assert sink.terminal is None
 
     gate.set()
-    await _wait_until(lambda: not service.is_local_running(_CID))
+    await _wait_until(lambda: not service.is_local_running(_CID, "chat-1"))
     assert sink.terminal is not None
 
 
@@ -212,7 +227,7 @@ async def test_sse_generator_disconnect_does_not_abort_and_replays_terminal() ->
     service = _service(backend)
 
     view = ApiChatView(_CID, "t-1", sink)
-    result = await service.submit(_CID, "hello", view, background=True)
+    result = await service.submit(_CID, "chat-1", "hello", view, background=True)
     assert result.accepted is True
     view.session_id = result.session_id
 
@@ -249,7 +264,7 @@ async def test_sse_generator_disconnect_does_not_abort_and_replays_terminal() ->
     broker.unsubscribe(str(_CID), subscription)
 
     gate.set()
-    await _wait_until(lambda: not service.is_local_running(_CID))
+    await _wait_until(lambda: not service.is_local_running(_CID, "chat-1"))
     assert sink.terminal is not None
     assert sink.terminal.type == "turn.completed"
 

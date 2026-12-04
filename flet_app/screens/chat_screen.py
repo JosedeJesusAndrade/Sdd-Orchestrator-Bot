@@ -65,6 +65,16 @@ class ChatScreen:
     def set_edit_mode(self, editing: bool) -> None:
         self.top_bar.set_edit_mode(editing)
 
+    def set_conversation(self, column: ft.Column) -> None:
+        """Mount ``column`` as the displayed conversation (R-UI-03/05).
+
+        Only the displayed session's column is attached to the holder; every
+        other session's column stays detached, so a background turn writes into
+        a detached column and cannot repaint a different session.
+        """
+        self.conversation = column
+        self.conversation_holder.content = column
+
     def reveal_conversation(self) -> None:
         """Fade the greeting out and drop the gradient on the first message.
 

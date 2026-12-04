@@ -17,7 +17,11 @@ from api.metrics import MetricsRegistry
 from services.agent_sessions import InvalidSessionIdError
 from services.conversations_service import ConversationHistoryError
 from services.prompt_service import PromptAlreadyRunningError
-from services.session_service import InvalidSessionNameError, SessionNotDiscoveredError
+from services.session_service import (
+    InvalidSessionNameError,
+    InvalidSessionTargetError,
+    SessionNotDiscoveredError,
+)
 from services.session_store import SessionExistsError, SessionNotFoundError
 from services.settings_service import (
     InvalidModelError,
@@ -77,6 +81,9 @@ def map_exception(exc: Exception | WorkdirFailure) -> ApiError:
 
     if isinstance(exc, InvalidSessionNameError):
         return ApiError(422, "invalid_request", "validation", str(exc))
+
+    if isinstance(exc, InvalidSessionTargetError):
+        return ApiError(422, "invalid_value", "session", str(exc))
 
     if isinstance(exc, SessionExistsError):
         return ApiError(409, "session_exists", "session", str(exc))
@@ -165,6 +172,7 @@ _MAPPED_EXCEPTION_TYPES: tuple[type[Exception], ...] = (
     InvalidSessionIdError,
     SessionNotDiscoveredError,
     InvalidSessionNameError,
+    InvalidSessionTargetError,
     SessionExistsError,
     PromptAlreadyRunningError,
     InvalidWorkdirError,
