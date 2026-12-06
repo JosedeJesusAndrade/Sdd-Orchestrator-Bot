@@ -29,6 +29,16 @@ def test_pinned_strings_are_byte_exact() -> None:
     assert ui_strings.MODELS_EMPTY == "No hay modelos disponibles."
 
 
+def test_parallel_turns_copy_is_byte_exact() -> None:
+    assert ui_strings.CLI_MODE_BADGE == "Modo CLI · turnos en serie"
+    assert (
+        ui_strings.CLI_MODE_TOOLTIP
+        == "El backend CLI no soporta turnos paralelos; se ejecutan uno a la vez."
+    )
+    assert "Otra sesión activa" in ui_strings.WORKDIR_PEER_BANNER
+    assert "carpeta de trabajo" in ui_strings.WORKDIR_PEER_INDICATOR
+
+
 def test_explorer_and_edit_mode_copy_is_byte_exact() -> None:
     assert ui_strings.NON_GIT_TITLE == "Seleccionar carpeta"
     assert (

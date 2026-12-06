@@ -23,6 +23,7 @@ FastAPI, so it can be unit-tested in isolation.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections import deque
@@ -52,6 +53,9 @@ DEFAULT_MAX_SINKS = 128
 RESYNC_UNKNOWN = "unknown"
 RESYNC_OVERFLOW = "overflow"
 RESYNC_BACKPRESSURE = "backpressure"
+
+#: Key used for turns that were not given a ``turn_id`` (legacy callers/tests).
+_SYNTHETIC_TURN_ID = ""
 
 Clock = Callable[[], datetime]
 MonotonicClock = Callable[[], float]
@@ -132,37 +136,33 @@ class Subscription:
         self.needs_resync = False
         self.resync_reason: str | None = None
         self.closed = False
+        #: Highest real (non-transient) event id handed to this subscriber.
+        self.last_delivered_id: int | None = None
 
     def offer(self, event: EventEnvelope) -> None:
         """Enqueue ``event`` without ever awaiting or blocking the producer.
 
-        Backpressure policy (design §3 / R-RES-04): terminals win (clear the
-        queue if needed); coalesced progress replaces an older queued progress
-        and is droppable; otherwise drop progress, then the oldest non-terminal;
-        if nothing droppable remains, keep terminals and flag a single resync.
+        Backpressure policy (design §3 / R-SINK-05): a terminal is *never*
+        discarded. When the queue is full a terminal first drops the oldest
+        non-terminal (from any turn); if only terminals remain it flags a single
+        ``resync`` instead of enqueueing. Coalesced progress never reaches this
+        queue — it lives in the sink's ``_progress`` and is pulled through
+        ``take_progress`` — so queued non-terminals are plain discrete events.
         """
         if self.closed:
             return
 
         if event.type in TERMINAL_EVENT_TYPES:
-            if self.queue.full():
-                self._clear()
-            self.queue.put_nowait(event)
-            return
-
-        if event.type == PROGRESS_EVENT_TYPE:
-            self._drop_types(PROGRESS_EVENT_TYPE)
-            if self.queue.full():
+            if self.queue.full() and not self._drop_oldest_non_terminal():
+                # Queue holds only terminals: keep them and let replay recover.
+                self._flag_resync(RESYNC_OVERFLOW)
                 return
             self.queue.put_nowait(event)
             return
 
-        if self.queue.full():
-            if self._drop_types(PROGRESS_EVENT_TYPE):
-                pass
-            elif not self._drop_oldest_non_terminal():
-                self._flag_resync(RESYNC_BACKPRESSURE)
-                return
+        if self.queue.full() and not self._drop_oldest_non_terminal():
+            self._flag_resync(RESYNC_BACKPRESSURE)
+            return
         self.queue.put_nowait(event)
 
     def close(self) -> None:
@@ -192,12 +192,6 @@ class Subscription:
                 self.queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
-
-    def _drop_types(self, event_type: str) -> bool:
-        items = self._drain()
-        kept = [item for item in items if item.type != event_type]
-        self._refill(kept)
-        return len(kept) != len(items)
 
     def _drop_oldest_non_terminal(self) -> bool:
         items = self._drain()
@@ -239,11 +233,18 @@ class ConversationEventSink:
         self._ring: deque[EventEnvelope] = deque()
         self._counter = 0
         self._evicted_upto = 0
-        self._terminal: EventEnvelope | None = None
-        self._latest_progress: EventEnvelope | None = None
-        self._progress_version = 0
+        #: One terminal per ``turn_id`` (R-SINK-01).
+        self._terminals: dict[str, EventEnvelope] = {}
+        #: Arrival order of terminal keys for bounded eviction.
+        self._terminal_order: deque[str] = deque()
+        #: Progress keyed per ``turn_id`` -> ``(global_seq, envelope)``.
+        self._progress: dict[str, tuple[int, EventEnvelope]] = {}
+        self._progress_seq = 0
+        #: Active turn ids (``begin_turn``/``end_turn`` idempotent).
+        self._active_turns: set[str] = set()
+        #: Active turns counted per ``session_name`` (busy is ``any(count>0)``).
+        self._busy_counts: dict[str, int] = {}
         self._subscribers: set[Subscription] = set()
-        self._busy = False
 
     # -- identity / lifecycle ------------------------------------------
 
@@ -263,15 +264,40 @@ class ConversationEventSink:
 
     @property
     def terminal(self) -> EventEnvelope | None:
-        return self._terminal
+        """Most recently recorded terminal (legacy single-turn accessor)."""
+        if not self._terminals:
+            return None
+        if self._terminal_order:
+            latest = self._terminals.get(self._terminal_order[-1])
+            if latest is not None:
+                return latest
+        return next(reversed(self._terminals.values()))
+
+    def terminal_for(self, turn_id: str | None) -> EventEnvelope | None:
+        """Return the terminal recorded for ``turn_id`` (if any)."""
+        return self._terminals.get(self._turn_key(turn_id))
+
+    @property
+    def terminals(self) -> dict[str, EventEnvelope]:
+        """Snapshot of the per-turn terminal registry."""
+        return dict(self._terminals)
 
     @property
     def latest_progress(self) -> EventEnvelope | None:
-        return self._latest_progress
+        """Most recently updated progress across all turns."""
+        if not self._progress:
+            return None
+        return max(self._progress.values(), key=lambda item: item[0])[1]
 
     @property
     def progress_version(self) -> int:
-        return self._progress_version
+        """Global, monotonically increasing progress sequence."""
+        return self._progress_seq
+
+    def progress_for(self, turn_id: str | None) -> EventEnvelope | None:
+        """Return the latest coalesced progress for ``turn_id`` (if any)."""
+        entry = self._progress.get(self._turn_key(turn_id))
+        return None if entry is None else entry[1]
 
     @property
     def subscriber_count(self) -> int:
@@ -279,18 +305,43 @@ class ConversationEventSink:
 
     @property
     def busy(self) -> bool:
-        return self._busy
+        """Whether any session currently holds an active turn."""
+        return any(count > 0 for count in self._busy_counts.values())
+
+    @property
+    def active_turns(self) -> frozenset[str]:
+        return frozenset(self._active_turns)
 
     @property
     def evictable(self) -> bool:
         """A sink may be evicted when nobody listens and no turn is in flight."""
-        return self.subscriber_count == 0 and not self._busy
+        return self.subscriber_count == 0 and not self._active_turns
 
-    def begin_turn(self) -> None:
-        self._busy = True
+    def begin_turn(self, turn_id: str | None = None, session_name: str | None = None) -> None:
+        """Mark ``turn_id`` active; idempotent per turn (R-SINK-02)."""
+        key = self._turn_key(turn_id)
+        if key in self._active_turns:
+            return
+        self._active_turns.add(key)
+        session_key = session_name if session_name is not None else key
+        self._busy_counts[session_key] = self._busy_counts.get(session_key, 0) + 1
 
-    def end_turn(self) -> None:
-        self._busy = False
+    def end_turn(self, turn_id: str | None = None, session_name: str | None = None) -> None:
+        """Release ``turn_id``; only its session's count is decremented."""
+        key = self._turn_key(turn_id)
+        if key not in self._active_turns:
+            return
+        self._active_turns.discard(key)
+        session_key = session_name if session_name is not None else key
+        remaining = self._busy_counts.get(session_key, 0) - 1
+        if remaining > 0:
+            self._busy_counts[session_key] = remaining
+        else:
+            self._busy_counts.pop(session_key, None)
+        # Reclaim the turn's coalesced progress slot once the turn ends: the
+        # durable terminal lives in ``_terminals``, so keeping progress around
+        # only leaks one entry per completed turn (WARNING: unbounded growth).
+        self._progress.pop(key, None)
 
     def subscribe(self, *, max_queue: int = DEFAULT_MAX_QUEUE) -> Subscription:
         subscription = Subscription(self.conversation, max_queue=max_queue)
@@ -330,7 +381,7 @@ class ConversationEventSink:
         # terminal as protected (an evicted terminal is never counted as lost).
         self._store(event)
         if event_type in TERMINAL_EVENT_TYPES:
-            self._terminal = event
+            self._remember_terminal(turn_id, event)
         self._dispatch(event)
         return event
 
@@ -342,32 +393,50 @@ class ConversationEventSink:
         session_id: str | None = None,
         session_name: str | None = None,
     ) -> int:
-        """Overwrite the coalesced progress slot; returns the new version.
+        """Overwrite one turn's coalesced progress slot; returns the new version.
 
         No ``event_id`` is assigned here (R-SSE-06): the stream assigns one only
-        when it actually emits the latest version.
+        when it actually emits the latest version. Updates are keyed per
+        ``turn_id`` so turns never overwrite each other (R-SINK-03).
         """
-        self._progress_version += 1
-        self._latest_progress = self._build(
-            PROGRESS_EVENT_TYPE,
-            payload,
-            event_id=0,
-            turn_id=turn_id,
-            session_id=session_id,
-            session_name=session_name,
+        self._progress_seq += 1
+        self._progress[self._turn_key(turn_id)] = (
+            self._progress_seq,
+            self._build(
+                PROGRESS_EVENT_TYPE,
+                payload,
+                event_id=0,
+                turn_id=turn_id,
+                session_id=session_id,
+                session_name=session_name,
+            ),
         )
-        return self._progress_version
+        return self._progress_seq
 
-    def take_progress(self, seen_version: int) -> tuple[int, EventEnvelope | None]:
-        """Return the latest progress (with a fresh id) if ``version`` advanced."""
-        if self._latest_progress is None or self._progress_version <= seen_version:
-            return self._progress_version, None
-        event = replace(
-            self._latest_progress,
-            event_id=self._next_id(),
-            ts=self._now(),
-        )
-        return self._progress_version, event
+    def progress_seen(self) -> dict[str, int]:
+        """Snapshot the per-turn progress sequence (for connect-time baseline)."""
+        return {key: entry[0] for key, entry in self._progress.items()}
+
+    def take_progress(
+        self, seen: dict[str, int]
+    ) -> list[tuple[str, EventEnvelope]]:
+        """Return per-turn progress newer than ``seen`` and advance ``seen``.
+
+        Each returned event carries a fresh ``event_id``; ``seen`` is updated in
+        place so a subsequent call only surfaces genuinely newer updates.
+        """
+        emitted: list[tuple[str, EventEnvelope]] = []
+        for key, (seq, envelope) in self._progress.items():
+            if seq <= seen.get(key, 0):
+                continue
+            seen[key] = seq
+            emitted.append(
+                (
+                    key,
+                    replace(envelope, event_id=self._next_id(), ts=self._now()),
+                )
+            )
+        return emitted
 
     def emit_transient(
         self,
@@ -401,14 +470,14 @@ class ConversationEventSink:
         if last_event_id < self._evicted_upto:
             return ReplayResult(resync_reason=RESYNC_OVERFLOW)
 
+        # Union the ring with EVERY per-turn terminal so a reconnect recovers all
+        # terminals, not just the latest one (R-SINK-01/R-API-05).
         events = [event for event in self._ring if event.event_id > last_event_id]
-        terminal = self._terminal
-        if (
-            terminal is not None
-            and terminal.event_id > last_event_id
-            and all(event.event_id != terminal.event_id for event in events)
-        ):
-            events.append(terminal)
+        seen_ids = {event.event_id for event in events}
+        for terminal in self._terminals.values():
+            if terminal.event_id > last_event_id and terminal.event_id not in seen_ids:
+                events.append(terminal)
+                seen_ids.add(terminal.event_id)
         events.sort(key=lambda event: event.event_id)
         return ReplayResult(events=tuple(events))
 
@@ -443,12 +512,49 @@ class ConversationEventSink:
             payload=dict(payload),
         )
 
+    def _turn_key(self, turn_id: str | None) -> str:
+        """Stable registry key for a turn (synthetic key when ``turn_id`` absent)."""
+        return turn_id if turn_id is not None else _SYNTHETIC_TURN_ID
+
     def _store(self, event: EventEnvelope) -> None:
+        # Terminals live in ``_terminals`` even after leaving the ring, so a ring
+        # eviction of a still-registered terminal is never counted as "lost".
+        protected_ids = {terminal.event_id for terminal in self._terminals.values()}
         while len(self._ring) >= self.max_buffer:
             oldest = self._ring.popleft()
-            if self._terminal is None or oldest.event_id != self._terminal.event_id:
+            if oldest.event_id not in protected_ids:
                 self._evicted_upto = max(self._evicted_upto, oldest.event_id)
         self._ring.append(event)
+
+    def _remember_terminal(self, turn_id: str | None, event: EventEnvelope) -> None:
+        """Record one terminal per turn and keep the registry bounded (T1.5)."""
+        key = self._turn_key(turn_id)
+        if key in self._terminals:
+            with contextlib.suppress(ValueError):
+                self._terminal_order.remove(key)
+        self._terminals[key] = event
+        self._terminal_order.append(key)
+        self._evict_terminals()
+
+    def _evict_terminals(self) -> None:
+        """Drop the oldest *inactive* terminal when over ``max_buffer``.
+
+        A live turn's terminal is never discarded; if every terminal belongs to
+        an active turn the registry is allowed to grow temporarily (T1.5).
+        """
+        while len(self._terminals) > self.max_buffer:
+            victim: str | None = None
+            for key in self._terminal_order:
+                if key not in self._active_turns:
+                    victim = key
+                    break
+            if victim is None:
+                return
+            terminal = self._terminals.pop(victim)
+            with contextlib.suppress(ValueError):
+                self._terminal_order.remove(victim)
+            if all(event.event_id != terminal.event_id for event in self._ring):
+                self._evicted_upto = max(self._evicted_upto, terminal.event_id)
 
     def _dispatch(self, event: EventEnvelope) -> None:
         for subscription in tuple(self._subscribers):
@@ -575,9 +681,17 @@ async def event_stream(
     conversation = str(sink.conversation)
     masked = mask_conversation_key(conversation)
 
-    # Snapshot the progress version BEFORE the handshake: pre-existing progress
+    # Snapshot the progress sequence BEFORE the handshake: pre-existing progress
     # is not replayed, but any update after the connection starts is delivered.
-    seen_progress = sink.progress_version
+    seen_progress = sink.progress_seen()
+
+    def deliver(event: EventEnvelope) -> str:
+        """Wire a data frame and remember the last real id delivered."""
+        current = subscription.last_delivered_id
+        subscription.last_delivered_id = (
+            event.event_id if current is None else max(current, event.event_id)
+        )
+        return event.to_wire()
 
     hello = sink.emit_transient(
         "hello",
@@ -637,26 +751,29 @@ async def event_stream(
                 },
             )
             for event in replayed:
-                yield event.to_wire()
+                yield deliver(event)
 
         last_heartbeat = monotonic()
 
         while not subscription.closed:
             frames: list[str] = []
 
-            new_version, progress = sink.take_progress(seen_progress)
-            if progress is not None:
-                seen_progress = new_version
+            for _turn_id, progress in sink.take_progress(seen_progress):
                 if _matches_session(progress, session_filter):
-                    frames.append(progress.to_wire())
+                    frames.append(deliver(progress))
 
             if subscription.needs_resync:
                 subscription.needs_resync = False
                 reason = subscription.resync_reason or RESYNC_BACKPRESSURE
                 subscription.resync_reason = None
+                # Resume from the last id this subscriber actually received (not
+                # the global latest) so replay still recovers dropped terminals.
+                resume_from = subscription.last_delivered_id
+                if resume_from is None:
+                    resume_from = 0
                 resync = sink.emit_transient(
                     "resync",
-                    {"reason": reason, "last_event_id": sink.last_event_id},
+                    {"reason": reason, "last_event_id": resume_from},
                 )
                 logger.info(
                     "SSE backpressure resync",
@@ -665,7 +782,7 @@ async def event_stream(
                         "conversation": masked,
                         "chat_id_masked": masked,
                         "client_id": client_id,
-                        "last_event_id": sink.last_event_id,
+                        "last_event_id": resume_from,
                         "reason": reason,
                     },
                 )
@@ -677,7 +794,7 @@ async def event_stream(
                 except asyncio.QueueEmpty:
                     break
                 if _matches_session(event, session_filter):
-                    frames.append(event.to_wire())
+                    frames.append(deliver(event))
 
             now = monotonic()
             if now - last_heartbeat >= interval:

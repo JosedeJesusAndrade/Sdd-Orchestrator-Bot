@@ -195,14 +195,85 @@ async def test_running_sessions_isolates_per_session() -> None:
     assert service.any_running(conv(3)) is False
 
 
-async def test_serial_guard_is_per_client_not_per_session() -> None:
+async def test_concurrency_guard_is_per_client_and_per_session() -> None:
     cid = conv(1)
-    service = _service(_Store())
+    service = _service(_Store())  # default limit is 1 (serial)
     service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
 
-    # Second turn in a DIFFERENT session of the same client is P1-busy.
-    assert service._serial_busy_guard(cid) is True
-    assert service._serial_busy_guard(conv(2)) is False
+    # Same session is always ``session_busy``; a DISTINCT session at the limit
+    # (default 1) is ``concurrency_limit``; another client is unaffected.
+    assert (
+        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-1"))
+        == "session_busy"
+    )
+    assert (
+        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-2"))
+        == "concurrency_limit"
+    )
+    assert service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-1")) is None
+    assert service.active_turns(cid) == 1
+    assert service.active_keys(cid) == {SessionTurnKey(cid, "chat-1")}
+    assert service.active_keys(conv(2)) == set()
+
+
+async def test_concurrency_guard_admits_distinct_sessions_under_limit() -> None:
+    cid = conv(1)
+    service = PromptService(
+        session_store=_Store(),
+        provider_factory=object(),  # type: ignore[arg-type]
+        max_concurrent_turns=3,
+        parallel_enabled=True,
+    )
+    service._server_busy[SessionTurnKey(cid, "chat-1")] = True
+    service._reserved.add(SessionTurnKey(cid, "chat-2"))
+
+    # Two slots in use (one server-busy, one reserved) out of three.
+    assert service.active_turns(cid) == 2
+    assert service.max_concurrent_turns == 3
+    assert service.parallel_enabled is True
+    assert service._concurrency_guard(cid, SessionTurnKey(cid, "chat-3")) is None
+    # The reserved key itself is busy; reserving another distinct one hits 3.
+    assert (
+        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-2"))
+        == "session_busy"
+    )
+    service._running[SessionTurnKey(cid, "chat-3")] = asyncio.current_task()  # type: ignore[assignment]
+    assert (
+        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-4"))
+        == "concurrency_limit"
+    )
+
+
+async def test_active_session_names_includes_reserved_and_server_busy() -> None:
+    cid = conv(1)
+    service = PromptService(
+        session_store=_Store(),
+        provider_factory=object(),  # type: ignore[arg-type]
+        max_concurrent_turns=3,
+        parallel_enabled=True,
+    )
+    service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    service._server_busy[SessionTurnKey(cid, "chat-2")] = True
+    service._reserved.add(SessionTurnKey(cid, "chat-3"))
+
+    assert service.active_session_names(cid) == {"chat-1", "chat-2", "chat-3"}
+    assert service.active_session_names(conv(2)) == frozenset()
+
+
+async def test_total_active_turns_unions_every_conversation() -> None:
+    service = PromptService(
+        session_store=_Store(),
+        provider_factory=object(),  # type: ignore[arg-type]
+        max_concurrent_turns=3,
+        parallel_enabled=True,
+    )
+    service._running[SessionTurnKey(conv(1), "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    service._server_busy[SessionTurnKey(conv(2), "chat-2")] = True
+    service._reserved.add(SessionTurnKey(conv(3), "chat-3"))
+    service._server_busy[SessionTurnKey(conv(4), "chat-4")] = False
+
+    assert service.total_active_turns() == 3
+    assert service.active_turns(conv(1)) == 1
 
 
 async def test_server_busy_is_tracked_per_session() -> None:

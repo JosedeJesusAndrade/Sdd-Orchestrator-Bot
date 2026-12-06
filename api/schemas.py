@@ -303,6 +303,11 @@ class StatusSnapshotOut(_ApiModel):
     uptime_seconds: int | None
     created_fallback: str | None
     last_used_fallback: str | None
+    #: Capacity/capability fields (P2, R-CLI-02). Defaults are safe for fakes;
+    #: the status router overwrites them with the EFFECTIVE values.
+    backend: str = "server"
+    parallel: bool = True
+    max_concurrent_turns: int = 3
 
     @classmethod
     def from_core(cls, snapshot: CoreStatusSnapshot) -> StatusSnapshotOut:

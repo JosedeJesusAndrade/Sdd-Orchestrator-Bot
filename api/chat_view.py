@@ -98,7 +98,7 @@ class ApiChatView:
     async def start_progress(self) -> ProgressHandle:
         """Mark the turn busy, emit ``turn.started`` and return the handle."""
         self._started_at = time.monotonic()
-        self._sink.begin_turn()
+        self._sink.begin_turn(self.turn_id, self.session_name)
         self.emit("turn.started", {})
         self._log_turn("turn_started")
         return ApiProgressHandle(self)
@@ -129,15 +129,22 @@ class ApiChatView:
         )
 
     def finish_turn(self, event_type: str, payload: dict[str, object]) -> None:
-        """Emit a terminal event, mark the conversation idle and record metrics."""
-        self._sink.end_turn()
+        """Emit a terminal event, release the turn and record metrics.
+
+        ``end_turn`` runs BEFORE the terminal so the sink sees the turn as
+        inactive by the time the terminal is stored (idempotent per turn). The
+        ``active_turns`` gauge is NOT touched here: it is rendered from the core
+        at scrape time so it stays process-wide across every frontend.
+        """
+        self._sink.end_turn(self.turn_id, self.session_name)
         self.emit(event_type, payload)
-        outcome = _TERMINAL_OUTCOME.get(event_type)
-        if self._metrics is not None and outcome is not None:
-            elapsed = (
-                None if self._started_at is None else time.monotonic() - self._started_at
-            )
-            self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
+        if self._metrics is not None:
+            outcome = _TERMINAL_OUTCOME.get(event_type)
+            if outcome is not None:
+                elapsed = (
+                    None if self._started_at is None else time.monotonic() - self._started_at
+                )
+                self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
         self._log_turn("turn_finished", extra={"terminal_event": event_type})
 
     def _log_turn(self, event: str, *, extra: dict[str, object] | None = None) -> None:

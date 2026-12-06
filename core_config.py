@@ -311,6 +311,66 @@ def _csv(raw: str | None, default: tuple[str, ...] = ()) -> tuple[str, ...]:
     return parts or default
 
 
+def _bounded_int(
+    name: str,
+    raw: str | None,
+    default: int,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    """Parse a bounded int env value, falling back to ``default`` when invalid.
+
+    An unset (``None``) value uses the default silently — that is the normal
+    case, not an error. An explicitly empty value, a non-int, or an int outside
+    ``[minimum, maximum]`` falls back to the default AND logs a WARN
+    (``config_invalid_default``). The return value is always clamped into range,
+    so a bad ``default`` can never leak out. Never raises (no fail-fast).
+    """
+    if raw is None:
+        return max(minimum, min(maximum, default))
+    text = raw.strip()
+    if text == "":
+        _warn_invalid_env(name, raw, default)
+        return max(minimum, min(maximum, default))
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        _warn_invalid_env(name, raw, default)
+        return max(minimum, min(maximum, default))
+    if not (minimum <= value <= maximum):
+        _warn_invalid_env(name, raw, default)
+        return max(minimum, min(maximum, default))
+    return max(minimum, min(maximum, value))
+
+
+#: Default and valid range for the concurrent-turn limit (R-CONC-01).
+DEFAULT_MAX_CONCURRENT_TURNS = 3
+MIN_CONCURRENT_TURNS = 1
+MAX_CONCURRENT_TURNS_CAP = 8
+
+
+def normalize_max_concurrent_turns(value: object) -> int:
+    """Normalize the concurrent-turn limit from an env string or an int.
+
+    The ONE clamp shared by :mod:`core_config`, ``composition``, ``PromptService``
+    and ``engine_capacity`` (R-CONC-01). Default ``3``; a valid value is an int in
+    ``[1, 8]``. An unset (``None``) value keeps the default silently; any other
+    invalid value (unparseable string, out-of-range int, bool, non-numeric type)
+    falls back to the default AND logs a WARN. Never raises (no fail-fast).
+    """
+    if value is None:
+        return DEFAULT_MAX_CONCURRENT_TURNS
+    raw = value if isinstance(value, str) else str(value)
+    return _bounded_int(
+        "API_MAX_CONCURRENT_TURNS",
+        raw,
+        DEFAULT_MAX_CONCURRENT_TURNS,
+        minimum=MIN_CONCURRENT_TURNS,
+        maximum=MAX_CONCURRENT_TURNS_CAP,
+    )
+
+
 #: Master switch for the HTTP/SSE API. OFF by default (opt-in).
 API_ENABLED = _flag(os.getenv("API_ENABLED", ""))
 #: Bind address. Loopback by default; TLS terminates at a reverse proxy.
@@ -325,6 +385,19 @@ API_PAIRING_TTL = _int(os.getenv("API_PAIRING_TTL"), 300)
 API_TOKENS_PATH = os.getenv("API_TOKENS_PATH", "data/api_tokens.db")
 #: SSE heartbeat interval, seconds (D-SPEC-03: 15-25 recommended).
 API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)
+#: Max simultaneous turns across DISTINCT sessions of one conversation (P2).
+#: Default 3, valid range 1-8; invalid/out-of-range values fall back to 3 + WARN.
+#: ``server`` uses this limit; ``cli`` is serial (effective 1) regardless.
+API_MAX_CONCURRENT_TURNS = normalize_max_concurrent_turns(
+    os.getenv("API_MAX_CONCURRENT_TURNS")
+)
+#: Path to the engine-capacity verdict written by ``scripts/engine_validation.py``
+#: (R-ENGINE-02). Relative paths resolve against the repository root. A missing
+#: file means "not validated": the configured limit stands. An empty value
+#: disables the check entirely (the harness never lowers the limit on a SKIP).
+API_ENGINE_CAPACITY_PATH = os.getenv(
+    "API_ENGINE_CAPACITY_PATH", "data/engine_capacity.json"
+).strip()
 #: Ring-buffer capacity of discrete events per conversation.
 API_SSE_MAX_BUFFER = _int(os.getenv("API_SSE_MAX_BUFFER"), 256)
 #: SSE client retry/backoff hint, milliseconds.

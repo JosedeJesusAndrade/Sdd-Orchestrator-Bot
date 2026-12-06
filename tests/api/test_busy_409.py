@@ -9,11 +9,13 @@ starts a second execution. Complementary to the Phase 5 fake-service test.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
+import pytest
 
 from api.app import create_app
 from api.keys import mint_conversation_key
@@ -43,7 +45,30 @@ _SESSION_2 = SessionInfo(
     prompt_count=0,
     is_active=False,
 )
-_SESSIONS = {"chat-1": _SESSION, "chat-2": _SESSION_2}
+_SESSION_3 = SessionInfo(
+    name="chat-3",
+    real_id="ses_3",
+    title="Third demo",
+    created="2026-05-19T00:00:00+00:00",
+    last_used=None,
+    prompt_count=0,
+    is_active=False,
+)
+_SESSION_4 = SessionInfo(
+    name="chat-4",
+    real_id="ses_4",
+    title="Fourth demo",
+    created="2026-05-19T00:00:00+00:00",
+    last_used=None,
+    prompt_count=0,
+    is_active=False,
+)
+_SESSIONS = {
+    "chat-1": _SESSION,
+    "chat-2": _SESSION_2,
+    "chat-3": _SESSION_3,
+    "chat-4": _SESSION_4,
+}
 
 
 async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 5000) -> None:
@@ -130,12 +155,16 @@ class FakeFactory:
 
 def _build(
     tmp_path: Path,
+    *,
+    max_concurrent_turns: int = 3,
 ) -> tuple[Any, PromptService, BlockingBackend, str, ConversationKey]:
     backend = BlockingBackend()
     session_store = FakeStore()
     service = PromptService(
         session_store=session_store,
         provider_factory=cast(Any, FakeFactory(backend)),
+        max_concurrent_turns=max_concurrent_turns,
+        parallel_enabled=True,
     )
     settings = make_settings(tmp_path)
     store = TokenStore(settings.tokens_path)
@@ -168,6 +197,7 @@ async def test_genuine_busy_returns_409_without_enqueuing(tmp_path: Path) -> Non
         )
         assert second.status_code == 409
         assert second.json()["error"]["code"] == "busy"
+        assert second.json()["error"]["reason"] == "session_busy"
         # The rejected prompt was NOT enqueued: only the first turn ever ran.
         assert backend.calls == 1
 
@@ -224,14 +254,17 @@ async def test_second_prompt_same_session_returns_409(tmp_path: Path) -> None:
         )
         assert second.status_code == 409
         assert second.json()["error"]["code"] == "busy"
+        assert second.json()["error"]["reason"] == "session_busy"
         assert backend.calls == 1
 
         backend.release.set()
         await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
 
 
-async def test_second_prompt_different_session_returns_409(tmp_path: Path) -> None:
-    app, service, backend, token, cid = _build(tmp_path)
+async def test_second_prompt_different_session_accepted_with_capacity(
+    tmp_path: Path,
+) -> None:
+    app, service, backend, token, cid = _build(tmp_path)  # default limit 3
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -242,13 +275,123 @@ async def test_second_prompt_different_session_returns_409(tmp_path: Path) -> No
 
         await _spin_until(lambda: backend.started.is_set())
 
-        # P1 is serial: a prompt in ANOTHER session is rejected while chat-1 runs.
+        # P2: a DISTINCT session is admitted while there is capacity (limit 3).
         second = await client.post(
             "/v1/prompts", json={"text": "second", "session": "chat-2"}, headers=auth(token)
         )
+        assert second.status_code == 202
+        assert second.json()["session"] == "chat-2"
+
+        await _spin_until(lambda: backend.calls == 2)
+        assert service.is_local_running(cid, "chat-1")
+        assert service.is_local_running(cid, "chat-2")
+
+        backend.release.set()
+        await _spin_until(
+            lambda: not service.is_local_running(cid, "chat-1")
+            and not service.is_local_running(cid, "chat-2")
+        )
+
+
+async def test_limit_reached_returns_409_concurrency_limit(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, service, backend, token, cid = _build(tmp_path, max_concurrent_turns=1)
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.post(
+            "/v1/prompts", json={"text": "first", "session": "chat-1"}, headers=auth(token)
+        )
+        assert first.status_code == 202
+
+        await _spin_until(lambda: backend.started.is_set())
+
+        with caplog.at_level(logging.INFO, logger="opencode_bot"):
+            second = await client.post(
+                "/v1/prompts",
+                json={"text": "second", "session": "chat-2"},
+                headers=auth(token),
+            )
         assert second.status_code == 409
-        assert second.json()["error"]["code"] == "busy"
+        error = second.json()["error"]
+        assert error["code"] == "busy"
+        assert error["reason"] == "concurrency_limit"
+        assert second.headers["retry-after"] == "1"
         assert backend.calls == 1
+
+        rejected = [
+            record
+            for record in caplog.records
+            if getattr(record, "event", None) == "prompt_rejected"
+        ]
+        assert rejected
+        assert getattr(rejected[-1], "reason", None) == "concurrency_limit"
+        assert getattr(rejected[-1], "session_name", None) == "chat-2"
+        assert getattr(rejected[-1], "active_turns", None) == 1
+        assert getattr(rejected[-1], "limit", None) == 1
 
         backend.release.set()
         await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
+
+
+async def test_default_limit_three_admits_three_and_rejects_fourth(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, service, backend, token, cid = _build(tmp_path)  # default effective = 3
+    transport = httpx.ASGITransport(app=app)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for name in ("chat-1", "chat-2", "chat-3"):
+            response = await client.post(
+                "/v1/prompts",
+                json={"text": name, "session": name},
+                headers=auth(token),
+            )
+            assert response.status_code == 202
+
+        await _spin_until(lambda: backend.calls == 3)
+        await _spin_until(
+            lambda: all(
+                service.is_local_running(cid, name)
+                for name in ("chat-1", "chat-2", "chat-3")
+            )
+        )
+
+        # A fourth DISTINCT session exceeds the limit: pure 409, no queue.
+        with caplog.at_level(logging.INFO, logger="opencode_bot"):
+            fourth = await client.post(
+                "/v1/prompts",
+                json={"text": "fourth", "session": "chat-4"},
+                headers=auth(token),
+            )
+        assert fourth.status_code == 409
+        assert fourth.json()["error"]["code"] == "busy"
+        assert fourth.json()["error"]["reason"] == "concurrency_limit"
+        assert fourth.headers["retry-after"] == "1"
+        assert backend.calls == 3
+
+        rejected = [
+            record
+            for record in caplog.records
+            if getattr(record, "event", None) == "prompt_rejected"
+        ]
+        assert getattr(rejected[-1], "reason", None) == "concurrency_limit"
+        assert getattr(rejected[-1], "active_turns", None) == 3
+        assert getattr(rejected[-1], "limit", None) == 3
+
+        # Both/all three turns keep exactly one terminal per session.
+        backend.release.set()
+        await _spin_until(
+            lambda: all(
+                not service.is_local_running(cid, name)
+                for name in ("chat-1", "chat-2", "chat-3")
+            )
+        )
+        events = app.state.broker.sink_for(str(cid)).replay(0).events
+        terminals = [event for event in events if event.type == "turn.completed"]
+        assert {event.session_name for event in terminals} >= {
+            "chat-1",
+            "chat-2",
+            "chat-3",
+        }

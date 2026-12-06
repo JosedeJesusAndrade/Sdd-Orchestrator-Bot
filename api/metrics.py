@@ -240,6 +240,21 @@ class MetricsRegistry:
             (),
             "Prompt turn latency in seconds.",
         )
+        self.active_turns = Gauge(
+            "active_turns",
+            (),
+            "Process-wide active turns across all frontends.",
+        )
+        self.turn_rejections_total = Counter(
+            "turn_rejections_total",
+            ("reason",),
+            "Turn submissions rejected by the concurrency guard, by reason.",
+        )
+        self.concurrency_limit = Gauge(
+            "concurrency_limit",
+            (),
+            "Effective maximum concurrent turns (distinct sessions).",
+        )
         self.reconcile_total = Counter(
             "reconcile_total",
             ("result",),
@@ -269,6 +284,9 @@ class MetricsRegistry:
             self.sse_reconnects_total,
             self.prompt_total,
             self.prompt_duration_seconds,
+            self.active_turns,
+            self.turn_rejections_total,
+            self.concurrency_limit,
             self.reconcile_total,
             self.permission_requests_total,
             self.permission_latency_seconds,
@@ -304,6 +322,18 @@ class MetricsRegistry:
     def record_reconcile(self, result: str) -> None:
         """Count one reconcile outcome (``idle``/``aborted``/``busy``)."""
         self.reconcile_total.inc(result=result)
+
+    def record_turn_rejection(self, reason: str) -> None:
+        """Count one guard rejection by ``reason`` (R-OBS-01)."""
+        self.turn_rejections_total.inc(reason=reason)
+
+    def set_active_turns(self, value: float) -> None:
+        """Set the ``active_turns`` gauge to an absolute value."""
+        self.active_turns.set(value)
+
+    def set_concurrency_limit(self, limit: int) -> None:
+        """Set the ``concurrency_limit`` gauge to the effective limit."""
+        self.concurrency_limit.set(limit)
 
     def render(self) -> str:
         """Render every metric family as one Prometheus text document."""

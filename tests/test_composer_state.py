@@ -14,7 +14,14 @@ import flet as ft
 
 from flet_app.components.composer import build_composer
 from flet_app.core.design_system import DS
+from flet_app.resilience import (
+    SESSION_BUSY_NOTICE,
+    WorkdirPeerNoticeState,
+    busy_notice,
+)
 from flet_app.session_views import composer_running
+from flet_app.ui_strings import WORKDIR_PEER_BANNER, WORKDIR_PEER_INDICATOR
+from services.prompt_service import SubmissionResult
 from tests.conversation_keys import conv
 
 
@@ -142,3 +149,121 @@ def test_running_reflects_displayed_session() -> None:
     assert composer.running is False
     assert cast(ft.Icon, composer.icon_switcher.content).icon == ft.Icons.ARROW_UPWARD
     assert composer.send_button.tooltip == "Enviar"
+
+
+# ── Workdir peer warning (R-WORKDIR-02/03) ────────────────────────────────
+
+
+def test_workdir_peer_state_shows_the_banner_once_then_the_indicator() -> None:
+    state = WorkdirPeerNoticeState()
+
+    first = state.evaluate("chat-2", ["chat-1"])
+    assert first.show_banner is True
+    assert first.show_indicator is False
+    assert first.peers == ("chat-1",)
+
+    second = state.evaluate("chat-2", ["chat-1"])
+    assert second.show_banner is False
+    assert second.show_indicator is True
+
+
+def test_workdir_peer_state_clears_and_warns_again_after_the_peers_leave() -> None:
+    state = WorkdirPeerNoticeState()
+    state.evaluate("chat-2", ["chat-1"])
+
+    gone = state.evaluate("chat-2", [])
+    assert gone.show_banner is False
+    assert gone.show_indicator is False
+
+    again = state.evaluate("chat-2", ["chat-1"])
+    assert again.show_banner is True
+    assert again.show_indicator is False
+
+
+def test_workdir_peer_state_ignores_self_and_duplicate_names() -> None:
+    state = WorkdirPeerNoticeState()
+
+    notice = state.evaluate("chat-2", ["chat-2", "chat-1", "chat-1"])
+
+    assert notice.peers == ("chat-1",)
+
+
+def test_workdir_peer_state_dismiss_falls_back_to_the_indicator() -> None:
+    state = WorkdirPeerNoticeState()
+    state.evaluate("chat-2", ["chat-1"])
+
+    state.dismiss("chat-2")
+
+    assert state.evaluate("chat-2", ["chat-1"]).show_indicator is True
+
+
+def test_composer_renders_the_banner_and_indicator_without_blocking() -> None:
+    composer = build_composer(workdir=".")
+
+    composer.apply_workdir_notice(["chat-1"], show_banner=True, show_indicator=False)
+    assert composer.peer_banner.visible is True
+    assert composer.peer_indicator.visible is False
+    assert composer.field.disabled is False
+    banner_row = cast(ft.Row, composer.peer_banner.content)
+    assert any(
+        isinstance(control, ft.Text) and control.value == WORKDIR_PEER_BANNER
+        for control in banner_row.controls
+    )
+
+    composer.hide_workdir_banner()
+    assert composer.peer_banner.visible is False
+    assert composer.peer_indicator.visible is True
+    assert composer.peer_indicator.tooltip.startswith(WORKDIR_PEER_INDICATOR)
+
+    composer.apply_workdir_notice([], show_banner=False, show_indicator=False)
+    assert composer.peer_banner.visible is False
+    assert composer.peer_indicator.visible is False
+
+
+# ── Copy by reason (R-UI-04 / R-CONC-03) ──────────────────────────────────
+
+
+def test_busy_notice_for_session_busy_is_the_session_copy() -> None:
+    result = SubmissionResult(accepted=False, busy=True, reason="session_busy")
+
+    assert busy_notice(result) == SESSION_BUSY_NOTICE
+
+
+def test_busy_notice_for_limit_mentions_default_effective_and_env() -> None:
+    result = SubmissionResult(accepted=False, busy=True, reason="concurrency_limit")
+
+    notice = busy_notice(result, max_concurrent_turns=5)
+
+    assert notice is not None
+    assert "predeterminado es 3" in notice
+    assert "límite efectivo actual es 5" in notice
+    assert "API_MAX_CONCURRENT_TURNS" in notice
+
+    default_notice = busy_notice(result)
+    assert default_notice is not None
+    assert "límite efectivo actual es 3" in default_notice
+
+
+def test_busy_notice_is_none_when_accepted() -> None:
+    assert busy_notice(SubmissionResult(accepted=True)) is None
+
+
+async def test_composer_accepts_a_distinct_session_while_another_runs() -> None:
+    """R-UI-04: B can be composed/sent while A runs (capacity permitting)."""
+    composer = build_composer(workdir=".")
+    prompt = _FakeRunningPrompt({"chat-1"})
+    key = conv("flet:local")
+    sent: list[str] = []
+
+    async def on_send(event: object = None) -> None:
+        sent.append("send")
+
+    composer.bind(on_send)
+    composer.set_running(composer_running(prompt, key, "chat-2"))
+    composer.set_busy(False)
+
+    assert composer.running is False
+    assert composer.field.disabled is False
+    click = cast(Callable[[object], Awaitable[None]], composer.send_button.on_click)
+    await click(None)
+    assert sent == ["send"]

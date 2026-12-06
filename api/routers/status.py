@@ -18,6 +18,18 @@ async def get_status(
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
 ) -> StatusSnapshotOut:
-    """Return the on-demand status snapshot for the authenticated conversation."""
+    """Return the on-demand status snapshot for the authenticated conversation.
+
+    The capacity fields reflect the EFFECTIVE policy (R-CLI-02): ``backend``
+    comes from the core stack, ``parallel``/``max_concurrent_turns`` from the
+    active ``PromptService`` (``server`` honors the configured limit, ``cli`` is
+    serial with limit 1). Fakes without these attributes fall back to the safe
+    ``server``/``True``/``3`` defaults.
+    """
     snapshot = await core.status_service.snapshot(identity.cid)
-    return StatusSnapshotOut.from_core(snapshot)
+    out = StatusSnapshotOut.from_core(snapshot)
+    out.backend = str(getattr(core, "backend", "server"))
+    service = getattr(core, "prompt_service", None)
+    out.parallel = bool(getattr(service, "parallel_enabled", True))
+    out.max_concurrent_turns = int(getattr(service, "max_concurrent_turns", 3))
+    return out

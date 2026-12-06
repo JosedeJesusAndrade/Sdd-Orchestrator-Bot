@@ -46,13 +46,30 @@ _WORKDIR_FORBIDDEN_KINDS = frozenset(
 
 
 class ApiError(Exception):
-    """Transport-level error carrying its own HTTP status and envelope fields."""
+    """Transport-level error carrying its own HTTP status and envelope fields.
 
-    def __init__(self, status_code: int, code: str, kind: str, detail: str) -> None:
+    ``headers`` (e.g. ``Retry-After``) are applied to the response unchanged;
+    ``extra`` is merged INTO the ``error`` object (e.g. ``{"reason": ...}``).
+    Both are additive: the stable ``code``/``kind``/``detail`` envelope is
+    preserved so P1 clients keep working (R-API-08).
+    """
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        kind: str,
+        detail: str,
+        *,
+        headers: dict[str, str] | None = None,
+        extra: dict[str, object] | None = None,
+    ) -> None:
         self.status_code = status_code
         self.code = code
         self.kind = kind
         self.detail = detail
+        self.headers = dict(headers) if headers else {}
+        self.extra = dict(extra) if extra else {}
         super().__init__(detail)
 
 
@@ -113,9 +130,25 @@ def api_error_from_workdir(failure: WorkdirFailure) -> ApiError:
 
 
 def error_response(error: ApiError) -> JSONResponse:
-    """Build the JSON envelope response for an :class:`ApiError`."""
-    body = {"error": {"code": error.code, "kind": error.kind, "detail": error.detail}}
-    response = JSONResponse(status_code=error.status_code, content=body)
+    """Build the JSON envelope response for an :class:`ApiError`.
+
+    ``error.extra`` is merged into the ``error`` object (additive fields such as
+    ``reason``) and ``error.headers`` (e.g. ``Retry-After``) is applied to the
+    response. The base envelope is unchanged for P1 compatibility.
+    """
+    error_body: dict[str, object] = {
+        "code": error.code,
+        "kind": error.kind,
+        "detail": error.detail,
+    }
+    if error.extra:
+        error_body.update(error.extra)
+    body = {"error": error_body}
+    response = JSONResponse(
+        status_code=error.status_code,
+        content=body,
+        headers=error.headers or None,
+    )
     response.headers["content-type"] = _JSON_CONTENT_TYPE
     return response
 

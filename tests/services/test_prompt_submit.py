@@ -168,9 +168,9 @@ async def test_submit_busy_returns_busy_and_does_not_execute(monkeypatch) -> Non
     assert called["execute"] is False
 
 
-async def test_submit_serial_guard_rejects_a_second_session(monkeypatch) -> None:
+async def test_submit_guard_rejects_a_second_session_at_the_limit(monkeypatch) -> None:
     cid = conv(3)
-    service = _service()
+    service = _service()  # default effective limit is 1 (serial)
     # Another session is already running for this client.
     service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
     called = {"execute": False}
@@ -191,6 +191,33 @@ async def test_submit_serial_guard_rejects_a_second_session(monkeypatch) -> None
 
     assert result.accepted is False
     assert result.busy is True
+    assert result.reason == "concurrency_limit"
+    assert called["execute"] is False
+
+
+async def test_submit_guard_rejects_same_session_as_session_busy(monkeypatch) -> None:
+    cid = conv(3)
+    service = _service()
+    service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    called = {"execute": False}
+
+    async def fake_reconcile(conversation_id, session_name) -> ReconcileResult:
+        return ReconcileResult(session_id="ses_1", server_status="idle")
+
+    async def fake_execute(ctx, prompt_text, view):
+        called["execute"] = True
+        return "ok"
+
+    monkeypatch.setattr(service, "reconcile", fake_reconcile)
+    monkeypatch.setattr(service, "execute", fake_execute)
+
+    result = await service.submit(
+        cid, "chat-1", "hola", cast(Any, object()), gate=AllowAllGate()
+    )
+
+    assert result.accepted is False
+    assert result.busy is True
+    assert result.reason == "session_busy"
     assert called["execute"] is False
 
 

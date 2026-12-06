@@ -40,13 +40,14 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from core_config import (
     DEFAULT_MODEL,
     DEFAULT_SESSION_NAME,
     OPENCODE_TIMEOUT,
     PROGRESS_UPDATE_INTERVAL,
+    normalize_max_concurrent_turns,
 )
 from services.agent_sessions import Message, MessagePart, is_valid_real_id
 from services.effective_workdir import env_fallback_workdir
@@ -68,6 +69,9 @@ logger = get_module_logger(__name__)
 
 #: Server status types that mean a turn is still in flight.
 _BUSY_STATUSES = frozenset({"busy", "retry"})
+
+#: Why a turn was rejected by the concurrency guard (R-CONC-01/02).
+BusyReason = Literal["session_busy", "concurrency_limit"]
 
 #: Bounded hard-cleanup attempts for a stale/orphaned turn. A single accepted
 #: ``POST /abort`` is NOT proof of idle: the server can keep reporting ``busy``
@@ -175,6 +179,11 @@ class SubmissionResult:
     aborted_stale: bool = False
     reconcile: ReconcileResult | None = None
     turn_id: str | None = None
+    #: When ``busy`` is True, the machine reason for the rejection (P2):
+    #: ``"session_busy"`` (same session already running) or
+    #: ``"concurrency_limit"`` (distinct-session limit reached). ``None`` for a
+    #: non-busy result (and for old callers that only set ``busy=True``).
+    reason: BusyReason | None = None
 
 
 class PromptService:
@@ -203,6 +212,8 @@ class PromptService:
         server_client: OpenCodeServerClient | None = None,
         stale_abort_attempts: int = DEFAULT_STALE_ABORT_ATTEMPTS,
         stale_abort_backoff_s: float = DEFAULT_STALE_ABORT_BACKOFF_S,
+        max_concurrent_turns: int = 1,
+        parallel_enabled: bool = False,
     ) -> None:
         self._store = session_store
         self._factory = provider_factory
@@ -221,10 +232,21 @@ class PromptService:
         self._stale_abort_attempts = max(1, stale_abort_attempts)
         self._stale_abort_backoff_s = max(0.0, stale_abort_backoff_s)
 
+        # Effective concurrency policy (P2). ``server`` admits up to
+        # ``max_concurrent_turns`` DISTINCT sessions; ``cli`` is serial (1).
+        # Normalize through the single shared clamp (R-CONC-01).
+        self._max_concurrent_turns = normalize_max_concurrent_turns(max_concurrent_turns)
+        self._parallel_enabled = parallel_enabled
+
         # P1 maps are keyed PER SESSION (SessionTurnKey), not per client, so a
         # turn belongs to the bot session that started it even when Flet
         # multiplexes every session under one ``flet:local`` key.
         self._running: dict[SessionTurnKey, asyncio.Task[Any]] = {}
+        # Turns accepted by the guard but not yet registered in ``_running``
+        # (the inline Flet path populates ``_running`` only once ``execute``
+        # starts, after awaits). Reserved atomically with the guard so two
+        # concurrent submits cannot both pass for the same slot (R-CONC-01).
+        self._reserved: set[SessionTurnKey] = set()
         # Cancel flags (set by cancel() before the process terminates).
         self._cancel: set[SessionTurnKey] = set()
         # Turns aborted because the UI went away. Their exception is an
@@ -273,13 +295,81 @@ class PromptService:
         """True when ANY session of this client has a turn in flight."""
         return bool(self.running_sessions(conversation_id))
 
-    def _serial_busy_guard(self, conversation_id: ConversationKey) -> bool:
-        """P1 SERIAL guard: at most one turn per client at a time (R-UI-04).
+    def active_session_names(self, conversation_id: ConversationKey) -> frozenset[str]:
+        """Names of this client's sessions with a running OR reserved turn.
 
-        Isolated so P2 can swap it for a per-session counter without touching
-        the submit contract.
+        Unlike :meth:`running_sessions`, this also includes a just-accepted turn
+        whose reservation has not yet registered its task (``_reserved``). It is
+        the candidate set for ``workdir_peers`` so a reserved peer counts
+        (R-WORKDIR-01).
         """
-        return self.any_running(conversation_id)
+        return frozenset(key.session_name for key in self.active_keys(conversation_id))
+
+    def active_keys(self, conversation_id: ConversationKey) -> set[SessionTurnKey]:
+        """Session keys with a turn in flight for this client (truth union).
+
+        A session is active when it has a local task (``_running``), the server
+        reported it busy (``_server_busy``) or it holds a pending reservation
+        (``_reserved``, accepted but not yet registered). Including the server
+        truth means a stale server turn still occupies a slot until aborted.
+        """
+        active: set[SessionTurnKey] = {
+            key for key in self._running if key.conversation_id == conversation_id
+        }
+        active.update(
+            key
+            for key, busy in self._server_busy.items()
+            if key.conversation_id == conversation_id and busy
+        )
+        active.update(
+            key for key in self._reserved if key.conversation_id == conversation_id
+        )
+        return active
+
+    def active_turns(self, conversation_id: ConversationKey) -> int:
+        """Number of this client's sessions with an active or reserved turn."""
+        return len(self.active_keys(conversation_id))
+
+    def total_active_turns(self) -> int:
+        """Process-wide count of active turns across EVERY conversation.
+
+        The union of local tasks (``_running``), server-reported busy sessions
+        (``_server_busy``) and pending reservations (``_reserved``), independent
+        of which frontend (API/Telegram/Flet) started the turn. This is the
+        source for the ``active_turns`` gauge so it stays process-wide even when
+        Flet runs in-process (R-OBS-01).
+        """
+        active: set[SessionTurnKey] = set(self._running) | set(self._reserved)
+        active.update(key for key, busy in self._server_busy.items() if busy)
+        return len(active)
+
+    def _concurrency_guard(
+        self, conversation_id: ConversationKey, target: SessionTurnKey
+    ) -> BusyReason | None:
+        """Decide whether ``target`` may start now (R-CONC-01/02/04).
+
+        The SAME session is limited to one turn (``session_busy``). A DISTINCT
+        session is admitted while the active count is below
+        ``max_concurrent_turns``; otherwise the pure rejection is
+        ``concurrency_limit`` (no queue, no backlog). This method performs no
+        awaits so the caller can reserve the slot in the same event-loop tick.
+        """
+        active = self.active_keys(conversation_id)
+        if target in active:
+            return "session_busy"
+        if len(active) >= self._max_concurrent_turns:
+            return "concurrency_limit"
+        return None
+
+    @property
+    def max_concurrent_turns(self) -> int:
+        """Effective limit for DISTINCT concurrent sessions (P2)."""
+        return self._max_concurrent_turns
+
+    @property
+    def parallel_enabled(self) -> bool:
+        """True only on the ``server`` backend (``cli`` is serial)."""
+        return self._parallel_enabled
 
     async def _capture_turn_context(
         self,
@@ -376,8 +466,8 @@ class PromptService:
 
         Encapsulates the whole pre-send sequence so every frontend shares ONE
         path (G2, R-CORE-01). The ORIGIN context is captured FIRST, then the
-        target session is reconciled (hard-cleaning an orphan) and the serial
-        guard is applied before any execution.
+        target session is reconciled (hard-cleaning an orphan) and the
+        concurrency guard is applied before any execution.
         """
         if gate is not None and not authorize_request(gate, conversation_id, handler):
             return SubmissionResult(accepted=False)
@@ -388,9 +478,12 @@ class PromptService:
 
         result = await self.reconcile(conversation_id, ctx.session_name)
         if result.busy:
+            # The named session is genuinely busy on the server: same-session
+            # rejection (R-CONC-01 / R-API-08).
             return SubmissionResult(
                 accepted=False,
                 busy=True,
+                reason="session_busy",
                 session_id=result.session_id,
                 server_status=result.server_status,
                 aborted_stale=result.aborted_stale,
@@ -398,18 +491,22 @@ class PromptService:
                 turn_id=ctx.turn_id,
             )
 
-        if self._serial_busy_guard(conversation_id):
-            # A turn is already in flight (P1 is serial): reject instead of
-            # queuing, in the same session or another one (R-API-08/R-UI-04).
+        key = SessionTurnKey(conversation_id, ctx.session_name)
+        # Guard + reserve in the SAME tick (no await between them) so two
+        # concurrent submits can never both claim the last slot (R-CONC-01).
+        reason = self._concurrency_guard(conversation_id, key)
+        if reason is not None:
             return SubmissionResult(
                 accepted=False,
                 busy=True,
+                reason=reason,
                 session_id=result.session_id,
                 server_status=result.server_status,
                 aborted_stale=result.aborted_stale,
                 reconcile=result,
                 turn_id=ctx.turn_id,
             )
+        self._reserved.add(key)
 
         reconciled = SubmissionResult(
             accepted=True,
@@ -421,10 +518,14 @@ class PromptService:
         )
 
         if not background:
-            await self.execute(ctx, prompt_text, view)
+            try:
+                await self.execute(ctx, prompt_text, view)
+            finally:
+                # ``execute`` releases the reservation in its own ``finally``;
+                # this is the defensive release for a failure before that block.
+                self._reserved.discard(key)
             return reconciled
 
-        key = SessionTurnKey(conversation_id, ctx.session_name)
         task = asyncio.create_task(self.execute(ctx, prompt_text, view))
         # Register BEFORE the task starts so ``is_running``/``cancel`` see it
         # immediately. ``execute`` recognizes its own task (identity check) and
@@ -442,13 +543,14 @@ class PromptService:
     ) -> None:
         """Consume a background task outcome and drop a stale registration.
 
-        ``execute`` already pops ``_running`` in its ``finally``; this is the
-        safety net for a failure that happens before that block (a store error)
-        and it retrieves the exception so asyncio never warns about an
-        un-awaited task.
+        ``execute`` already pops ``_running`` and releases ``_reserved`` in its
+        ``finally``; this is the safety net for a failure that happens before
+        that block (a store error) and it retrieves the exception so asyncio
+        never warns about an un-awaited task.
         """
         if self._running.get(key) is task:
             self._running.pop(key, None)
+        self._reserved.discard(key)
         if not task.cancelled():
             task.exception()
 
@@ -469,7 +571,12 @@ class PromptService:
             return ReconcileResult()
 
         session_id = session.real_id
-        local_running = self.is_local_running(conversation_id, session_name)
+        # A reserved-but-not-yet-registered turn counts as local running: it is
+        # an accepted turn of THIS session, never a stale orphan to abort
+        # (R-CANCEL-02).
+        local_running = self.is_local_running(
+            conversation_id, session_name
+        ) or key in self._reserved
         if self._server_client is None:
             self._server_busy[key] = local_running
             return ReconcileResult(session_id=session_id, busy=local_running)
@@ -709,6 +816,12 @@ class PromptService:
         """
         key = SessionTurnKey(conversation_id, session_name)
         if key not in self._running:
+            # A turn reserved by ``submit`` but not yet registered in
+            # ``_running`` still exists: flag it so ``execute`` aborts as soon
+            # as it starts (R-CANCEL-01). Return True — there IS a turn.
+            if key in self._reserved:
+                self._cancel.add(key)
+                return True
             return False
         self._cancel.add(key)
         # F3: cancel ONLY this session's backend. Never touch another session's
@@ -912,6 +1025,9 @@ class PromptService:
             )
         finally:
             self._running.pop(key, None)
+            # Release the concurrency reservation (idempotent with submit's
+            # defensive release). This is what frees the slot for the next turn.
+            self._reserved.discard(key)
             self._cancel.discard(key)
             self._disconnect_aborted.discard(key)
             # The server reports idle (or will after the backend's abort); drop

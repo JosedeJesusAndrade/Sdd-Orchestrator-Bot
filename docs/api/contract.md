@@ -47,6 +47,25 @@ Todo error sale con la misma forma:
 - `kind`: refleja la clase de fallo del core.
 - `detail`: solo diagnóstico; el cliente decide con `status` + `code`.
 
+Los rechazos de concurrencia (`409 busy`) añaden `error.reason` y el encabezado
+`Retry-After`:
+
+```json
+{
+  "error": {
+    "code": "busy",
+    "kind": "busy",
+    "detail": "a turn is already running",
+    "reason": "concurrency_limit"
+  }
+}
+```
+
+- `reason="session_busy"`: la MISMA sesión ya tiene un turno activo.
+- `reason="concurrency_limit"`: se alcanzó el límite de sesiones distintas.
+- `Retry-After: 1` es una pista; el cliente reintenta cuando espera cupo. **No**
+  hay cola ni backlog: el turno rechazado nunca se ejecuta.
+
 ### Códigos de estado y mapeo
 
 | Situación | HTTP | `error.code` | `error.kind` |
@@ -56,7 +75,7 @@ Todo error sale con la misma forma:
 | Escape de path / operación de workdir prohibida | `403` | `forbidden` | `workdir` |
 | Recurso inexistente (sesión, etc.) | `404` | `not_found` | `session` |
 | Sesión ya existente | `409` | `session_exists` | `session` |
-| Turno ocupado tras reconciliar | `409` | `busy` | `busy` |
+| Turno rechazado por concurrencia | `409` | `busy` | `busy` |
 | Valor de setting / modelo inválido | `422` | `invalid_value` | `settings` |
 | Workdir: entrada inválida no prohibida | `400` | `workdir_error` | `workdir` |
 | Fuente de historial caída | `503` | `history_unavailable` | `history_unavailable` |
@@ -84,6 +103,14 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 | `GET /metrics` | **(P)** | Texto Prometheus (`text/plain; version=0.0.4`) | `200`, `401` |
 
 `/v1/health` no toca auth, engine ni almacén. `/v1/ready` reporta engine sano + almacén legible + `API_ENABLED`.
+
+`GET /metrics` expone, entre otras, las métricas de concurrencia (R-OBS-01):
+
+| Métrica | Tipo | Significado |
+|---|---|---|
+| `active_turns` | gauge | Turnos actualmente activos. |
+| `turn_rejections_total{reason}` | counter | Rechazos por `session_busy` o `concurrency_limit`. |
+| `concurrency_limit` | gauge | Límite efectivo vigente (degradado si aplica). |
 
 ### 4.3 Sidebar y conversaciones
 
@@ -131,7 +158,8 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 | `POST /v1/prompts/reconcile` | **(P)** | `{session?}` | `ReconcileResult` | `200` |
 
 - `session` es el handle de la sesión destino. Omitirlo opera sobre la sesión **activa** (compat con clientes que aún no lo envían).
-- `POST /v1/prompts` responde `202` con `status="running"`, `session` (el handle resuelto) y `session_id?` cuando ya se conoce; ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP. Un segundo prompt mientras hay un turno activo —en la **misma** o en **otra** sesión— responde `409 busy` sin encolar (P1 es serial).
+- `POST /v1/prompts` responde `202` con `status="running"`, `session` (el handle resuelto) y `session_id?` cuando ya se conoce; ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP.
+- Con `backend="server"` se admiten hasta `max_concurrent_turns` sesiones **distintas** en paralelo. Un prompt en otra sesión con cupo responde `202`; la **misma** sesión responde `409 busy` con `reason="session_busy"`; al exceder el límite responde `409 busy` con `reason="concurrency_limit"`. En ambos casos hay `Retry-After` y **no** se encola. Con `backend="cli"` el límite efectivo es `1` (serial).
 - `GET /v1/prompts/state?session=` devuelve el estado de **esa** sesión; sin `session` devuelve el agregado compatible (`busy` booleano).
 - `POST /v1/prompts/cancel {session}` cancela **solo** esa sesión (sin `session`, la activa) y es idempotente.
 - `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
@@ -168,13 +196,25 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 DTO principales:
 
 - `ModelCatalogSnapshot`: `options: [{id, provider, label, is_default}]`, `groups: [{provider, label, options}]`, `source`, `degraded`, `fetched_at`.
-- `StatusSnapshot`: `session_name`, `session_real_id`, `model`, `branch`, `workdir`, `provider`, `session_count`, `created`, `last_used`, `prompt_count`, `uptime_seconds`, `created_fallback`, `last_used_fallback`.
+- `StatusSnapshot`: `session_name`, `session_real_id`, `model`, `branch`, `workdir`, `provider`, `session_count`, `created`, `last_used`, `prompt_count`, `uptime_seconds`, `created_fallback`, `last_used_fallback`, y los campos de capacidad `backend` (`"server"`\|`"cli"`), `parallel` (bool) y `max_concurrent_turns` (límite **efectivo**, ya degradado si la validación del motor lo capó).
 - `WorkdirSummary`: `current`, `roots`, `recent`, `workdir`.
 - `DirectoryListing`: `path`, `parent`, `entries: [{name, path, is_dir, is_git, is_symlink}]`, `ancestors`, `is_git`, `is_writable`.
 - `DirectoryEntry`: `name`, `path`, `is_dir`, `is_git`, `is_symlink`.
 - `ChatSettings`: `model`, `timeout`, `workdir`, `provider`.
 
 Escape de path y operaciones prohibidas responden `403 forbidden` (`error.kind = "workdir"`); entradas inválidas responden `400 workdir_error`. Un `value` booleano o no escalar en settings responde `422`.
+
+### 4.8 Capacidad del motor y degradación
+
+El límite configurado es `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`).
+La capacidad real del motor se valida con el arnés SOLO-server
+[`engine-validation.md`](./engine-validation.md), que escribe un veredicto en
+`API_ENGINE_CAPACITY_PATH`. Al arrancar, el bot **capa** el límite al valor
+validado si es menor (nunca lo sube) y registra `event=engine_capacity_degraded`.
+`GET /v1/status.max_concurrent_turns` y `GET /metrics.concurrency_limit`
+reflejan siempre el límite **efectivo**; el comportamiento sigue siendo correcto
+(`409`, sin corrupción) aunque el límite sea `1`. Un arnés en `SKIP` no escribe
+veredicto: el default configurado queda intacto.
 
 ## 5. Stream de eventos SSE
 
@@ -195,6 +235,12 @@ Respuesta `text/event-stream`. Al conectar, el servidor envía:
 4. Eventos en vivo y un heartbeat `: hb <id>` cada `API_SSE_HEARTBEAT` segundos.
 
 El stream está acotado a la conversación del cliente autenticado. Con `?session=<handle>` se filtran **replay y eventos en vivo** por `session_name` (o `session_id`); los marcos de control `hello` y `resync` **siempre pasan** (no se filtran). Sin `?session` el cliente recibe el stream completo de la conversación. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state?session=` al (re)conectar.
+
+**Replay multi-terminal (P2).** Con varios turnos concurrentes el sink conserva
+un terminal por `turn_id`. `replay(Last-Event-ID)` devuelve **todos** los
+terminales con `event_id > last`, ordenados por `event_id`, deduplicados; un
+terminal de un turno nunca reemplaza al de otro. Un `turn.error` o
+`turn.cancelled` de una sesión no borra los terminales de las demás.
 
 > **R-SSE-09 — DESCARTADO en v1.** El reconcile automático al conectar SSE y el evento `status.changed` de bienvenida **no** se implementan en v1 (el servidor no reconcilia en el handshake). El cliente obtiene el estado real llamando a `GET /v1/prompts/state` al (re)conectar. Esto mantiene el transporte delgado y evita bloquear el handshake en una llamada al engine.
 
@@ -224,8 +270,8 @@ data: {"v":1,"type":"turn.progress","event_id":42,...}
 
 - `event_id` es estrictamente creciente por conversación.
 - Cada evento de turno lleva `session_id`, `turn_id` y `session_name` (nullable en marcos de control), para atribuir el progreso/respuesta a la sesión de origen.
-- El progreso (`turn.progress`) se **coalesce**: solo se emite la última actualización; los intermedios se descartan.
-- Los eventos terminales (`turn.completed`, `turn.cancelled`, `turn.error`) nunca se descartan bajo backpressure.
+- El progreso (`turn.progress`) se **coalesce** por turno: solo se emite la última actualización de cada `turn_id`; los intermedios se descartan y el progreso de un turno nunca pisa el de otro.
+- Cada turno entrega **exactamente un** evento terminal (`turn.completed`, `turn.cancelled`, `turn.error`) identificado por su `turn_id`. Los terminales nunca se descartan bajo backpressure; si el buffer solo contiene terminales se emite un `resync` y el replay los recupera.
 
 ### 5.3 Vocabulario de eventos
 
@@ -247,4 +293,5 @@ data: {"v":1,"type":"turn.progress","event_id":42,...}
 
 - [`tls-reverse-proxy.md`](./tls-reverse-proxy.md) — despliegue con TLS.
 - [`pairing.md`](./pairing.md) — flujo de alta de dispositivos.
+- [`engine-validation.md`](./engine-validation.md) — arnés solo-server y degradación del límite.
 - [`target-architecture.md`](./target-architecture.md) — arquitectura objetivo y follow-on.

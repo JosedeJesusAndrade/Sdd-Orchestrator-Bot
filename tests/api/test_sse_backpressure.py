@@ -34,26 +34,6 @@ def _drain(subscription: Subscription) -> list[EventEnvelope]:
     return items
 
 
-def _restore(subscription: Subscription, items: list[EventEnvelope]) -> None:
-    for item in items:
-        subscription.queue.put_nowait(item)
-
-
-def test_progress_is_dropped_before_non_terminal_when_full() -> None:
-    sub = Subscription("api:a", max_queue=2)
-    first = _env("turn.text", 1)
-    progress = _env("turn.progress", 2)
-    sub.offer(first)
-    sub.offer(progress)
-    assert [e.type for e in _drain(sub)] == ["turn.text", "turn.progress"]
-    _restore(sub, [first, progress])
-
-    sub.offer(_env("turn.text", 3))
-    types = [e.type for e in _drain(sub)]
-    assert "turn.progress" not in types
-    assert types == ["turn.text", "turn.text"]
-
-
 def test_oldest_non_terminal_dropped_when_full() -> None:
     sub = Subscription("api:a", max_queue=2)
     for event in (_env("turn.text", 1), _env("turn.text", 2)):
@@ -61,15 +41,6 @@ def test_oldest_non_terminal_dropped_when_full() -> None:
     sub.offer(_env("turn.text", 3))
     ids = [event.event_id for event in _drain(sub)]
     assert ids == [2, 3]
-
-
-def test_queued_progress_coalesces_to_latest() -> None:
-    sub = Subscription("api:a", max_queue=4)
-    for event_id in (1, 2, 3):
-        sub.offer(_env("turn.progress", event_id))
-    items = _drain(sub)
-    assert len(items) == 1
-    assert items[0].event_id == 3
 
 
 def test_terminal_is_never_dropped() -> None:
@@ -83,14 +54,26 @@ def test_terminal_is_never_dropped() -> None:
     assert {event.event_id for event in items} == {1, 3}
 
 
-def test_terminal_clears_queue_when_full() -> None:
+def test_terminal_drops_a_non_terminal_instead_of_clearing_the_queue() -> None:
     sub = Subscription("api:a", max_queue=2)
     sub.offer(_env("turn.text", 1))
     sub.offer(_env("turn.text", 2))
     terminal = _env("turn.error", 3)
     sub.offer(terminal)
     items = _drain(sub)
-    assert items == [terminal]
+    # Terminal is enqueued; only the oldest non-terminal is dropped.
+    assert items == [_env("turn.text", 2), terminal]
+
+
+def test_terminal_of_one_turn_survives_saturation_by_another() -> None:
+    sub = Subscription("api:a", max_queue=2)
+    terminal_b = _env("turn.completed", 1)
+    sub.offer(terminal_b)
+    for event_id in (2, 3, 4):  # flood from another turn
+        sub.offer(_env("turn.text", event_id))
+    items = _drain(sub)
+    assert terminal_b in items  # never discarded
+    assert all(item.type != "turn.progress" for item in items)
 
 
 def test_resync_flagged_when_only_terminal_remains() -> None:

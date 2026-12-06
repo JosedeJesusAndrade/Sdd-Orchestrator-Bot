@@ -110,6 +110,12 @@ class OpenCodeServerManager:
         """True only when this manager spawned the running process."""
         return self._owned
 
+    @property
+    def pid(self) -> int | None:
+        """PID of the process this manager spawned (``None`` when adopted/idle)."""
+        process = self._process
+        return process.pid if process is not None else None
+
     async def health(self) -> bool:
         """Return True when ``GET /global/health`` answers 200 (2s budget)."""
         try:

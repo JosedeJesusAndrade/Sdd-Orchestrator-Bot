@@ -142,6 +142,69 @@ async def test_stream_emits_live_progress_once_per_version() -> None:
     assert progress["payload"] == {"text": "working"}
 
 
+async def test_stream_emits_progress_per_turn() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        sink.update_progress({"t": "a"}, turn_id="A", session_name="chat-1")
+        sink.update_progress({"t": "b"}, turn_id="B", session_name="chat-2")
+        frames = [_data(await _next(agen)) for _ in range(2)]
+    finally:
+        await agen.aclose()
+
+    by_turn = {frame["turn_id"]: frame for frame in frames}
+    assert by_turn["A"]["payload"] == {"t": "a"}
+    assert by_turn["B"]["payload"] == {"t": "b"}
+    assert by_turn["A"]["session_name"] == "chat-1"
+
+
+async def test_stream_resync_resumes_from_last_delivered_id() -> None:
+    """Backpressure resync must carry the last id *delivered*, not the global one."""
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe(max_queue=4)
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        delivered = sink.append("turn.text", {"i": 1}, turn_id="A")
+        frame = _data(await _next(agen))
+        assert frame["event_id"] == delivered.event_id
+
+        # A later event advances the global counter, but this subscriber has not
+        # received it yet. The resync must resume from ``delivered``.
+        sink.append("turn.text", {"i": 2}, turn_id="A")
+        subscription.needs_resync = True
+        subscription.resync_reason = "backpressure"
+
+        resync = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert resync["type"] == "resync"
+    assert resync["payload"]["last_event_id"] == delivered.event_id
+
+
 async def test_stream_emits_heartbeat_on_fake_clock() -> None:
     sink = ConversationEventSink("api:abc")
     subscription = sink.subscribe()

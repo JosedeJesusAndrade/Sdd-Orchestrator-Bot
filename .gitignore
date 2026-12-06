@@ -20,6 +20,10 @@ sessions.json
 # Runtime migration backup of sessions.json (never tracked)
 sessions.json.bak
 
+# Engine validation artifacts (harness output; machine-specific)
+data/engine_capacity.json
+data/engine_validation_report.json
+
 # IDE
 .vscode/
 .idea/

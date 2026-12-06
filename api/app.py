@@ -102,6 +102,12 @@ def create_app(
         pairing if pairing is not None else PairingStore(store, ttl=resolved.pairing_ttl)
     )
     registry = metrics if metrics is not None else MetricsRegistry()
+    # Expose the EFFECTIVE concurrency limit as a gauge (R-OBS-01). Fall back to
+    # the serial limit for fakes without the PromptService capacity surface.
+    effective_limit = int(
+        getattr(getattr(core, "prompt_service", None), "max_concurrent_turns", 1)
+    )
+    registry.set_concurrency_limit(effective_limit)
     app = FastAPI(
         title=API_TITLE,
         version=API_VERSION,

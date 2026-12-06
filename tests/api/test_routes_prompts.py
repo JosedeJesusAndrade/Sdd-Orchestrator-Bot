@@ -108,7 +108,11 @@ def test_busy_returns_409_without_queueing(tmp_path: Path) -> None:
             "/v1/prompts", json={"text": "hello"}, headers=auth(token)
         )
     assert response.status_code == 409
-    assert response.json()["error"]["code"] == "busy"
+    error = response.json()["error"]
+    assert error["code"] == "busy"
+    # A busy result without an explicit reason defaults to same-session busy.
+    assert error["reason"] == "session_busy"
+    assert response.headers["retry-after"] == "1"
     assert len(service.submit_calls) == 1
 
 

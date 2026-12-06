@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core_config import (
+    API_ENGINE_CAPACITY_PATH,
+    API_MAX_CONCURRENT_TURNS,
     OPENAI_API_KEY,
     OPENCODE_BACKEND,
     OPENCODE_CMD,
@@ -28,6 +30,7 @@ from core_config import (
     OPENCODE_SERVER_PORT,
     OPENCODE_TIMEOUT,
     SESSIONS_PATH,
+    normalize_max_concurrent_turns,
 )
 from opencode.sessions import OpenCodeSessions
 from services.agent_sessions import AgentSessions
@@ -37,6 +40,11 @@ from services.effective_workdir import (
     EffectiveWorkdir,
     env_fallback_workdir,
     project_root,
+)
+from services.engine_capacity import (
+    cap_limit,
+    load_engine_capacity,
+    resolve_capacity_path,
 )
 from services.health_service import HealthService
 from services.model_catalog import (
@@ -64,6 +72,9 @@ from services.settings_service import SettingsService
 from services.status_service import StatusService
 from services.transcription_service import TranscriptionService, WhisperTranscriber
 from services.workdir_service import WorkdirService
+from utils.logging import get_module_logger
+
+logger = get_module_logger(__name__)
 
 
 @dataclass(frozen=True)
@@ -119,6 +130,7 @@ def build_prompt_stack(
     permission_port: PermissionPort | None = None,
     server_client: OpenCodeServerClient | None = None,
     server_manager: OpenCodeServerManager | None = None,
+    engine_capacity_path: str | None = None,
 ) -> CoreStack:
     """Build the frontend-agnostic core graph.
 
@@ -221,12 +233,44 @@ def build_prompt_stack(
         catalog=agent_sessions,
         effective_workdir=effective_workdir,
     )
+    # Effective concurrency policy (R-CONC-04): ``server`` honors the configured
+    # limit (clamped 1-8); ``cli`` is always serial (1) with parallel disabled.
+    parallel_enabled = selected_backend == "server"
+    configured_max_turns = normalize_max_concurrent_turns(API_MAX_CONCURRENT_TURNS)
+    effective_max_turns = configured_max_turns if parallel_enabled else 1
+    if parallel_enabled:
+        # R-ENGINE-02: a validation verdict may CAP the configured limit so we
+        # never promise parallelism the engine cannot sustain. A missing file
+        # (or a harness SKIP, which writes nothing) leaves the limit untouched.
+        raw_capacity_path = (
+            API_ENGINE_CAPACITY_PATH
+            if engine_capacity_path is None
+            else engine_capacity_path
+        )
+        capacity = (
+            load_engine_capacity(resolve_capacity_path(raw_capacity_path))
+            if raw_capacity_path.strip()
+            else None
+        )
+        effective_max_turns, degraded = cap_limit(configured_max_turns, capacity)
+        if degraded and capacity is not None:
+            logger.warning(
+                "Engine capacity degraded: effective concurrency limit lowered",
+                extra={
+                    "event": "engine_capacity_degraded",
+                    "configured_limit": configured_max_turns,
+                    "supported_turns": capacity.supported_turns,
+                    "effective_limit": effective_max_turns,
+                },
+            )
     prompt_service = PromptService(
         session_store=session_store,
         provider_factory=provider_factory,
         effective_workdir=effective_workdir,
         session_service=session_service,
         server_client=client,
+        max_concurrent_turns=effective_max_turns,
+        parallel_enabled=parallel_enabled,
     )
     conversations_service = ConversationsService(
         agent_sessions,

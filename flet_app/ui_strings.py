@@ -35,6 +35,19 @@ CHAT_EMPTY = "¿Qué vamos a construir hoy?"
 # ---- Model picker (MP-03 / TX-02) ------------------------------------------
 MODELS_EMPTY = "No hay modelos disponibles."
 
+# ---- Parallel turns: workdir peer warning (R-WORKDIR-02) -------------------
+WORKDIR_PEER_BANNER = (
+    "⚠️ Otra sesión activa comparte esta carpeta de trabajo. Los agentes pueden "
+    "modificar los mismos archivos al mismo tiempo."
+)
+WORKDIR_PEER_INDICATOR = "Comparte carpeta de trabajo con otra sesión activa"
+
+# ---- CLI fallback badge (R-CLI-01) -----------------------------------------
+CLI_MODE_BADGE = "Modo CLI · turnos en serie"
+CLI_MODE_TOOLTIP = (
+    "El backend CLI no soporta turnos paralelos; se ejecutan uno a la vez."
+)
+
 # ---- Explorer: non-git confirmation (EX-03) --------------------------------
 NON_GIT_TITLE = "Seleccionar carpeta"
 NON_GIT_PROMPT = "Esta carpeta no es un repositorio Git. ¿Desea trabajar de todas formas?"

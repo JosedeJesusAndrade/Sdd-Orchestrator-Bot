@@ -45,6 +45,9 @@ from services.composition import CoreStack
 from services.conversation import ConversationKey
 from services.frontend_gate import AllowAllGate
 from services.prompt_service import ReconcileResult
+from utils.logging import get_module_logger
+
+logger = get_module_logger(__name__)
 
 router = APIRouter()
 
@@ -59,6 +62,19 @@ def _reconcile_label(result: ReconcileResult) -> str:
     if result.busy:
         return "busy"
     return "idle"
+
+
+def _capacity(core: CoreStack, cid: ConversationKey) -> tuple[int, int]:
+    """Return ``(active_turns, limit)`` for the rejection log (R-OBS-01/02).
+
+    Reads the real ``PromptService`` when present and degrades to ``(0, 1)`` for
+    fakes without the capacity surface, so logging never breaks the response.
+    """
+    service = getattr(core, "prompt_service", None)
+    active_turns_fn = getattr(service, "active_turns", None)
+    active = int(active_turns_fn(cid)) if callable(active_turns_fn) else 0
+    limit = int(getattr(service, "max_concurrent_turns", 1))
+    return active, limit
 
 
 async def _resolve_session_name(
@@ -149,10 +165,31 @@ async def submit_prompt(
     if result.reconcile is not None:
         metrics.record_reconcile(_reconcile_label(result.reconcile))
     if result.busy:
-        # P1 is serial: a second turn in the SAME or another session is a clear
-        # 409 and never enqueued (R-API-08 / R-UI-04).
+        # Pure rejection: the same session already has a turn
+        # (``session_busy``) or the distinct-session limit is reached
+        # (``concurrency_limit``). Never enqueued (R-API-08 / R-CONC-02).
+        reason = result.reason or "session_busy"
+        active_turns, limit = _capacity(core, identity.cid)
         metrics.record_prompt_outcome("busy")
-        raise ApiError(409, "busy", "busy", "a turn is already running")
+        metrics.record_turn_rejection(reason)
+        logger.info(
+            "Turn rejected by concurrency guard",
+            extra={
+                "event": "prompt_rejected",
+                "reason": reason,
+                "session_name": session_name,
+                "active_turns": active_turns,
+                "limit": limit,
+            },
+        )
+        raise ApiError(
+            409,
+            "busy",
+            "busy",
+            "a turn is already running",
+            headers={"Retry-After": "1"},
+            extra={"reason": reason},
+        )
     if not result.accepted:
         raise ApiError(403, "forbidden", "auth", "prompt submission was denied")
 

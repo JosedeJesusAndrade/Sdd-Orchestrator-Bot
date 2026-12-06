@@ -10,6 +10,7 @@ Everything is synchronous/queue-driven with a fake clock; there are no real slee
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, cast
 
@@ -60,23 +61,29 @@ async def test_terminal_survives_a_saturated_queue() -> None:
     sink = ConversationEventSink("api:slow")
     subscription = sink.subscribe(max_queue=2)
 
-    # The consumer never drains: the queue saturates with discrete non-terminals.
+    # The consumer never drains: the queue saturates with non-terminals from A.
     for index in range(6):
-        sink.append("turn.text", {"i": index})  # ids 1..6
+        sink.append("turn.text", {"i": index}, turn_id="A")  # ids 1..6
     assert subscription.queue.qsize() <= 2
 
-    terminal = sink.append("turn.completed", {})  # id 7: terminal clears the queue
+    terminal = sink.append("turn.completed", {}, turn_id="B")  # id 7, other turn
+    assert terminal.type == "turn.completed"
 
-    assert subscription.queue.qsize() == 1
-    assert subscription.queue.get_nowait() is terminal
-
-    # Re-queue the terminal for the generator to drain (we already inspected it).
-    subscription.queue.put_nowait(terminal)
+    # Inspect the queue, then re-queue everything for the generator to drain.
+    queued: list[Any] = []
+    while True:
+        try:
+            queued.append(subscription.queue.get_nowait())
+        except asyncio.QueueEmpty:
+            break
+    assert terminal in queued  # a foreign turn's terminal is never dropped
+    for item in queued:
+        subscription.queue.put_nowait(item)
 
     agen, _clock = await _open_stream(sink, subscription)
     received: list[dict[str, Any]] = []
     try:
-        for _ in range(3):
+        for _ in range(len(queued)):
             envelope = _data(await anext(agen))
             if envelope is not None:
                 received.append(envelope)
@@ -85,10 +92,9 @@ async def test_terminal_survives_a_saturated_queue() -> None:
 
     types = [event["type"] for event in received]
     assert "turn.completed" in types
-    assert received[0]["type"] == "turn.completed"
-    assert received[0]["event_id"] == terminal.event_id
-    # The dropped non-terminals never reach the wire; only the terminal survives.
-    assert "turn.text" not in types
+    terminal_frames = [event for event in received if event["type"] == "turn.completed"]
+    assert terminal_frames[0]["event_id"] == terminal.event_id
+    assert terminal_frames[0]["turn_id"] == "B"
 
 
 async def test_backpressure_flags_resync_and_still_delivers_terminal() -> None:

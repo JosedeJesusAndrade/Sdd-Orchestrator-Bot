@@ -88,6 +88,95 @@ def test_append_carries_session_name() -> None:
     assert event.to_dict()["session_name"] == "chat-1"
 
     sink.update_progress({"t": "p"}, session_id="ses_1", session_name="chat-1")
-    _version, progress = sink.take_progress(0)
-    assert progress is not None
+    events = sink.take_progress({})
+    assert len(events) == 1
+    _turn_id, progress = events[0]
     assert progress.session_name == "chat-1"
+
+
+# ── T1.1 tracer bullet: one terminal per turn, replay returns both ───────
+
+
+def test_two_turns_keep_a_terminal_each_and_replay_returns_both() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.append("turn.started", {}, turn_id="A", session_name="chat-1")
+    sink.append("turn.started", {}, turn_id="B", session_name="chat-2")
+    terminal_a = sink.append(
+        "turn.completed", {"n": "A"}, turn_id="A", session_name="chat-1"
+    )
+    terminal_b = sink.append(
+        "turn.completed", {"n": "B"}, turn_id="B", session_name="chat-2"
+    )
+
+    assert sink.terminal_for("A") is terminal_a
+    assert sink.terminal_for("B") is terminal_b
+    assert terminal_a is not terminal_b
+
+    replay = sink.replay(0)
+    assert replay.resync_reason is None
+    ids = [event.event_id for event in replay.events]
+    assert ids == sorted(ids)
+    terminals = [event for event in replay.events if event.type == "turn.completed"]
+    assert [event.turn_id for event in terminals] == ["A", "B"]
+
+
+def test_replay_deduplicates_a_terminal_present_in_ring_and_registry() -> None:
+    sink = ConversationEventSink("api:abc", max_buffer=8)
+    terminal = sink.append("turn.completed", {}, turn_id="A")
+    replay = sink.replay(0)
+    ids = [event.event_id for event in replay.events]
+    assert ids.count(terminal.event_id) == 1
+
+
+# ── T1.4 busiest per session/turn (not a single flag) ────────────────────
+
+
+def test_begin_turn_is_idempotent_per_turn() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.begin_turn("A", "chat-1")
+    sink.begin_turn("A", "chat-1")  # second begin must not re-count
+    assert sink.busy is True
+    sink.end_turn("A", "chat-1")  # a single end clears it
+    assert sink.busy is False
+
+
+def test_end_turn_a_leaves_b_busy() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.begin_turn("A", "chat-1")
+    sink.begin_turn("B", "chat-2")
+
+    sink.end_turn("A", "chat-1")
+
+    assert sink.busy is True
+    assert sink.active_turns == frozenset({"B"})
+    sink.end_turn("B", "chat-2")
+    assert sink.busy is False
+
+
+def test_end_turn_is_idempotent() -> None:
+    sink = ConversationEventSink("api:abc")
+    sink.begin_turn("A", "chat-1")
+    sink.end_turn("A", "chat-1")
+    sink.end_turn("A", "chat-1")  # second end is a no-op
+    assert sink.busy is False
+
+
+# ── T1.5 bounded terminal registry (evict only inactive turns) ───────────
+
+
+def test_bounded_registry_evicts_the_oldest_inactive_terminal() -> None:
+    sink = ConversationEventSink("api:abc", max_buffer=1)
+    sink.append("turn.completed", {}, turn_id="A")
+    sink.append("turn.completed", {}, turn_id="B")
+    assert sink.terminal_for("A") is None  # oldest inactive evicted
+    assert sink.terminal_for("B") is not None
+
+
+def test_active_turn_terminal_is_never_evicted() -> None:
+    sink = ConversationEventSink("api:abc", max_buffer=1)
+    sink.begin_turn("A", "chat-1")
+    sink.append("turn.completed", {}, turn_id="A")
+    sink.append("turn.completed", {}, turn_id="B")  # inactive, over the cap
+
+    assert sink.terminal_for("A") is not None  # live turn protected
+    assert sink.terminal_for("B") is None

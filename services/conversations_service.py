@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import getpass
 import logging
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, replace
@@ -195,6 +196,55 @@ class ConversationsService:
         if name is None or self._prompt_service is None:
             return False
         return self._prompt_service.is_running(conversation_id, name)
+
+    async def workdir_peers(
+        self, conversation_id: ConversationKey, name: str
+    ) -> list[str]:
+        """Sessions with an active turn sharing ``name``'s RESOLVED workdir.
+
+        The comparison belongs to the core (R-WORKDIR-01): the UI only renders
+        the returned names, it never recomputes the intersection. Candidates are
+        the sessions with a turn in flight (server truth ∪ local tasks); the
+        workdir is resolved with the SAME resolver prompts run in and compared
+        with ``os.path.normcase`` so a case-only difference on Windows is not a
+        false negative. The named session itself is always excluded.
+        """
+        if self._prompt_service is None or self._effective_workdir is None:
+            return []
+        # Include RESERVED (just-accepted, not yet running) peers so a turn that
+        # is about to run still triggers the warning (R-WORKDIR-01).
+        active = self._prompt_service.active_session_names(conversation_id)
+        candidates = sorted(peer for peer in active if peer != name)
+        if not candidates:
+            return []
+        try:
+            target = await self._effective_workdir.resolve_for(conversation_id, name)
+        except Exception as exc:
+            log_exception(
+                "workdir_peers_resolve_failed",
+                module=__name__,
+                level=logging.WARNING,
+                error_type=type(exc).__name__,
+                session_name=name,
+            )
+            return []
+        target_key = os.path.normcase(str(target.path))
+        peers: list[str] = []
+        for peer in candidates:
+            try:
+                resolved = await self._effective_workdir.resolve_for(conversation_id, peer)
+            except Exception as exc:
+                log_exception(
+                    "workdir_peers_peer_resolve_failed",
+                    module=__name__,
+                    level=logging.WARNING,
+                    error_type=type(exc).__name__,
+                    session_name=peer,
+                )
+                continue
+            if os.path.normcase(str(resolved.path)) == target_key:
+                peers.append(peer)
+        return peers
 
     async def list_conversations(
         self, conversation_id: ConversationKey

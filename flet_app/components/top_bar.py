@@ -14,6 +14,7 @@ from dataclasses import dataclass
 import flet as ft
 
 from flet_app.core.design_system import DS
+from flet_app.ui_strings import CLI_MODE_BADGE, CLI_MODE_TOOLTIP
 
 _MODEL_DISPLAY_NAMES: dict[str, str] = {
     "deepseek/deepseek-v4-pro": "DeepSeek V4 Pro",
@@ -43,9 +44,14 @@ class TopBar:
     model_text: ft.Text
     edit_button: ft.IconButton
     edit_icon_switcher: ft.AnimatedSwitcher
+    cli_badge: ft.Container
 
     def set_model(self, model: str) -> None:
         self.model_text.value = model_display_name(model)
+
+    def set_cli_mode(self, enabled: bool) -> None:
+        """Show the persistent CLI badge only on the serial ``cli`` backend."""
+        self.cli_badge.visible = enabled
 
     def set_edit_mode(self, editing: bool) -> None:
         """Reflect edit mode on the pencil (CHECK<->EDIT morph + tooltip).
@@ -98,6 +104,23 @@ def build_top_bar(
         on_click=handle_model,
     )
 
+    cli_badge = ft.Container(
+        visible=False,
+        bgcolor=DS.colors.alpha(DS.colors.warning, 0.14),
+        border=ft.Border.all(1, DS.colors.warning),
+        border_radius=DS.radii.small,
+        padding=ft.Padding.symmetric(
+            horizontal=DS.spacing.sm, vertical=DS.spacing.xs
+        ),
+        tooltip=CLI_MODE_TOOLTIP,
+        content=ft.Text(
+            value=CLI_MODE_BADGE,
+            size=DS.typography.muted_size,
+            color=DS.colors.warning,
+            no_wrap=True,
+        ),
+    )
+
     def handle_toggle(_: ft.Event[ft.IconButton]) -> None:
         if on_toggle is not None:
             on_toggle()
@@ -136,6 +159,7 @@ def build_top_bar(
             ),
             model_selector,
             ft.Container(expand=True),
+            cli_badge,
             ft.IconButton(
                 icon=ft.Icons.ADD_COMMENT,
                 icon_color=DS.colors.text_primary,
@@ -167,4 +191,5 @@ def build_top_bar(
         model_text=model_text,
         edit_button=edit_button,
         edit_icon_switcher=edit_icon_switcher,
+        cli_badge=cli_badge,
     )

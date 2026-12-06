@@ -74,6 +74,32 @@ def test_api_defaults() -> None:
     assert core_config.API_SSE_ALLOW_QUERY_TOKEN is False
     assert core_config.API_TOKENS_PATH == "data/api_tokens.db"
     assert core_config.API_LOCK_PATH == "sessions.json.lock"
+    assert core_config.API_MAX_CONCURRENT_TURNS == 3
+
+
+def test_max_concurrent_turns_valid_range_is_accepted() -> None:
+    # 1..8 are valid; unset (None) keeps the default silently.
+    assert core_config._bounded_int(
+        "API_MAX_CONCURRENT_TURNS", "1", 3, minimum=1, maximum=8
+    ) == 1
+    assert core_config._bounded_int(
+        "API_MAX_CONCURRENT_TURNS", "8", 3, minimum=1, maximum=8
+    ) == 8
+    assert core_config._bounded_int(
+        "API_MAX_CONCURRENT_TURNS", None, 3, minimum=1, maximum=8
+    ) == 3
+
+
+def test_max_concurrent_turns_invalid_falls_back_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        # 0 and 9 are out of range; "x" is not an int. All -> default 3 + WARN.
+        for raw in ("0", "9", "x"):
+            assert core_config._bounded_int(
+                "API_MAX_CONCURRENT_TURNS", raw, 3, minimum=1, maximum=8
+            ) == 3
+    assert len(_warn_events(caplog)) == 3
 
 
 def test_api_config_reexports_match_core() -> None:
@@ -83,6 +109,9 @@ def test_api_config_reexports_match_core() -> None:
     assert settings.port == core_config.API_PORT
     assert settings.enabled == core_config.API_ENABLED
     assert settings.sse_max_buffer == core_config.API_SSE_MAX_BUFFER
+    # The effective limit is owned by the core/PromptService; ApiSettings no
+    # longer stores a (misleading) configured value.
+    assert not hasattr(settings, "max_concurrent_turns")
     assert isinstance(settings.cors_origins, tuple)
 
 

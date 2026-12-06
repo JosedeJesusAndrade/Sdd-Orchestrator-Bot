@@ -18,6 +18,14 @@ _TEST_LOG_DIR = Path(tempfile.gettempdir()) / "sdd-bot-tests"
 _TEST_LOG_DIR.mkdir(exist_ok=True)
 os.environ["BOT_LOG_FILE"] = str(_TEST_LOG_DIR / "bot-test.log")
 
+# Isolate the engine-capacity verdict: a real harness artifact in the working
+# tree must never cap the concurrency limit of the test suite. Point the check
+# at a guaranteed-missing temp path (tests that need a verdict pass one
+# explicitly). Set BEFORE importing core_config: it is read at import time.
+_TEST_ENGINE_CAPACITY = _TEST_LOG_DIR / "engine_capacity.json"
+_TEST_ENGINE_CAPACITY.unlink(missing_ok=True)
+os.environ["API_ENGINE_CAPACITY_PATH"] = str(_TEST_ENGINE_CAPACITY)
+
 from core_config import DEFAULT_SESSION_NAME, setup_logger  # noqa: E402
 
 setup_logger()

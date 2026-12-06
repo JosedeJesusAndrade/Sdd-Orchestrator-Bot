@@ -10,13 +10,14 @@ dispatches. One button morphs between send (``ARROW_UPWARD``) and cancel
 from __future__ import annotations
 
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import flet as ft
 
 from flet_app.core.design_system import DS
+from flet_app.ui_strings import WORKDIR_PEER_BANNER, WORKDIR_PEER_INDICATOR
 
 # Number of trailing path segments kept in the muted workdir caption. Two is
 # enough to recognize the project (`…\python\Sdd-Orchestrator-Telegram-Bot`)
@@ -39,6 +40,9 @@ class Composer:
     icon_switcher: ft.AnimatedSwitcher
     workdir_text: ft.Text
     workdir_caption: ft.Container
+    peer_banner: ft.Container
+    peer_banner_close: ft.IconButton
+    peer_indicator: ft.Container
     running: bool = False
 
     def bind(
@@ -78,6 +82,34 @@ class Composer:
         """Update the muted caption under the pill."""
         self.workdir_text.value = shorten_workdir(workdir)
         self.workdir_caption.tooltip = workdir
+
+    def apply_workdir_notice(
+        self,
+        peers: Sequence[str],
+        *,
+        show_banner: bool,
+        show_indicator: bool,
+    ) -> None:
+        """Render the workdir-peer banner and/or the discreet indicator.
+
+        Both are non-blocking decorations: they never disable the field or the
+        send button (R-WORKDIR-03). The banner is dismissed by its close button;
+        the indicator stays muted under the composer while the situation lasts.
+        """
+        peer_list = ", ".join(peers)
+        self.peer_banner.visible = show_banner
+        self.peer_banner.tooltip = peer_list or WORKDIR_PEER_BANNER
+        self.peer_indicator.visible = show_indicator
+        self.peer_indicator.tooltip = (
+            f"{WORKDIR_PEER_INDICATOR}: {peer_list}"
+            if peer_list
+            else WORKDIR_PEER_INDICATOR
+        )
+
+    def hide_workdir_banner(self) -> None:
+        """Dismiss the banner; a still-present situation falls back to the indicator."""
+        self.peer_banner.visible = False
+        self.peer_indicator.visible = True
 
 
 def shorten_workdir(workdir: str) -> str:
@@ -183,9 +215,60 @@ def build_composer(*, workdir: str) -> Composer:
         tooltip=workdir,
     )
 
+    peer_banner_close = ft.IconButton(
+        icon=ft.Icons.CLOSE,
+        icon_size=DS.sizes.icon_sm,
+        icon_color=DS.colors.text_secondary,
+        tooltip="Descartar aviso",
+    )
+    peer_banner = ft.Container(
+        visible=False,
+        bgcolor=DS.colors.alpha(DS.colors.warning, 0.12),
+        border=ft.Border.all(1, DS.colors.warning),
+        border_radius=DS.radii.small,
+        padding=ft.Padding.symmetric(
+            horizontal=DS.spacing.sm, vertical=DS.spacing.xs
+        ),
+        margin=ft.Margin.only(bottom=DS.spacing.sm),
+        tooltip=WORKDIR_PEER_BANNER,
+        content=ft.Row(
+            controls=[
+                ft.Icon(
+                    ft.Icons.WARNING_AMBER_ROUNDED,
+                    size=DS.sizes.icon_md,
+                    color=DS.colors.warning,
+                ),
+                ft.Text(
+                    value=WORKDIR_PEER_BANNER,
+                    size=DS.typography.small_size,
+                    color=DS.colors.text_primary,
+                    expand=True,
+                ),
+                peer_banner_close,
+            ],
+            spacing=DS.spacing.sm,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        ),
+    )
+
+    peer_indicator = ft.Container(
+        visible=False,
+        alignment=ft.Alignment.CENTER,
+        padding=ft.Padding.only(top=DS.spacing.xs),
+        tooltip=WORKDIR_PEER_INDICATOR,
+        content=ft.Text(
+            value=WORKDIR_PEER_INDICATOR,
+            size=DS.typography.muted_size,
+            color=DS.colors.text_muted,
+            text_align=ft.TextAlign.CENTER,
+            no_wrap=True,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        ),
+    )
+
     control = ft.Container(
         content=ft.Column(
-            controls=[pill, workdir_caption],
+            controls=[peer_banner, pill, workdir_caption, peer_indicator],
             spacing=0,
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
         ),
@@ -197,4 +280,7 @@ def build_composer(*, workdir: str) -> Composer:
         icon_switcher=icon_switcher,
         workdir_text=workdir_text,
         workdir_caption=workdir_caption,
+        peer_banner=peer_banner,
+        peer_banner_close=peer_banner_close,
+        peer_indicator=peer_indicator,
     )

@@ -281,6 +281,8 @@ La plantilla comentada es `.env.example`.
 | `BOT_LOG_FILE` | No | `<repo>/bot.log` | Archivo de log rotativo (5 MB, 3 backups). |
 | `EXPLORE_DB` | No | deshabilitado | `1`/`true`/`yes` explora el esquema de `opencode.db` al arrancar. |
 | `OPENCODE_DB_PATH` | No | `$XDG_DATA_HOME/opencode/opencode.db` o `~/.local/share/opencode/opencode.db` | SQLite usado por las lecturas directas de historial (tests e instalaciones a medida). |
+| `API_MAX_CONCURRENT_TURNS` | No | `3` | Turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
+| `API_ENGINE_CAPACITY_PATH` | No | `data/engine_capacity.json` | Veredicto del arnés de capacidad del motor; si existe, **capa** el límite. Falta o SKIP = límite intacto. |
 
 Notas:
 
@@ -572,6 +574,30 @@ opencode run --format json [--model <model>] [--agent <agent>] \
 
 `warm_up_server()` es la variante de la GUI: nunca lanza; devuelve `False` y la
 GUI muestra un aviso para reintentar en el próximo mensaje.
+
+### 6.5 Concurrencia entre sesiones (modo server)
+
+P2 enciende turnos realmente paralelos entre sesiones **distintas** de una
+conversación, sin cola ni backlog:
+
+- **Límite:** `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`). La **misma**
+  sesión sigue admitiendo un solo turno. Con `cli` el límite efectivo es `1`.
+- **Rechazo puro:** al exceder el límite o reenviar a la misma sesión, la API
+  responde `409 busy` con `reason` (`concurrency_limit` o `session_busy`) y
+  `Retry-After`; el turno rechazado **nunca** se ejecuta.
+- **Workdir compartido:** si dos sesiones activas comparten el workdir resuelto,
+  la UI muestra un banner claro la primera vez y un indicador discreto después.
+  El aviso **no** bloquea ni serializa; solo documenta que los agentes pueden
+  modificar los mismos archivos.
+- **Badge CLI:** con `backend="cli"` la UI muestra "Modo CLI · turnos en serie"
+  con tooltip; `/v1/status` expone `backend`, `parallel` y
+  `max_concurrent_turns`.
+- **Degradación del motor:** `scripts/engine_validation.py` valida la capacidad
+  real con un arnés SOLO-server (nunca arranca bot/Telegram/Flet). Si el motor
+  no sostiene el N configurado, el veredicto capa el límite efectivo (hasta `1`),
+  se registra `event=engine_capacity_degraded` y `/v1/status` lo refleja. Un
+  SKIP no escribe veredicto: **nunca** se finge paralelismo. Detalle en
+  [`docs/api/engine-validation.md`](docs/api/engine-validation.md).
 
 ---
 
@@ -953,8 +979,11 @@ fallo.
 ## 14. Seguridad
 
 - **Allow-list:** solo chats autorizados; denegación silenciosa con log.
-- **Ejecución paralela:** `PromptService` rechaza un segundo prompt para la
-  misma conversación (`PromptAlreadyRunningError`).
+- **Concurrencia acotada:** la misma sesión admite un solo turno; sesiones
+  distintas hasta `API_MAX_CONCURRENT_TURNS`. El exceso se rechaza con `409`
+  (`session_busy`/`concurrency_limit`) y `Retry-After`, sin cola. Un veredicto de
+  capacidad del motor puede degradar el límite efectivo (nunca fingir
+  paralelismo).
 - **IDs de sesión:** se validan con `^ses_[A-Za-z0-9]+$` antes de consultar la
   DB; el SQL se interpola con escape de comillas (`''`) y la CLI no ofrece
   parámetros bind.

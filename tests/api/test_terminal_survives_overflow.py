@@ -50,13 +50,28 @@ def test_terminal_kept_when_more_events_flood_after_it() -> None:
     assert terminal.event_id in {event.event_id for event in replay.events}
 
 
-def test_latest_terminal_replaces_previous() -> None:
+def test_same_turn_replaces_its_own_terminal() -> None:
     sink = ConversationEventSink("api:abc", max_buffer=1)
-    sink.append("turn.cancelled", {})  # id 1
-    latest = sink.append("turn.completed", {})  # id 2
-    assert sink.terminal is latest
+    sink.append("turn.cancelled", {}, turn_id="A")  # id 1
+    latest = sink.append("turn.completed", {}, turn_id="A")  # id 2
+    assert sink.terminal_for("A") is latest
+    assert sink.terminal_for("B") is None
     replay = sink.replay(0)
     assert replay.events[-1] is latest
+
+
+def test_terminal_of_another_turn_does_not_replace() -> None:
+    sink = ConversationEventSink("api:abc", max_buffer=4)
+    terminal_a = sink.append("turn.cancelled", {}, turn_id="A")
+    terminal_b = sink.append("turn.completed", {}, turn_id="B")
+    assert sink.terminal_for("A") is terminal_a
+    assert sink.terminal_for("B") is terminal_b
+    turn_ids = {
+        event.turn_id
+        for event in sink.replay(0).events
+        if event.type in {"turn.cancelled", "turn.completed"}
+    }
+    assert turn_ids == {"A", "B"}
 
 
 def test_terminal_not_replayed_when_client_already_saw_it() -> None:

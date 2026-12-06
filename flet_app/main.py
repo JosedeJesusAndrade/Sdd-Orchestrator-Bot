@@ -46,7 +46,11 @@ from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
 from flet_app.flet_chat_view import render_history  # noqa: E402
 from flet_app.flet_permission_presenter import FletPermissionPresenter  # noqa: E402
 from flet_app.keys import flet_key  # noqa: E402
-from flet_app.resilience import DisconnectGuard, busy_notice  # noqa: E402
+from flet_app.resilience import (  # noqa: E402
+    DisconnectGuard,
+    WorkdirPeerNoticeState,
+    busy_notice,
+)
 from flet_app.screens.chat_screen import build_chat_screen  # noqa: E402
 from flet_app.screens.explorer_screen import build_explorer_screen  # noqa: E402
 from flet_app.session_views import SessionViewRegistry, composer_running  # noqa: E402
@@ -419,6 +423,8 @@ async def main(page: ft.Page) -> None:
     registry = SessionViewRegistry(page)
     #: The stable handle whose column is currently mounted and being composed.
     displayed_session: str = initial_snapshot.active_name or "default"
+    #: First-occurrence workdir warning state, keyed by the displayed session.
+    workdir_notice = WorkdirPeerNoticeState()
 
     def show_snackbar(message: str) -> None:
         page.show_dialog(
@@ -487,6 +493,28 @@ async def main(page: ft.Page) -> None:
         # batched pass: one tap => one ``refresh_all`` (no polling, no echo).
         page.run_task(refresh_all)
 
+    def apply_workdir_notice(peers: list[str]) -> None:
+        """Render the banner (first time) or the discreet indicator (after)."""
+        notice = workdir_notice.evaluate(displayed_session, peers)
+        chat.composer.apply_workdir_notice(
+            notice.peers,
+            show_banner=notice.show_banner,
+            show_indicator=notice.show_indicator,
+        )
+
+    async def refresh_workdir_notice() -> None:
+        """Ask the core for same-workdir peers and update the composer notice.
+
+        The core owns the intersection (R-WORKDIR-01); this only renders it. It
+        is a fast local resolve and never serializes turns (R-WORKDIR-03): it is
+        evaluated at send time (before submit) so the banner appears immediately,
+        and again after a turn/switch to keep it in sync.
+        """
+        peers = await core.conversations_service.workdir_peers(
+            CONVERSATION_ID, displayed_session
+        )
+        apply_workdir_notice(peers)
+
     async def refresh_all() -> None:
         # Show the distinct "loading" strip while the loads are in flight.
         chat.set_status(None, loading=True)
@@ -499,6 +527,7 @@ async def main(page: ft.Page) -> None:
             chat.set_workdir(snapshot.workdir)
         status_snapshot = await status_strip.load()
         chat.set_status(status_snapshot)
+        await refresh_workdir_notice()
         page.update()
 
     async def refresh_after_select() -> None:
@@ -518,6 +547,7 @@ async def main(page: ft.Page) -> None:
             chat.set_workdir(snapshot.workdir)
         status_snapshot = await status_strip.load()
         chat.set_status(status_snapshot)
+        await refresh_workdir_notice()
         page.update()
 
     def sync_composer() -> None:
@@ -576,6 +606,13 @@ async def main(page: ft.Page) -> None:
             page.update()
             await view.send(text, role="user")
 
+            # R-WORKDIR-02 timing: evaluate the same-workdir peer warning BEFORE
+            # the (inline, possibly long) submit so the banner shows AT SEND, not
+            # only after the turn completes. A fast local resolve; it never
+            # serializes or blocks the turn (R-WORKDIR-03).
+            await refresh_workdir_notice()
+            page.update()
+
             # G2: ONE shared path for authorize → reconcile → busy-guard →
             # execute. ``submit`` runs it inline (background=False), so the Flet
             # flow keeps awaiting the turn exactly like before. The turn is
@@ -597,10 +634,14 @@ async def main(page: ft.Page) -> None:
                 result = None
 
             if result is not None and not result.accepted:
-                # A genuinely busy session keeps the old notice and restores the
-                # unsent text; a denial (AllowAllGate never denies) is reported.
+                # A genuine rejection (busy session or the distinct-session
+                # limit) restores the unsent text and shows copy chosen by
+                # ``reason``; a denial (AllowAllGate never denies) is reported.
                 if result.busy and result.reconcile is not None:
-                    notice = busy_notice(result.reconcile)
+                    notice = busy_notice(
+                        result,
+                        max_concurrent_turns=core.prompt_service.max_concurrent_turns,
+                    )
                     chat.composer.field.value = text
                     sync_composer()
                     page.update()
@@ -682,12 +723,23 @@ async def main(page: ft.Page) -> None:
     chat = build_chat_screen(
         model=model,
         workdir=workdir,
+        cli_mode=core.backend == "cli",
         on_toggle=on_open,
         on_open_model=on_pick_model,
         on_new_chat=on_new_chat,
         on_edit=on_edit,
         on_refresh_status=on_status_refresh,
     )
+
+    def on_dismiss_workdir_notice(
+        event: ft.Event[ft.IconButton] | None = None,
+    ) -> None:
+        """Dismiss the banner; a still-present conflict keeps the indicator."""
+        workdir_notice.dismiss(displayed_session)
+        chat.composer.hide_workdir_banner()
+        page.update()
+
+    chat.composer.peer_banner_close.on_click = on_dismiss_workdir_notice
     # Mount the startup session's OWN column (the active handle, or ``default``).
     chat.set_conversation(registry.column_for(displayed_session))
 

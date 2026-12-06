@@ -69,6 +69,8 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # Interactive CLI script: printing to stdout is its entire purpose.
 "get_chat_id.py" = ["T201"]
+# Opt-in validation harness: prints a human report to stdout on purpose.
+"scripts/engine_validation.py" = ["T201"]
 
 [tool.ruff.format]
 quote-style = "double"

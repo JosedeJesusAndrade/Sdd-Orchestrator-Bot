@@ -65,6 +65,10 @@ class ChatScreen:
     def set_edit_mode(self, editing: bool) -> None:
         self.top_bar.set_edit_mode(editing)
 
+    def set_cli_mode(self, enabled: bool) -> None:
+        """Show the CLI serial-mode badge (only when ``backend == "cli"``)."""
+        self.top_bar.set_cli_mode(enabled)
+
     def set_conversation(self, column: ft.Column) -> None:
         """Mount ``column`` as the displayed conversation (R-UI-03/05).
 
@@ -112,6 +116,7 @@ def build_chat_screen(
     *,
     model: str,
     workdir: str,
+    cli_mode: bool = False,
     on_toggle: Callable[[], None] | None = None,
     on_open_model: Callable[[], None] | None = None,
     on_new_chat: Callable[[], None] | None = None,
@@ -126,6 +131,7 @@ def build_chat_screen(
         on_new_chat=on_new_chat,
         on_edit=on_edit,
     )
+    top_bar.set_cli_mode(cli_mode)
     greeting = build_greeting()
     greeting.animate_opacity = (
         None if REDUCED_MOTION else ft.Animation(DS.motion.welcome_ms, DS.motion.curve)

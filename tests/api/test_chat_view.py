@@ -9,9 +9,21 @@ from services.conversation import make_conversation_key
 _CID = make_conversation_key("api", "dev1")
 
 
-def _view(*, session_id: str | None = None) -> tuple[ConversationEventSink, ApiChatView]:
-    sink = ConversationEventSink(str(_CID))
-    return sink, ApiChatView(_CID, "t-1", sink, session_id=session_id)
+def _view(
+    *,
+    session_id: str | None = None,
+    session_name: str | None = None,
+    turn_id: str = "t-1",
+    sink: ConversationEventSink | None = None,
+) -> tuple[ConversationEventSink, ApiChatView]:
+    resolved = sink if sink is not None else ConversationEventSink(str(_CID))
+    return resolved, ApiChatView(
+        _CID,
+        turn_id,
+        resolved,
+        session_id=session_id,
+        session_name=session_name,
+    )
 
 
 def _types(sink: ConversationEventSink) -> list[str]:
@@ -98,3 +110,53 @@ async def test_terminal_is_idempotent() -> None:
     await handle.error("late error")
     terminals = [event for event in sink.replay(0).events if event.type.startswith("turn.") and event.type != "turn.started"]
     assert [event.type for event in terminals] == ["turn.completed"]
+
+
+async def test_two_turns_keep_busy_per_session_until_both_finish() -> None:
+    sink = ConversationEventSink(str(_CID))
+    _sink_a, view_a = _view(
+        sink=sink, turn_id="t-A", session_name="chat-1", session_id="ses_a"
+    )
+    _sink_b, view_b = _view(
+        sink=sink, turn_id="t-B", session_name="chat-2", session_id="ses_b"
+    )
+
+    handle_a = await view_a.start_progress()
+    handle_b = await view_b.start_progress()
+    assert sink.busy is True
+
+    await handle_a.finish("A done")
+    # Finishing A leaves B busy and keeps both terminals.
+    assert sink.busy is True
+    assert sink.terminal_for("t-A") is not None
+    assert sink.terminal_for("t-B") is None
+
+    await handle_b.finish("B done")
+    assert sink.busy is False
+    assert sink.terminal_for("t-B") is not None
+
+    terminals = {
+        event.turn_id
+        for event in sink.replay(0).events
+        if event.type == "turn.completed"
+    }
+    assert terminals == {"t-A", "t-B"}
+
+
+async def test_double_finish_does_not_recount_busy() -> None:
+    sink, view = _view(session_name="chat-1")
+    handle = await view.start_progress()
+    await handle.finish("done")
+    await handle.finish("again")
+    assert sink.busy is False
+    completed = [event for event in sink.replay(0).events if event.type == "turn.completed"]
+    assert len(completed) == 1
+
+
+async def test_started_event_carries_turn_and_session() -> None:
+    sink, view = _view(turn_id="t-9", session_name="chat-9", session_id="ses_9")
+    await view.start_progress()
+    started = next(event for event in sink.replay(0).events if event.type == "turn.started")
+    assert started.turn_id == "t-9"
+    assert started.session_name == "chat-9"
+    assert started.session_id == "ses_9"
