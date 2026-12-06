@@ -37,3 +37,6 @@ Thumbs.db
 
 # Local design references
 examples/
+
+# External agent artifacts (not ours)
+docs/architecture-flow.svg
