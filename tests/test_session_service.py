@@ -181,7 +181,7 @@ def _service(store: FakeStore, *, resolver: FixedResolver | None = None) -> Sess
 def invalidations(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     calls: list[bool] = []
     monkeypatch.setattr(
-        "services.session_service.invalidate_opencode_sessions_cache",
+        "persistence.sessions.invalidate_opencode_sessions_cache",
         lambda: calls.append(True),
     )
     return calls
@@ -194,7 +194,7 @@ def _patch_fetch(monkeypatch: pytest.MonkeyPatch, sessions: list[dict[str, Any]]
         calls.append(True)
         return sessions
 
-    monkeypatch.setattr("services.session_service.fetch_opencode_sessions", fake_fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", fake_fetch)
     return calls
 
 
@@ -242,7 +242,7 @@ async def test_list_with_discovered_swallows_discovery_failure(
     async def failing_fetch() -> list[dict[str, Any]]:
         raise RuntimeError("opencode missing")
 
-    monkeypatch.setattr("services.session_service.fetch_opencode_sessions", failing_fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", failing_fetch)
 
     snapshot = await _service(store).list_with_discovered(conv(42))
 
@@ -283,6 +283,48 @@ async def test_discover_returns_empty_without_opencode_sessions(
     _patch_fetch(monkeypatch, [])
 
     assert await _service(FakeStore()).discover(conv(42)) == []
+
+
+async def test_list_discovered_returns_raw_sessions_without_adoption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S7: startup discovery goes through the service, no bot annotation."""
+    _patch_fetch(
+        monkeypatch,
+        [
+            {"id": "ses_1", "title": "One", "updated": "10:00"},
+            {"id": "ses_2"},
+        ],
+    )
+
+    discovered = await _service(FakeStore()).list_discovered()
+
+    assert discovered == [
+        DiscoveredSession(id="ses_1", title="One", updated="10:00"),
+        DiscoveredSession(id="ses_2", title="ses_2"),
+    ]
+
+
+async def test_explore_schema_reports_tables_and_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S7: the DB schema explorer lives in the service, not the entry point."""
+
+    async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+        if "sqlite_master" in sql:
+            return [{"name": "session"}, {"name": "message"}]
+        if "session" in sql:
+            return [{"name": "id"}, {"name": "time_created"}]
+        return [{"name": "id"}, {"name": "session_id"}]
+
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
+
+    schema = await _service(FakeStore()).explore_schema()
+
+    assert schema == {
+        "session": ["id", "time_created"],
+        "message": ["id", "session_id"],
+    }
 
 
 # ── adopt ──────────────────────────────────────────────────────────────
@@ -773,7 +815,7 @@ async def test_enrich_uses_real_columns_and_normalizes_values(
             }
         ]
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", fake_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
     data = await _service(FakeStore()).enrich("ses_123")
 
@@ -793,7 +835,7 @@ async def test_enrich_without_db_rows_returns_empty(monkeypatch: pytest.MonkeyPa
     async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
         return []
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", fake_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
     assert await _service(FakeStore()).enrich("ses_123") == {}
 
@@ -806,7 +848,7 @@ async def test_enrich_tolerates_a_null_or_unparseable_model(
             return [{"count": 1}]
         return [{"time_created": None, "model": "not-json"}]
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", fake_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
     data = await _service(FakeStore()).enrich("ses_123")
 
@@ -821,7 +863,7 @@ async def test_enrich_tolerates_a_model_without_provider_fields(
             return [{"count": 1}]
         return [{"time_created": 0, "model": '{"variant":"max"}'}]
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", fake_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
     data = await _service(FakeStore()).enrich("ses_123")
 
@@ -841,7 +883,7 @@ async def test_enrich_skips_ids_that_fail_the_db_pattern(
         calls.append(sql)
         return []
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", fake_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
     assert await _service(FakeStore()).enrich(real_id) == {}
     assert calls == []
@@ -856,7 +898,7 @@ async def test_enrich_swallows_db_errors_at_warning(monkeypatch: pytest.MonkeyPa
     def fake_log(event: str, **fields: Any) -> None:
         logged.append({"event": event, **fields})
 
-    monkeypatch.setattr("services.session_service.query_opencode_db", failing_query)
+    monkeypatch.setattr("opencode.client.query_opencode_db", failing_query)
     monkeypatch.setattr("services.session_service.log_exception", fake_log)
 
     assert await _service(FakeStore()).enrich("ses_123") == {}
@@ -965,3 +1007,31 @@ async def test_rename_survives_a_store_restart(tmp_path: Path) -> None:
     restarted = SessionStore(path)  # a fresh instance is an app restart
     sessions = await restarted.list_sessions(conv("telegram:1"))
     assert [(s.name, s.title) for s in sessions] == [("chat-1", "Mi proyecto")]
+
+
+# ── C3 injected callables (R-PORT-01, T5.7) ───────────────────────────
+
+
+async def test_injected_callables_are_used_by_the_service() -> None:
+    store = FakeStore()
+    fetched: list[bool] = []
+    invalidated: list[bool] = []
+
+    async def fetch() -> list[dict[str, Any]]:
+        fetched.append(True)
+        return []
+
+    def invalidate() -> None:
+        invalidated.append(True)
+
+    service = SessionService(
+        cast(SessionStore, store),
+        fetch_sessions=fetch,
+        invalidate_sessions_cache=invalidate,
+    )
+
+    await service.discover(conv(42))
+    await service.create(conv(42), "x")
+
+    assert fetched == [True]
+    assert invalidated == [True]

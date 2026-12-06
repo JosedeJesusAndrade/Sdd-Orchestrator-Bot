@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 
 from frontends.telegram.bot_port import MessageInfo
@@ -156,9 +157,58 @@ class FakeChatView:
 
 
 async def _execute(service: PromptService, cid: ConversationKey, text: str, view: Any) -> str:
-    """Capture the active origin context, then execute the turn (Telegram seam)."""
-    ctx = await service.active_turn_context(cid)
+    """Capture the origin context (blank name = active), then execute the turn."""
+    ctx = await service._capture_turn_context(cid, "")
     return await service.execute(ctx, text, view)
+
+
+# ── P1a tracer: Telegram text enters via submit_active -> submit ───────
+
+
+async def test_p1a_telegram_text_enters_the_single_pipeline(monkeypatch) -> None:
+    """T1.3: the Telegram text handler goes ``submit_active`` -> ``submit``.
+
+    It must NOT bypass ``submit`` by calling ``execute`` directly: the spy order
+    proves reconcile/guard (inside ``submit``) run before the turn executes.
+    """
+    from frontends.telegram.keys import telegram_key
+    from tests.handler_fakes import (
+        CHAT_ID,
+        FakeMessage,
+        make_context,
+        make_update,
+    )
+    from tests.handler_fakes import FakeSender as HandlerFakeSender
+
+    backend = FakeBackend(AIBackendResult(stdout="ok", returncode=0))
+    service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
+    order: list[str] = []
+
+    real_submit = service.submit
+    real_execute = service.execute
+
+    async def spy_submit(*args: Any, **kwargs: Any):
+        order.append("submit")
+        return await real_submit(*args, **kwargs)
+
+    async def spy_execute(ctx, text, view):
+        order.append("execute")
+        return await real_execute(ctx, text, view)
+
+    monkeypatch.setattr(service, "submit", spy_submit)
+    monkeypatch.setattr(service, "execute", spy_execute)
+
+    from handlers.messages import handle_message
+
+    container = SimpleNamespace(
+        prompt_service=service, message_sender=HandlerFakeSender()
+    )
+    msg = FakeMessage("hola")
+
+    await handle_message(make_update(msg), make_context(container))
+
+    assert order[0] == "submit" and "execute" in order
+    assert service.is_local_running(telegram_key(CHAT_ID), "default") is False
 
 
 # ── PromptService lifecycle (no PTB anywhere) ─────────────────────────

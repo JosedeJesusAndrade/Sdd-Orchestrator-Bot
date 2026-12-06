@@ -13,10 +13,10 @@ import logging
 import re
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from persistence.sessions import fetch_opencode_sessions
 from services.effective_workdir import project_root
 from services.session_store import SessionStore
 from utils.logging import get_module_logger, log_exception
@@ -25,6 +25,16 @@ if TYPE_CHECKING:
     from services.conversation import ConversationKey
 
 logger = get_module_logger(__name__)
+
+#: Injected session fetcher (C3, R-PORT-01). The default lazy-imports the infra.
+SessionsFetcher = Callable[[], Awaitable[list[dict[str, Any]]]]
+
+
+async def _default_fetch_sessions() -> list[dict[str, Any]]:
+    """Default session fetcher; lazy-imports the concrete infra (R-PORT-01)."""
+    from persistence.sessions import fetch_opencode_sessions
+
+    return await fetch_opencode_sessions()
 
 
 @runtime_checkable
@@ -51,9 +61,17 @@ class HealthSnapshot:
 class HealthService:
     """Compute the data behind /health without any frontend dependency."""
 
-    def __init__(self, session_store: SessionStore, start_time: float) -> None:
+    def __init__(
+        self,
+        session_store: SessionStore,
+        start_time: float,
+        *,
+        fetch_sessions: SessionsFetcher | None = None,
+    ) -> None:
         self._store = session_store
         self._start_time = start_time
+        # C3 seam (R-PORT-01): default preserves today's behavior exactly.
+        self._fetch_sessions: SessionsFetcher = fetch_sessions or _default_fetch_sessions
 
     @property
     def version(self) -> str:
@@ -91,7 +109,7 @@ class HealthService:
                 connected = False
 
         try:
-            oc_sessions = await fetch_opencode_sessions()
+            oc_sessions = await self._fetch_sessions()
             oc_count: int | None = len(oc_sessions)
         except Exception:
             log_exception(

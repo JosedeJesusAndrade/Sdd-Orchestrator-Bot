@@ -7,6 +7,7 @@ that all four agree on the SAME effective value for the same input.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ import pytest
 import core_config
 import services.composition as composition
 from services.composition import build_prompt_stack
+from services.concurrency import GlobalLimitPolicy, PerClientCapPolicy
 from services.engine_capacity import cap_limit
 from services.prompt_service import PromptService
 
@@ -52,3 +54,59 @@ def test_all_concurrency_limit_paths_agree(
         engine_capacity_path="",
     )
     assert core.prompt_service.max_concurrent_turns == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("  ", None),
+        ("2", 2),
+        ("1", 1),
+        ("8", 8),
+        (0, None),
+        (9, None),
+        (-3, None),
+        ("9", None),
+    ],
+)
+def test_normalize_per_client_max_turns_off_and_clamp(
+    raw: object, expected: int | None
+) -> None:
+    assert core_config.normalize_per_client_max_turns(raw) == expected
+
+
+def test_normalize_per_client_invalid_string_is_off_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        assert core_config.normalize_per_client_max_turns("x") is None
+    assert any(
+        getattr(record, "event", "") == "config_invalid_default"
+        for record in caplog.records
+    )
+
+
+def test_composition_defaults_the_sub_cap_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(composition, "API_PER_CLIENT_MAX_CONCURRENT_TURNS", None)
+    core = build_prompt_stack(
+        sessions_path=tmp_path / "sessions.json",
+        engine_capacity_path="",
+    )
+
+    assert isinstance(core.prompt_service._concurrency_policy, GlobalLimitPolicy)
+
+
+def test_composition_wires_the_sub_cap_decorator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(composition, "API_PER_CLIENT_MAX_CONCURRENT_TURNS", 2)
+    core = build_prompt_stack(
+        sessions_path=tmp_path / "sessions.json",
+        engine_capacity_path="",
+    )
+
+    assert isinstance(core.prompt_service._concurrency_policy, PerClientCapPolicy)

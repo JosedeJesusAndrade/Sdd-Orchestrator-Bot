@@ -21,6 +21,10 @@ from pathlib import Path
 import pytest
 
 from opencode.sessions import OpenCodeSessions
+from persistence.sessions import (
+    fetch_opencode_sessions,
+    invalidate_opencode_sessions_cache,
+)
 from services.ai_provider_factory import AIProviderFactory
 from services.composition import CoreStack, build_prompt_stack
 from services.conversations_service import ConversationsService
@@ -32,7 +36,7 @@ from services.opencode_server_backend import OpenCodeServerBackend
 from services.permission_router import PermissionRouter
 from services.permissions import NoOpPermissionPort
 from services.prompt_service import PromptService
-from services.session_service import SessionService
+from services.session_service import SessionService, _default_session_stats
 from services.session_store import SessionStore
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -283,6 +287,23 @@ def test_start_time_defaults_to_now(tmp_path: Path) -> None:
 
 
 # ── PTB-free guarantee ────────────────────────────────────────────────
+
+
+def test_session_service_gets_injected_infra_callables(tmp_path: Path) -> None:
+    """R-PORT-01: composition injects the concrete infra into SessionService."""
+    core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
+
+    service = core.session_service
+    assert service._fetch_sessions is fetch_opencode_sessions
+    assert service._session_stats is _default_session_stats
+    assert service._invalidate is invalidate_opencode_sessions_cache
+
+
+def test_health_service_gets_injected_fetch_sessions(tmp_path: Path) -> None:
+    """R-PORT-01: composition injects the concrete fetcher into HealthService."""
+    core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
+
+    assert core.health_service._fetch_sessions is fetch_opencode_sessions
 
 
 def test_composition_module_is_ptb_free() -> None:

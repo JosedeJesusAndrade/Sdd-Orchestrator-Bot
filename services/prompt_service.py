@@ -40,7 +40,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from core_config import (
     DEFAULT_MODEL,
@@ -50,6 +50,11 @@ from core_config import (
     normalize_max_concurrent_turns,
 )
 from services.agent_sessions import Message, MessagePart, is_valid_real_id
+from services.concurrency import (
+    ConcurrencyPolicy,
+    GlobalLimitPolicy,
+    PerClientCapPolicy,
+)
 from services.effective_workdir import env_fallback_workdir
 from services.frontend_gate import authorize_request
 from services.session_store import SessionNotFoundError
@@ -70,8 +75,18 @@ logger = get_module_logger(__name__)
 #: Server status types that mean a turn is still in flight.
 _BUSY_STATUSES = frozenset({"busy", "retry"})
 
-#: Why a turn was rejected by the concurrency guard (R-CONC-01/02).
-BusyReason = Literal["session_busy", "concurrency_limit"]
+#: Why a turn was rejected by the concurrency guard (R-LIMIT-01/02).
+#:
+#: An OPEN type on purpose: the built-in reasons are exported as the constants
+#: below, but a NEW reason can be added by registering a copy builder on the
+#: frontend side without editing a closed ``Literal`` here (OCP). The 409
+#: contract values remain ``session_busy`` and ``concurrency_limit``.
+BusyReason = str
+
+#: The same session already holds a turn.
+SESSION_BUSY: BusyReason = "session_busy"
+#: The GLOBAL (or per-client sub-cap) concurrency budget is exhausted.
+CONCURRENCY_LIMIT: BusyReason = "concurrency_limit"
 
 #: Bounded hard-cleanup attempts for a stale/orphaned turn. A single accepted
 #: ``POST /abort`` is NOT proof of idle: the server can keep reporting ``busy``
@@ -214,6 +229,8 @@ class PromptService:
         stale_abort_backoff_s: float = DEFAULT_STALE_ABORT_BACKOFF_S,
         max_concurrent_turns: int = 1,
         parallel_enabled: bool = False,
+        per_client_max_turns: int | None = None,
+        concurrency_policy: ConcurrencyPolicy | None = None,
     ) -> None:
         self._store = session_store
         self._factory = provider_factory
@@ -232,11 +249,28 @@ class PromptService:
         self._stale_abort_attempts = max(1, stale_abort_attempts)
         self._stale_abort_backoff_s = max(0.0, stale_abort_backoff_s)
 
-        # Effective concurrency policy (P2). ``server`` admits up to
-        # ``max_concurrent_turns`` DISTINCT sessions; ``cli`` is serial (1).
-        # Normalize through the single shared clamp (R-CONC-01).
-        self._max_concurrent_turns = normalize_max_concurrent_turns(max_concurrent_turns)
+        # Effective concurrency policy (P1b). ``server`` admits up to the
+        # process-wide GLOBAL limit of DISTINCT sessions; ``cli`` is serial (1).
+        # Normalize through the single shared clamp (R-LIMIT-01).
+        self._effective_global_limit = normalize_max_concurrent_turns(
+            max_concurrent_turns
+        )
         self._parallel_enabled = parallel_enabled
+
+        # Admission is delegated to an injectable policy (OCP). The default is
+        # the GLOBAL limit; the optional per-client sub-cap is layered as a
+        # decorator so it is enabled/removed by wiring, never by editing this
+        # service (R-LIMIT-06). A caller can also inject a completely different
+        # policy without touching PromptService.
+        if concurrency_policy is not None:
+            self._concurrency_policy: ConcurrencyPolicy = concurrency_policy
+        else:
+            base_policy: ConcurrencyPolicy = GlobalLimitPolicy(
+                self._effective_global_limit
+            )
+            if per_client_max_turns is not None:
+                base_policy = PerClientCapPolicy(base_policy, per_client_max_turns)
+            self._concurrency_policy = base_policy
 
         # P1 maps are keyed PER SESSION (SessionTurnKey), not per client, so a
         # turn belongs to the bot session that started it even when Flet
@@ -330,41 +364,48 @@ class PromptService:
         """Number of this client's sessions with an active or reserved turn."""
         return len(self.active_keys(conversation_id))
 
-    def total_active_turns(self) -> int:
-        """Process-wide count of active turns across EVERY conversation.
+    def _global_active_keys(self) -> set[SessionTurnKey]:
+        """Process-wide union of every active turn across ALL sessions (P1b).
 
-        The union of local tasks (``_running``), server-reported busy sessions
-        (``_server_busy``) and pending reservations (``_reserved``), independent
-        of which frontend (API/Telegram/Flet) started the turn. This is the
-        source for the ``active_turns`` gauge so it stays process-wide even when
-        Flet runs in-process (R-OBS-01).
+        The union of local tasks (``_running``), pending reservations
+        (``_reserved``) and server-reported busy sessions (``_server_busy`` where
+        the flag is ``True``), independent of which frontend (API/Telegram/Flet)
+        started the turn. Counting ONLY ``is True`` means a stale entry
+        reconciled back to idle never over-counts or blocks another session
+        (R-LIMIT-05). This is the ONE source reused by the gauge and the guard.
         """
         active: set[SessionTurnKey] = set(self._running) | set(self._reserved)
         active.update(key for key, busy in self._server_busy.items() if busy)
-        return len(active)
+        return active
+
+    def total_active_turns(self) -> int:
+        """Process-wide count of active turns across EVERY conversation.
+
+        Backed by :meth:`_global_active_keys`, so the ``active_turns`` gauge stays
+        process-wide even when Flet runs in-process (R-OBS-01 / R-LIMIT-05).
+        """
+        return len(self._global_active_keys())
 
     def _concurrency_guard(
-        self, conversation_id: ConversationKey, target: SessionTurnKey
+        self, _conversation_id: ConversationKey, target: SessionTurnKey
     ) -> BusyReason | None:
-        """Decide whether ``target`` may start now (R-CONC-01/02/04).
+        """Decide whether ``target`` may start now via the injected policy.
 
-        The SAME session is limited to one turn (``session_busy``). A DISTINCT
-        session is admitted while the active count is below
-        ``max_concurrent_turns``; otherwise the pure rejection is
-        ``concurrency_limit`` (no queue, no backlog). This method performs no
-        awaits so the caller can reserve the slot in the same event-loop tick.
+        The policy is evaluated over the GLOBAL active set (R-LIMIT-01/02), so
+        the ceiling is shared by every client and session. The decision is
+        synchronous so the caller can reserve the slot in the same event-loop
+        tick (R-LIMIT-02). ``_conversation_id`` is kept for call-site
+        compatibility; the policy is conversation-agnostic (the optional
+        per-client sub-cap inspects ``target.conversation_id`` itself).
         """
-        active = self.active_keys(conversation_id)
-        if target in active:
-            return "session_busy"
-        if len(active) >= self._max_concurrent_turns:
-            return "concurrency_limit"
-        return None
+        return self._concurrency_policy.evaluate(
+            self._global_active_keys(), target
+        )
 
     @property
     def max_concurrent_turns(self) -> int:
-        """Effective limit for DISTINCT concurrent sessions (P2)."""
-        return self._max_concurrent_turns
+        """Effective GLOBAL limit for DISTINCT concurrent sessions (P1b)."""
+        return self._effective_global_limit
 
     @property
     def parallel_enabled(self) -> bool:
@@ -434,21 +475,39 @@ class PromptService:
             turn_id=turn_id or _new_turn_id(),
         )
 
-    async def active_turn_context(self, conversation_id: ConversationKey) -> TurnContext:
-        """Capture the turn context for the client's ACTIVE session.
+    async def submit_active(
+        self,
+        conversation_id: ConversationKey,
+        prompt_text: str,
+        view: ChatView,
+        *,
+        gate: FrontendGate | None = None,
+        handler: str = "submit_active",
+        background: bool = False,
+    ) -> SubmissionResult:
+        """Submit a prompt to the client's ACTIVE session via :meth:`submit`.
 
-        Public seam for frontends that execute directly instead of going through
-        :meth:`submit` (the Telegram text/voice/open handlers). The origin is the
-        active session at capture time, so a later switch cannot re-attribute the
-        turn (R-TURN-01/03). The captured context stays frozen (R-TURN-04).
+        Single convenience seam for frontends that do not resolve the session
+        themselves (Telegram text/voice/open). It ONLY resolves the active
+        handle and DELEGATES: authorize -> capture -> reconcile -> guard ->
+        execute all live in :meth:`submit`, so the frontend never re-implements
+        a phase (R-PIPE-01). A blank name (no active session yet) bootstraps the
+        default session inside ``submit``'s capture step.
 
-        The ACTIVE handle is resolved and passed EXPLICITLY so the capture
-        validates a real session; only when there is no active session yet do we
-        pass a blank name — the single value that bootstraps the default.
+        ``gate`` defaults to ``None`` because the PTB ``@authorized`` decorator
+        already authenticated the request.
         """
         session = await self._store.get_active_session(conversation_id)
         session_name = session.name if session is not None else ""
-        return await self._capture_turn_context(conversation_id, session_name)
+        return await self.submit(
+            conversation_id,
+            session_name,
+            prompt_text,
+            view,
+            gate=gate,
+            handler=handler,
+            background=background,
+        )
 
     async def submit(
         self,
@@ -483,7 +542,7 @@ class PromptService:
             return SubmissionResult(
                 accepted=False,
                 busy=True,
-                reason="session_busy",
+                reason=SESSION_BUSY,
                 session_id=result.session_id,
                 server_status=result.server_status,
                 aborted_stale=result.aborted_stale,

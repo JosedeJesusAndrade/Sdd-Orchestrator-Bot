@@ -19,13 +19,14 @@ from api.app import create_app
 from api.config import ApiSettings
 from api.deps import ClientIdentity, require_client
 from api.tokens import TokenStore
+from tests.api.support import fake_core
 from utils.logging import client_id_var, request_id_var
 
 
 def _build(tmp_path: Path) -> tuple[TestClient, TokenStore]:
     settings = replace(ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db"))
     store = TokenStore(settings.tokens_path)
-    app = create_app(object(), settings, token_store=store)  # type: ignore[arg-type]
+    app = create_app(fake_core(), settings, token_store=store)  # type: ignore[arg-type]
 
     @app.get("/probe/echo-id")
     async def echo_id() -> dict[str, str]:

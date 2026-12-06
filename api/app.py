@@ -37,6 +37,7 @@ from api.routers.workdir import router as workdir_router
 from api.sse import EventBroker
 from api.tokens import TokenStore
 from services.composition import CoreStack
+from services.ports import ConcurrencyStatusSource
 
 API_TITLE = "SDD Orchestrator Bot API"
 API_VERSION = "1"
@@ -102,12 +103,11 @@ def create_app(
         pairing if pairing is not None else PairingStore(store, ttl=resolved.pairing_ttl)
     )
     registry = metrics if metrics is not None else MetricsRegistry()
-    # Expose the EFFECTIVE concurrency limit as a gauge (R-OBS-01). Fall back to
-    # the serial limit for fakes without the PromptService capacity surface.
-    effective_limit = int(
-        getattr(getattr(core, "prompt_service", None), "max_concurrent_turns", 1)
-    )
-    registry.set_concurrency_limit(effective_limit)
+    # Expose the EFFECTIVE concurrency limit as a gauge (R-OBS-01). The value is
+    # read through the narrow ``ConcurrencyStatusSource`` port (satisfied
+    # structurally by ``CoreStack``) instead of duck-typing with ``getattr``.
+    capacity: ConcurrencyStatusSource = core
+    registry.set_concurrency_limit(capacity.max_concurrent_turns)
     app = FastAPI(
         title=API_TITLE,
         version=API_VERSION,

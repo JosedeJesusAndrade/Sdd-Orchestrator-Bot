@@ -19,6 +19,7 @@ from pathlib import Path
 from core_config import (
     API_ENGINE_CAPACITY_PATH,
     API_MAX_CONCURRENT_TURNS,
+    API_PER_CLIENT_MAX_CONCURRENT_TURNS,
     OPENAI_API_KEY,
     OPENCODE_BACKEND,
     OPENCODE_CMD,
@@ -31,8 +32,13 @@ from core_config import (
     OPENCODE_TIMEOUT,
     SESSIONS_PATH,
     normalize_max_concurrent_turns,
+    normalize_per_client_max_turns,
 )
 from opencode.sessions import OpenCodeSessions
+from persistence.sessions import (
+    fetch_opencode_sessions,
+    invalidate_opencode_sessions_cache,
+)
 from services.agent_sessions import AgentSessions
 from services.ai_provider_factory import AIProviderFactory
 from services.conversations_service import ConversationsService
@@ -42,6 +48,8 @@ from services.effective_workdir import (
     project_root,
 )
 from services.engine_capacity import (
+    EngineCapacity,
+    EngineCapacitySource,
     cap_limit,
     load_engine_capacity,
     resolve_capacity_path,
@@ -66,7 +74,7 @@ from services.permission_router import PermissionRouter
 from services.permissions import PermissionPort
 from services.prompt_service import PromptService
 from services.pull_request_service import PullRequestService, default_runners
-from services.session_service import SessionService
+from services.session_service import SessionService, default_session_stats
 from services.session_store import SessionStore
 from services.settings_service import SettingsService
 from services.status_service import StatusService
@@ -109,6 +117,22 @@ class CoreStack:
     #: The concrete router when the active port is a ``PermissionRouter``
     #: (Phase 4/5 register their presenters on it).
     permission_router: PermissionRouter | None = None
+
+    @property
+    def parallel_enabled(self) -> bool:
+        """Effective parallelism flag, delegated to the active ``PromptService``.
+
+        Together with ``backend`` and :attr:`max_concurrent_turns`, this lets
+        ``CoreStack`` satisfy :class:`services.ports.ConcurrencyStatusSource`
+        structurally, so the API edge types against the capability instead of
+        duck-typing (R-OBS-01 / S1).
+        """
+        return self.prompt_service.parallel_enabled
+
+    @property
+    def max_concurrent_turns(self) -> int:
+        """Effective GLOBAL concurrency limit, delegated to ``PromptService``."""
+        return self.prompt_service.max_concurrent_turns
 
 
 def build_prompt_stack(
@@ -228,16 +252,28 @@ def build_prompt_stack(
             timeout=timeout,
         )
 
+    # C3 wiring (R-PORT-01): the composition root injects the infra callables;
+    # the service defaults lazy-import the same implementations for direct use.
     session_service = SessionService(
         session_store,
         catalog=agent_sessions,
         effective_workdir=effective_workdir,
+        fetch_sessions=fetch_opencode_sessions,
+        session_stats=default_session_stats,
+        invalidate_sessions_cache=invalidate_opencode_sessions_cache,
     )
-    # Effective concurrency policy (R-CONC-04): ``server`` honors the configured
-    # limit (clamped 1-8); ``cli`` is always serial (1) with parallel disabled.
+    # Effective concurrency policy (R-LIMIT-01): ``server`` honors the configured
+    # GLOBAL limit (clamped 1-8); ``cli`` is always serial (1) with parallel
+    # disabled. The optional per-client sub-cap is layered on top when set
+    # (R-LIMIT-06) and only meaningful in parallel (server) mode.
     parallel_enabled = selected_backend == "server"
     configured_max_turns = normalize_max_concurrent_turns(API_MAX_CONCURRENT_TURNS)
     effective_max_turns = configured_max_turns if parallel_enabled else 1
+    per_client_max_turns = (
+        normalize_per_client_max_turns(API_PER_CLIENT_MAX_CONCURRENT_TURNS)
+        if parallel_enabled
+        else None
+    )
     if parallel_enabled:
         # R-ENGINE-02: a validation verdict may CAP the configured limit so we
         # never promise parallelism the engine cannot sustain. A missing file
@@ -247,11 +283,15 @@ def build_prompt_stack(
             if engine_capacity_path is None
             else engine_capacity_path
         )
-        capacity = (
-            load_engine_capacity(resolve_capacity_path(raw_capacity_path))
-            if raw_capacity_path.strip()
-            else None
-        )
+        # R-PORT-03: hide the capacity-file read behind a SYNC callable. The
+        # loader is an injectable seam; ``engine_capacity`` stays unchanged.
+        def load_capacity() -> EngineCapacity | None:
+            if not raw_capacity_path.strip():
+                return None
+            return load_engine_capacity(resolve_capacity_path(raw_capacity_path))
+
+        capacity_source: EngineCapacitySource = load_capacity
+        capacity = capacity_source()
         effective_max_turns, degraded = cap_limit(configured_max_turns, capacity)
         if degraded and capacity is not None:
             logger.warning(
@@ -271,6 +311,7 @@ def build_prompt_stack(
         server_client=client,
         max_concurrent_turns=effective_max_turns,
         parallel_enabled=parallel_enabled,
+        per_client_max_turns=per_client_max_turns,
     )
     conversations_service = ConversationsService(
         agent_sessions,
@@ -304,7 +345,11 @@ def build_prompt_stack(
             effective_workdir=effective_workdir,
             agent_sessions=agent_sessions,
         ),
-        health_service=HealthService(session_store, resolved_start_time),
+        health_service=HealthService(
+            session_store,
+            resolved_start_time,
+            fetch_sessions=fetch_opencode_sessions,
+        ),
         session_service=session_service,
         settings_service=SettingsService(
             session_store,

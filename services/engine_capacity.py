@@ -15,6 +15,7 @@ the limit. The verdict can only LOWER the effective limit, never raise it past
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -37,6 +38,11 @@ class EngineCapacity:
     validated_at: str = ""
     #: True when the harness had to lower the requested parallelism.
     degraded: bool = False
+
+
+#: Sync seam that hides the capacity-file read (R-PORT-03). Composition injects
+#: a loader; the core only needs the resolved verdict (or ``None``).
+EngineCapacitySource = Callable[[], "EngineCapacity | None"]
 
 
 def clamp_turns(value: int) -> int:

@@ -7,6 +7,7 @@ from typing import Any
 
 from frontends.telegram.keys import telegram_key
 from handlers.messages import handle_message
+from services.prompt_service import SubmissionResult
 from tests.handler_fakes import CHAT_ID, FakeMessage, FakeSender, make_context, make_update
 
 
@@ -14,11 +15,18 @@ class _RecordingPromptService:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, str]] = []
 
-    async def active_turn_context(self, conversation_id: Any) -> Any:
-        return SimpleNamespace(conversation_id=conversation_id, session_name="default")
-
-    async def execute(self, ctx: Any, prompt_text: str, view: Any) -> None:
-        self.calls.append((ctx.conversation_id, prompt_text))
+    async def submit_active(
+        self,
+        conversation_id: Any,
+        prompt_text: str,
+        view: Any,
+        *,
+        gate: Any = None,
+        handler: str = "submit_active",
+        background: bool = False,
+    ) -> Any:
+        self.calls.append((conversation_id, prompt_text))
+        return SubmissionResult(accepted=True)
 
 
 async def test_telegram_text_handler_mints_the_namespaced_key() -> None:

@@ -339,8 +339,8 @@ class _FixedResolver:
 async def _execute(
     service: PromptService, conversation_id: ConversationKey, text: str = "hola"
 ) -> str:
-    """Capture the active origin context, then execute the turn (Telegram seam)."""
-    ctx = await service.active_turn_context(conversation_id)
+    """Capture the origin context (blank name = active), then execute the turn."""
+    ctx = await service._capture_turn_context(conversation_id, "")
     return await service.execute(ctx, text, _View())
 
 

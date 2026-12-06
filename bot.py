@@ -25,9 +25,11 @@ from telegram.ext import (
     filters,
 )
 
-from api import main as api_main
-from api.config import API_ENABLED, API_HOST, API_LOCK_PATH, API_PORT
 from core_config import (
+    API_ENABLED,
+    API_HOST,
+    API_LOCK_PATH,
+    API_PORT,
     DEFAULT_MODEL,
     EXPLORE_DB,
     OPENAI_API_KEY,
@@ -73,8 +75,6 @@ from handlers.commands import (  # noqa: E402
 from handlers.messages import handle_message, handle_voice  # noqa: E402
 from handlers.permissions import permission_callback  # noqa: E402
 from handlers.sessions import session_command  # noqa: E402
-from opencode.client import query_opencode_db  # noqa: E402
-from persistence.sessions import fetch_opencode_sessions  # noqa: E402
 from services.composition import CoreStack, build_prompt_stack  # noqa: E402
 from services.process_guard import (  # noqa: E402
     SessionStoreLockedError,
@@ -330,10 +330,16 @@ def _start_api(core: CoreStack) -> asyncio.Task[None] | None:
     ``API_ENABLED`` is OFF by default, so with the default configuration this is
     a no-op and PTB behaves exactly as before. When enabled, uvicorn runs as an
     ``asyncio.Task`` on the same loop as the bot (O12, R-RES-01).
+
+    ``api.main`` (which pulls in ``fastapi``/``uvicorn``) is imported LAZILY
+    here, only after the enabled check, so importing ``bot`` with the API off
+    never loads the HTTP stack (R-LAZY-01/02).
     """
     if not API_ENABLED:
         logger.info("Embedded API disabled", extra={"event": "api_disabled"})
         return None
+    from api import main as api_main
+
     logger.info(
         "Starting embedded API on the bot loop",
         extra={"event": "api_start", "host": API_HOST, "port": API_PORT},
@@ -342,9 +348,15 @@ def _start_api(core: CoreStack) -> asyncio.Task[None] | None:
 
 
 async def _stop_api(api_task: asyncio.Task[None] | None) -> None:
-    """Cancel and await the embedded API task on shutdown (task 7.2)."""
+    """Cancel and await the embedded API task on shutdown (task 7.2).
+
+    The import is deferred to match ``_start_api``: a bot that never enabled the
+    API reaches here with ``api_task is None`` and never touches ``api.main``.
+    """
     if api_task is None:
         return
+    from api import main as api_main
+
     await api_main.stop_api(api_task)
     logger.info("Embedded API stopped", extra={"event": "api_stop"})
 
@@ -490,26 +502,20 @@ async def run_bot() -> None:
     logger.info("Connectivity monitor started (check interval: 30s)")
 
     logger.info("Discovering existing OpenCode sessions...")
-    sessions = await fetch_opencode_sessions()
-    logger.info("Found %d existing OpenCode sessions", len(sessions))
-    for s in sessions[:5]:
-        logger.info("  %s | %s | %s", s["id"], s["title"][:50], s["updated"])
+    discovered = await core.session_service.list_discovered()
+    logger.info("Found %d existing OpenCode sessions", len(discovered))
+    for session in discovered[:5]:
+        logger.info(
+            "  %s | %s | %s", session.id, session.title[:50], session.updated
+        )
 
     if EXPLORE_DB:
         logger.info("Exploring OpenCode DB schema...")
         try:
-            tables = await query_opencode_db(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            )
-            logger.info(f"OpenCode DB tables: {[t.get('name', '?') for t in tables]}")
-            for table in tables:
-                tname = table.get("name", "")
-                if tname:
-                    cols = await query_opencode_db(
-                        f"PRAGMA table_info({tname})", allowed_pattern=r"^[a-zA-Z0-9_]+$"
-                    )
-                    col_names = [c.get("name", "?") for c in cols]
-                    logger.info(f"  {tname}: {', '.join(col_names)}")
+            schema = await core.session_service.explore_schema()
+            logger.info(f"OpenCode DB tables: {list(schema)}")
+            for table_name, columns in schema.items():
+                logger.info(f"  {table_name}: {', '.join(columns)}")
         except Exception as e:
             logger.warning(
                 "DB schema exploration failed",

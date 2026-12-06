@@ -66,7 +66,34 @@ Este cambio **no** implementa el follow-on. Cuando se aborde, cubrirá:
 - Cambiar la exposición del engine: permanece en loopback, solo para el bot (**D1**).
 - Persistir el log de eventos entre reinicios (v1 resuelve con `resync`).
 
-## 6. Invariantes que el follow-on debe preservar
+## 6. Endurecimiento hexagonal implementado (`hexagonal-hardening`)
+
+El core ya cumple estos invariantes tras P1–P5, antes de que los frontends
+migren a la API:
+
+- **Pipeline único.** Telegram, la API y Flet entry a `PromptService.submit`
+  (Telegram por `submit_active`, que resuelve la sesión activa y delega). No hay
+  un camino corto por `execute`.
+- **Límite GLOBAL.** `API_MAX_CONCURRENT_TURNS` es un techo **process-wide**
+  compartido por todos los frontends; el límite efectivo es
+  `min(configured, engine.supported_turns)`. El sub-cap por-cliente es opcional
+  (default off) y no reduce el techo global.
+- **API perezosa.** Con `API_ENABLED` apagado, `import bot` no carga
+  `fastapi`/`uvicorn`/`api.*`; el transporte HTTP se importa en `_start_api()`
+  solo cuando se enciende.
+- **Puertos C3.** `SessionService`/`HealthService` reciben
+  `fetch_sessions`/`session_stats`/`invalidate` por inyección;
+  `ActiveTurnsSource` tipa el pull de `/metrics` y `EngineCapacitySource` oculta
+  la lectura de capacidad. Infra se inyecta desde `composition`, nunca se
+  importa en el cuerpo de los servicios.
+
+```
+  Telegram ─▶ submit_active ─┐
+  API /v1  ─▶ submit ────────┼─▶ PromptService.submit ─▶ engine
+  Flet     ─▶ submit ────────┘        (GLOBAL guard + pipeline)
+```
+
+## 7. Invariantes que el follow-on debe preservar
 
 - **Un solo contrato:** los tres frontends hablan la misma `/v1`; no se bifurca por cliente.
 - **Transporte delgado:** sin lógica de negocio en `api/`; cada ruta llama 1:1 a un método de servicio.

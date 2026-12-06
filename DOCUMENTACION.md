@@ -281,7 +281,8 @@ La plantilla comentada es `.env.example`.
 | `BOT_LOG_FILE` | No | `<repo>/bot.log` | Archivo de log rotativo (5 MB, 3 backups). |
 | `EXPLORE_DB` | No | deshabilitado | `1`/`true`/`yes` explora el esquema de `opencode.db` al arrancar. |
 | `OPENCODE_DB_PATH` | No | `$XDG_DATA_HOME/opencode/opencode.db` o `~/.local/share/opencode/opencode.db` | SQLite usado por las lecturas directas de historial (tests e instalaciones a medida). |
-| `API_MAX_CONCURRENT_TURNS` | No | `3` | Turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
+| `API_MAX_CONCURRENT_TURNS` | No | `3` | Límite **GLOBAL del proceso** (compartido por Telegram, API y Flet in-process) de turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
+| `API_PER_CLIENT_MAX_CONCURRENT_TURNS` | No | deshabilitado | Sub-cap **opcional** por cliente (rango `1-8`). Apagado por defecto; si se define, limita a un cliente sin reducir el techo global y rechaza con `concurrency_limit`. |
 | `API_ENGINE_CAPACITY_PATH` | No | `data/engine_capacity.json` | Veredicto del arnés de capacidad del motor; si existe, **capa** el límite. Falta o SKIP = límite intacto. |
 
 Notas:
@@ -577,11 +578,19 @@ GUI muestra un aviso para reintentar en el próximo mensaje.
 
 ### 6.5 Concurrencia entre sesiones (modo server)
 
-P2 enciende turnos realmente paralelos entre sesiones **distintas** de una
-conversación, sin cola ni backlog:
+El motor acepta turnos realmente paralelos entre sesiones **distintas**, sin cola
+ni backlog, bajo una sola política GLOBAL:
 
-- **Límite:** `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`). La **misma**
-  sesión sigue admitiendo un solo turno. Con `cli` el límite efectivo es `1`.
+- **Pipeline único:** Telegram, la API y Flet entran por `PromptService.submit`
+  (Telegram vía `submit_active`, que resuelve la sesión activa y delega). No hay
+  atajo por `execute`; todos heredan reconcile + guard.
+- **Límite GLOBAL:** `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`) es el
+  techo **process-wide**, compartido por todos los clientes y frontends, no por
+  conversación. La **misma** sesión sigue admitiendo un solo turno. Con `cli` el
+  límite efectivo es `1`. El límite efectivo es
+  `min(configured, engine.supported_turns)`.
+- **Sub-cap por-cliente (opcional):** `API_PER_CLIENT_MAX_CONCURRENT_TURNS`
+  (apagado por defecto) limita a un solo cliente sin reducir el techo global.
 - **Rechazo puro:** al exceder el límite o reenviar a la misma sesión, la API
   responde `409 busy` con `reason` (`concurrency_limit` o `session_busy`) y
   `Retry-After`; el turno rechazado **nunca** se ejecuta.
@@ -980,10 +989,11 @@ fallo.
 
 - **Allow-list:** solo chats autorizados; denegación silenciosa con log.
 - **Concurrencia acotada:** la misma sesión admite un solo turno; sesiones
-  distintas hasta `API_MAX_CONCURRENT_TURNS`. El exceso se rechaza con `409`
+  distintas hasta el límite **GLOBAL** `API_MAX_CONCURRENT_TURNS` (process-wide,
+  compartido por todos los frontends). El exceso se rechaza con `409`
   (`session_busy`/`concurrency_limit`) y `Retry-After`, sin cola. Un veredicto de
   capacidad del motor puede degradar el límite efectivo (nunca fingir
-  paralelismo).
+  paralelismo). El sub-cap por-cliente es opcional y está apagado por defecto.
 - **IDs de sesión:** se validan con `^ses_[A-Za-z0-9]+$` antes de consultar la
   DB; el SQL se interpola con escape de comillas (`''`) y la CLI no ofrece
   parámetros bind.

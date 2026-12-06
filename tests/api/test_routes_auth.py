@@ -14,6 +14,7 @@ from api.config import ApiSettings
 from api.errors import ApiError
 from api.routers.pairing import _require_admin
 from api.tokens import TokenStore
+from tests.api.support import fake_core
 
 
 def _build(tmp_path: Path) -> tuple[TestClient, TokenStore]:
@@ -23,7 +24,7 @@ def _build(tmp_path: Path) -> tuple[TestClient, TokenStore]:
         pairing_ttl=300,
     )
     store = TokenStore(settings.tokens_path)
-    app = create_app(object(), settings, token_store=store)  # type: ignore[arg-type]
+    app = create_app(fake_core(), settings, token_store=store)  # type: ignore[arg-type]
     return TestClient(app), store
 
 

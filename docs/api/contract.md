@@ -62,9 +62,16 @@ Los rechazos de concurrencia (`409 busy`) añaden `error.reason` y el encabezado
 ```
 
 - `reason="session_busy"`: la MISMA sesión ya tiene un turno activo.
-- `reason="concurrency_limit"`: se alcanzó el límite de sesiones distintas.
+- `reason="concurrency_limit"`: se alcanzó el límite **GLOBAL** del proceso
+  (`API_MAX_CONCURRENT_TURNS`), compartido por **todos** los clientes y
+  frontends, no un límite por conversación. Con el sub-cap opcional por-cliente
+  habilitado, se reutiliza el mismo `reason`.
 - `Retry-After: 1` es una pista; el cliente reintenta cuando espera cupo. **No**
   hay cola ni backlog: el turno rechazado nunca se ejecuta.
+
+El rechazo por concurrencia es idéntico para cualquier frontend: el límite es
+process-wide y unificado (Telegram, API y Flet in-process comparten el mismo
+techo). La respuesta solo cambia en `reason`, nunca en la forma del envelope.
 
 ### Códigos de estado y mapeo
 
@@ -159,7 +166,7 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 
 - `session` es el handle de la sesión destino. Omitirlo opera sobre la sesión **activa** (compat con clientes que aún no lo envían).
 - `POST /v1/prompts` responde `202` con `status="running"`, `session` (el handle resuelto) y `session_id?` cuando ya se conoce; ejecuta el turno como tarea de fondo que **sobrevive** a la desconexión HTTP.
-- Con `backend="server"` se admiten hasta `max_concurrent_turns` sesiones **distintas** en paralelo. Un prompt en otra sesión con cupo responde `202`; la **misma** sesión responde `409 busy` con `reason="session_busy"`; al exceder el límite responde `409 busy` con `reason="concurrency_limit"`. En ambos casos hay `Retry-After` y **no** se encola. Con `backend="cli"` el límite efectivo es `1` (serial).
+- Con `backend="server"` se admiten hasta `max_concurrent_turns` sesiones **distintas** en paralelo. El techo es **GLOBAL del proceso** (process-wide): lo comparten todos los clientes y los otros frontends in-process, no es un cupo por conversación. Un prompt en otra sesión con cupo responde `202`; la **misma** sesión responde `409 busy` con `reason="session_busy"`; al exceder el límite global responde `409 busy` con `reason="concurrency_limit"`. En ambos casos hay `Retry-After` y **no** se encola. El límite efectivo es `min(API_MAX_CONCURRENT_TURNS, engine.supported_turns)`. Con `backend="cli"` el límite efectivo es `1` (serial).
 - `GET /v1/prompts/state?session=` devuelve el estado de **esa** sesión; sin `session` devuelve el agregado compatible (`busy` booleano).
 - `POST /v1/prompts/cancel {session}` cancela **solo** esa sesión (sin `session`, la activa) y es idempotente.
 - `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
@@ -206,7 +213,11 @@ Escape de path y operaciones prohibidas responden `403 forbidden` (`error.kind =
 
 ### 4.8 Capacidad del motor y degradación
 
-El límite configurado es `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`).
+El límite configurado es `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`);
+es un límite **GLOBAL del proceso** compartido por todos los frontends, no por
+conversación. El knob opcional `API_PER_CLIENT_MAX_CONCURRENT_TURNS` (apagado por
+defecto) añade un sub-cap por cliente sin reducir el techo global y usa el mismo
+`reason="concurrency_limit"`.
 La capacidad real del motor se valida con el arnés SOLO-server
 [`engine-validation.md`](./engine-validation.md), que escribe un veredicto en
 `API_ENGINE_CAPACITY_PATH`. Al arrancar, el bot **capa** el límite al valor

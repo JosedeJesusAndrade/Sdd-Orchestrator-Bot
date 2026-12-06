@@ -15,16 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from core_config import DEFAULT_SESSION_NAME
-from opencode.client import query_opencode_db
-from persistence.sessions import (
-    fetch_opencode_sessions,
-    invalidate_opencode_sessions_cache,
-)
 from services.agent_sessions import (
     InvalidSessionIdError,
     SessionCatalog,
@@ -60,6 +56,13 @@ if TYPE_CHECKING:
 logger = get_module_logger(__name__)
 
 _SESSION_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,30}$")
+
+#: Injected infrastructure seams (C3, R-PORT-01). The defaults below lazy-import
+#: the concrete infra so this module stays import-clean; composition (and tests)
+#: can swap any of them without editing the service (OCP/DIP).
+SessionsFetcher = Callable[[], Awaitable[list[dict[str, Any]]]]
+SessionStats = Callable[[str], Awaitable[dict[str, Any]]]
+CacheInvalidator = Callable[[], None]
 
 
 def is_valid_session_name(name: str) -> bool:
@@ -197,6 +200,63 @@ class InvalidSessionTargetError(ValueError):
         super().__init__(f"Invalid session target: {target!r}")
 
 
+async def _default_fetch_sessions() -> list[dict[str, Any]]:
+    """Default session fetcher; lazy-imports the concrete infra (R-PORT-01)."""
+    from persistence.sessions import fetch_opencode_sessions
+
+    return await fetch_opencode_sessions()
+
+
+def _default_invalidate_sessions_cache() -> None:
+    """Default cache invalidator; lazy-imports the concrete infra (R-PORT-01)."""
+    from persistence.sessions import invalidate_opencode_sessions_cache
+
+    invalidate_opencode_sessions_cache()
+
+
+async def default_session_stats(real_id: str) -> dict[str, Any]:
+    """Query OpenCode's DB for message count / created_at / model.
+
+    Validates ``real_id`` BEFORE any SQL so untrusted input is never
+    interpolated (R-PORT-04). The two queries are unchanged from the previous
+    inline implementation.
+
+    This is the PUBLIC default injected by ``composition`` (R-PORT-01); the
+    private ``_default_session_stats`` name is kept as a thin alias for backward
+    compatibility with existing callers.
+    """
+    from opencode.client import query_opencode_db
+
+    data: dict[str, Any] = {}
+    if not is_valid_real_id(real_id):
+        return data
+
+    msg_rows = await query_opencode_db(
+        f"SELECT COUNT(*) as count FROM message WHERE session_id = '{real_id}'",
+        raise_on_error=True,
+    )
+    if msg_rows:
+        data["message_count"] = msg_rows[0].get("count", "?")
+
+    session_rows = await query_opencode_db(
+        f"SELECT time_created, model FROM session WHERE id = '{real_id}'",
+        raise_on_error=True,
+    )
+    if session_rows:
+        row = session_rows[0]
+        created_at = _ms_to_iso(row.get("time_created"))
+        if created_at:
+            data["created_at"] = created_at
+        model = _normalize_model(row.get("model"))
+        if model:
+            data["model"] = model
+    return data
+
+
+#: Backward-compatible alias for the former private name (kept a thin alias).
+_default_session_stats = default_session_stats
+
+
 class SessionService:
     """Session operations shared by every frontend."""
 
@@ -206,12 +266,21 @@ class SessionService:
         *,
         catalog: SessionCatalog | None = None,
         effective_workdir: EffectiveWorkdir | None = None,
+        fetch_sessions: SessionsFetcher | None = None,
+        session_stats: SessionStats | None = None,
+        invalidate_sessions_cache: CacheInvalidator | None = None,
     ) -> None:
         self._store = session_store
         self._catalog = catalog
         # Injected by ``build_prompt_stack`` so per-session workdir stamps use
         # the SAME resolved path as prompts/history (WD-02).
         self._effective_workdir = effective_workdir
+        # C3 seams (R-PORT-01): defaults preserve today's behavior exactly.
+        self._fetch_sessions: SessionsFetcher = fetch_sessions or _default_fetch_sessions
+        self._session_stats: SessionStats = session_stats or default_session_stats
+        self._invalidate: CacheInvalidator = (
+            invalidate_sessions_cache or _default_invalidate_sessions_cache
+        )
 
     async def get_info(
         self, conversation_id: ConversationKey, name: str | None = None
@@ -292,7 +361,7 @@ class SessionService:
     async def create(self, conversation_id: ConversationKey, name: str) -> SessionInfo:
         """Create a named session and invalidate the discovery cache."""
         session = await self._store.create_session(conversation_id, name)
-        invalidate_opencode_sessions_cache()
+        self._invalidate()
         return session
 
     async def ensure_active(self, conversation_id: ConversationKey) -> SessionInfo:
@@ -378,7 +447,7 @@ class SessionService:
             workdir=workdir,
             last_used=datetime.now(UTC).isoformat(),
         )
-        invalidate_opencode_sessions_cache()
+        self._invalidate()
         return session
 
     async def prune_empty_drafts(self, conversation_id: ConversationKey) -> list[str]:
@@ -432,7 +501,7 @@ class SessionService:
     async def switch(self, conversation_id: ConversationKey, name: str) -> SessionInfo:
         """Switch the active session and invalidate the discovery cache."""
         session = await self._store.switch_session(conversation_id, name)
-        invalidate_opencode_sessions_cache()
+        self._invalidate()
         return session
 
     async def list_with_discovered(self, conversation_id: ConversationKey) -> SessionListSnapshot:
@@ -441,7 +510,7 @@ class SessionService:
         bot_ids = {s.real_id for s in bot_sessions if s.real_id}
 
         try:
-            oc_sessions = await fetch_opencode_sessions()
+            oc_sessions = await self._fetch_sessions()
         except Exception:
             log_exception(
                 "oc_sessions_fetch_failed",
@@ -463,7 +532,7 @@ class SessionService:
 
     async def discover(self, conversation_id: ConversationKey) -> list[DiscoveredSession]:
         """Return every OpenCode session annotated with its adoption status."""
-        oc_sessions = await fetch_opencode_sessions()
+        oc_sessions = await self._fetch_sessions()
         sessions = await self._store.list_sessions(conversation_id)
         adopted_map = {s.real_id: s.name for s in sessions if s.real_id}
 
@@ -486,6 +555,47 @@ class SessionService:
             )
         return discovered
 
+    async def list_discovered(self) -> list[DiscoveredSession]:
+        """Return every OpenCode session, WITHOUT bot adoption annotation.
+
+        A conversation-agnostic discovery seam for startup diagnostics, so the
+        entry point never reaches into ``persistence``/``opencode`` directly
+        (R-LEAK-01 / S7). Adoption status is resolved by :meth:`discover` when a
+        conversation key is available.
+        """
+        oc_sessions = await self._fetch_sessions()
+        return [
+            DiscoveredSession(
+                id=oc["id"],
+                title=oc.get("title", oc["id"][:16]),
+                updated=oc.get("updated", ""),
+            )
+            for oc in oc_sessions
+        ]
+
+    async def explore_schema(self) -> dict[str, list[str]]:
+        """Return the OpenCode DB ``table -> columns`` schema (EXPLORE_DB).
+
+        A diagnostic seam so the entry point keeps no raw ``opencode`` import
+        (S7). Best-effort: the caller decides how to log the result. The table
+        name is constrained to the safe identifier pattern before ``PRAGMA``.
+        """
+        from opencode.client import query_opencode_db
+
+        schema: dict[str, list[str]] = {}
+        tables = await query_opencode_db(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+        )
+        for table in tables:
+            name = table.get("name", "")
+            if not name:
+                continue
+            columns = await query_opencode_db(
+                f"PRAGMA table_info({name})", allowed_pattern=r"^[a-zA-Z0-9_]+$"
+            )
+            schema[name] = [column.get("name", "?") for column in columns]
+        return schema
+
     async def delete(self, conversation_id: ConversationKey, name: str) -> DeleteOutcome:
         """Remove ONLY the bot session record; keep the agent history (SS-03).
 
@@ -497,7 +607,7 @@ class SessionService:
             SessionNotFoundError: when ``name`` does not exist for this key.
         """
         real_id = await self._store.delete_session(conversation_id, name)
-        invalidate_opencode_sessions_cache()
+        self._invalidate()
 
         logger.info(
             "Session deleted (OpenCode history kept)",
@@ -515,31 +625,17 @@ class SessionService:
         )
 
     async def enrich(self, real_id: str | None) -> dict[str, Any]:
-        """Query OpenCode's DB for message count / created_at / model."""
-        data: dict[str, Any] = {}
+        """Query OpenCode's DB for message count / created_at / model.
+
+        Validates the id BEFORE invoking the injected ``session_stats`` callable
+        (R-PORT-04), so an invalid id performs zero queries. The callable's own
+        default also re-validates before SQL as defense in depth.
+        """
         if not real_id or not is_valid_real_id(real_id):
-            return data
+            return {}
 
         try:
-            msg_rows = await query_opencode_db(
-                f"SELECT COUNT(*) as count FROM message WHERE session_id = '{real_id}'",
-                raise_on_error=True,
-            )
-            if msg_rows:
-                data["message_count"] = msg_rows[0].get("count", "?")
-
-            session_rows = await query_opencode_db(
-                f"SELECT time_created, model FROM session WHERE id = '{real_id}'",
-                raise_on_error=True,
-            )
-            if session_rows:
-                row = session_rows[0]
-                created_at = _ms_to_iso(row.get("time_created"))
-                if created_at:
-                    data["created_at"] = created_at
-                model = _normalize_model(row.get("model"))
-                if model:
-                    data["model"] = model
+            return await self._session_stats(real_id)
         except Exception:
             log_exception(
                 "oc_db_enrich_failed",
@@ -547,7 +643,7 @@ class SessionService:
                 level=logging.WARNING,
                 real_id=real_id,
             )
-        return data
+            return {}
 
     async def adopt(self, conversation_id: ConversationKey, real_id: str, name: str) -> None:
         """Adopt an existing OpenCode session under a bot-managed name.
@@ -573,7 +669,7 @@ class SessionService:
                 raise SessionNotDiscoveredError(real_id)
             title = summary.title
         else:
-            oc_sessions = await fetch_opencode_sessions()
+            oc_sessions = await self._fetch_sessions()
             oc_by_id = {s["id"]: s for s in oc_sessions}
 
             if real_id not in oc_by_id:
@@ -606,7 +702,7 @@ class SessionService:
         await self._store.create_session(conversation_id, name)
         await self._store.update_session_id_for(conversation_id, name, real_id)
         await self._store.update_session_title(conversation_id, name, title)
-        invalidate_opencode_sessions_cache()
+        self._invalidate()
 
         logger.info(
             "Session '%s' adopted (%s) for %s",

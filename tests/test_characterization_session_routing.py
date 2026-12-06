@@ -66,6 +66,9 @@ class _FakeSessionService(SessionService):
 
     def bind(self, store: _FakeStore) -> None:
         self._store = cast(SessionStore, store)
+        # The real ``delete`` invalidates the discovery cache; the double skips
+        # ``SessionService.__init__`` so it must provide the C3 seam itself.
+        self._invalidate = lambda: None
 
     async def create(self, conversation_id: Any, name: str) -> SessionInfo:
         self.calls.append(("create", conversation_id, name))
@@ -173,7 +176,7 @@ async def test_switch_without_name_shows_usage() -> None:
 
 
 async def test_delete_dispatches_to_delete(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("services.session_service.invalidate_opencode_sessions_cache", lambda: None)
+    monkeypatch.setattr("persistence.sessions.invalidate_opencode_sessions_cache", lambda: None)
     service = _FakeSessionService()
     store = _FakeStore()
     msg = FakeMessage()
@@ -193,7 +196,7 @@ async def test_delete_keeps_the_opencode_history(monkeypatch: pytest.MonkeyPatch
     pins the new contract: ``DeleteOutcome(opencode_kept=True, opencode_id)``
     and ZERO history-deletion subprocesses.
     """
-    monkeypatch.setattr("services.session_service.invalidate_opencode_sessions_cache", lambda: None)
+    monkeypatch.setattr("persistence.sessions.invalidate_opencode_sessions_cache", lambda: None)
     exec_calls: list[tuple[Any, ...]] = []
 
     async def fake_exec(*args: Any, **kwargs: Any) -> None:

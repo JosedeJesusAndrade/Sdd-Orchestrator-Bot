@@ -26,12 +26,13 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
+from frontends.telegram.busy_copy import copy_for
 from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.container import AppContainer
 from frontends.telegram.keys import telegram_key
 from handlers import authorized
 from handlers._guards import require_chat, require_message, require_text
-from services.prompt_service import PromptAlreadyRunningError
+from locales import get_strings
 from telegram_config import CONTAINER_KEY
 from utils.logging import get_module_logger, log_exception, mask_chat_id
 
@@ -88,18 +89,19 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode=ParseMode.MARKDOWN_V2,
         )
 
-        # Delegate to PromptService via container. Capture the origin context
-        # BEFORE the await so a session switch mid-turn cannot re-attribute it.
+        # Delegate to PromptService via the single pipeline. ``submit_active``
+        # resolves the active session and delegates to ``submit`` (reconcile +
+        # guard + execute), so a session switch mid-turn cannot re-attribute it.
         key = telegram_key(chat_id)
-        ctx = await container.prompt_service.active_turn_context(key)
-        await container.prompt_service.execute(
-            ctx,
+        result = await container.prompt_service.submit_active(
+            key,
             text,
             TelegramChatView(container.message_sender, chat_id),
         )
+        copy = copy_for(result, get_strings())
+        if copy is not None:
+            await progress_msg.edit_text(copy)
 
-    except PromptAlreadyRunningError:
-        await msg.reply_text("\u23f3 Ya hay un prompt en proceso. Usa /cancel para cancelarlo.")
     except Exception as e:
         # Why extra={} here? The bare "%s" formatter above meant we lost the
         # machine-readable event index and any correlated fields (chat_id,
@@ -139,8 +141,10 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle a text prompt: validate, delegate to PromptService.
 
-    Raises PromptAlreadyRunningError if a prompt is already executing.
-    The caller (@authorized decorator) ensures only authorized chats can use this.
+    The prompt goes through ``submit_active`` -> ``submit`` (reconcile + guard +
+    execute); a busy/limit rejection is reported from the ``SubmissionResult``
+    reason. The caller (@authorized decorator) ensures only authorized chats can
+    use this.
     """
     chat_id = require_chat(update).id
     msg = require_message(update)
@@ -150,13 +154,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not prompt:
         return
 
-    try:
-        key = telegram_key(chat_id)
-        ctx = await container.prompt_service.active_turn_context(key)
-        await container.prompt_service.execute(
-            ctx,
-            prompt,
-            TelegramChatView(container.message_sender, chat_id),
-        )
-    except PromptAlreadyRunningError:
-        await msg.reply_text("\u23f3 Ya hay un prompt en proceso. Usa /cancel para cancelarlo.")
+    key = telegram_key(chat_id)
+    result = await container.prompt_service.submit_active(
+        key,
+        prompt,
+        TelegramChatView(container.message_sender, chat_id),
+    )
+    copy = copy_for(result, get_strings())
+    if copy is not None:
+        await msg.reply_text(copy)

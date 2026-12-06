@@ -46,6 +46,10 @@ def _core(engine_healthy: bool) -> Any:
         server_client=FakeServerClient(engine_healthy),
         session_store=FakeSessionStore(),
         health_service=FakeHealthService(),
+        prompt_service=SimpleNamespace(total_active_turns=lambda: 0),
+        backend="server",
+        parallel_enabled=True,
+        max_concurrent_turns=3,
     )
 
 

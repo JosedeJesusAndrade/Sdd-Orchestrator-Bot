@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends
 from api.deps import ClientIdentity, get_core, require_client
 from api.schemas import StatusSnapshotOut
 from services.composition import CoreStack
+from services.ports import ConcurrencyStatusSource
 
 router = APIRouter()
 
@@ -20,16 +21,15 @@ async def get_status(
 ) -> StatusSnapshotOut:
     """Return the on-demand status snapshot for the authenticated conversation.
 
-    The capacity fields reflect the EFFECTIVE policy (R-CLI-02): ``backend``
-    comes from the core stack, ``parallel``/``max_concurrent_turns`` from the
-    active ``PromptService`` (``server`` honors the configured limit, ``cli`` is
-    serial with limit 1). Fakes without these attributes fall back to the safe
-    ``server``/``True``/``3`` defaults.
+    The capacity fields reflect the EFFECTIVE policy (R-CLI-02 / R-LIMIT-05):
+    ``backend``, ``parallel`` and ``max_concurrent_turns`` are read through the
+    narrow :class:`ConcurrencyStatusSource` port (satisfied structurally by
+    ``CoreStack``) instead of duck-typing with ``getattr``.
     """
     snapshot = await core.status_service.snapshot(identity.cid)
     out = StatusSnapshotOut.from_core(snapshot)
-    out.backend = str(getattr(core, "backend", "server"))
-    service = getattr(core, "prompt_service", None)
-    out.parallel = bool(getattr(service, "parallel_enabled", True))
-    out.max_concurrent_turns = int(getattr(service, "max_concurrent_turns", 3))
+    capacity: ConcurrencyStatusSource = core
+    out.backend = capacity.backend
+    out.parallel = capacity.parallel_enabled
+    out.max_concurrent_turns = capacity.max_concurrent_turns
     return out

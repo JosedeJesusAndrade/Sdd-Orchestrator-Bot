@@ -144,12 +144,12 @@ def _service(store: FakeStore) -> SessionService:
 
 @pytest.fixture(autouse=True)
 def _no_side_effects(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("services.session_service.invalidate_opencode_sessions_cache", lambda: None)
+    monkeypatch.setattr("persistence.sessions.invalidate_opencode_sessions_cache", lambda: None)
 
     async def empty_fetch() -> list[dict[str, Any]]:
         return []
 
-    monkeypatch.setattr("services.session_service.fetch_opencode_sessions", empty_fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", empty_fetch)
 
 
 async def test_dispatch_new_creates_and_returns_the_session() -> None:
@@ -259,7 +259,7 @@ async def test_dispatch_adopt_returns_the_adopted_name(
     async def fetch() -> list[dict[str, Any]]:
         return [{"id": "ses_abc", "title": "Adopted"}]
 
-    monkeypatch.setattr("services.session_service.fetch_opencode_sessions", fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", fetch)
 
     outcome = await _service(store).dispatch(
         conv(42), SessionCommand(SessionCommandKind.ADOPT, "friendly", "ses_abc")

@@ -35,7 +35,8 @@ ALLOWED_SERVICES: dict[str, set[str]] = {
     "settings.py": {"settings_service"},
     # Phase 8 observability routers (transport-only; helpers take the core).
     "health.py": set(),
-    "metrics.py": set(),
+    # /metrics pulls the active-turn gauge via the ActiveTurnsSource port.
+    "metrics.py": {"prompt_service"},
 }
 
 #: Modules a router must never import (transport-only, frontend/engine-free).

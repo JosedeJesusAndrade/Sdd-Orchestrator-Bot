@@ -24,7 +24,7 @@ from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.keys import telegram_key
 from handlers import messages
 from services import transcription_service
-from services.prompt_service import PromptAlreadyRunningError
+from services.prompt_service import SubmissionResult
 from services.transcription_service import TranscriptionService, WhisperTranscriber
 from tests.handler_fakes import (
     CHAT_ID,
@@ -219,17 +219,31 @@ class _FakeVoice:
 
 
 class _FakePromptService:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self,
+        error: Exception | None = None,
+        result: Any = None,
+    ) -> None:
         self.calls: list[tuple[Any, str, Any]] = []
         self._error = error
+        self._result = result
 
-    async def active_turn_context(self, conversation_id: Any) -> Any:
-        return SimpleNamespace(conversation_id=conversation_id, session_name="default")
-
-    async def execute(self, ctx: Any, prompt_text: str, view: Any) -> None:
-        self.calls.append((ctx.conversation_id, prompt_text, view))
+    async def submit_active(
+        self,
+        conversation_id: Any,
+        prompt_text: str,
+        view: Any,
+        *,
+        gate: Any = None,
+        handler: str = "submit_active",
+        background: bool = False,
+    ) -> Any:
+        self.calls.append((conversation_id, prompt_text, view))
         if self._error is not None:
             raise self._error
+        if self._result is not None:
+            return self._result
+        return SubmissionResult(accepted=True)
 
 
 class _FakeTranscriptionService:
@@ -303,12 +317,14 @@ async def test_voice_busy_prompt_reports_and_logs(
     monkeypatch: pytest.MonkeyPatch, logger: _FakeLogger
 ) -> None:
     msg = _voice_message(2)
-    service = _FakePromptService(error=PromptAlreadyRunningError())
+    service = _FakePromptService(
+        result=SubmissionResult(accepted=False, busy=True, reason="session_busy")
+    )
     transcription = _FakeTranscriptionService("hola")
 
     await messages.handle_voice(make_update(msg), make_context(_container(service, transcription)))
 
-    assert any("Ya hay un prompt en proceso" in text for text in msg.reply_texts)
+    assert any("Ya hay un prompt en proceso" in text for text in msg.edit_texts)
 
 
 async def test_voice_generic_error_reports_and_logs(

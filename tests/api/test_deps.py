@@ -15,10 +15,11 @@ from api.app import create_app
 from api.config import ApiSettings
 from api.deps import get_broker, get_core, get_settings
 from api.sse import EventBroker
+from tests.api.support import fake_core
 
 
 def _build() -> tuple[TestClient, object, ApiSettings]:
-    core = object()
+    core = fake_core()
     settings = ApiSettings.from_config()
     app = create_app(core, settings)  # type: ignore[arg-type]
 
@@ -58,7 +59,7 @@ def test_get_broker_returns_app_broker() -> None:
 
 
 def test_create_app_installs_event_broker() -> None:
-    app = create_app(object(), ApiSettings.from_config())  # type: ignore[arg-type]
+    app = create_app(fake_core(), ApiSettings.from_config())  # type: ignore[arg-type]
     assert isinstance(app.state.broker, EventBroker)
 
 

@@ -14,6 +14,7 @@ from api.app import create_app
 from api.config import ApiSettings
 from api.deps import ClientIdentity, require_client, require_client_sse
 from api.tokens import TokenStore
+from tests.api.support import fake_core
 from utils.logging import client_id_var
 
 
@@ -24,7 +25,7 @@ def _build(tmp_path: Path, *, allow_query_token: bool = False) -> tuple[TestClie
         sse_allow_query_token=allow_query_token,
     )
     store = TokenStore(settings.tokens_path)
-    app = create_app(object(), settings, token_store=store)  # type: ignore[arg-type]
+    app = create_app(fake_core(), settings, token_store=store)  # type: ignore[arg-type]
 
     @app.get("/probe/whoami")
     async def whoami(
@@ -136,7 +137,7 @@ def test_sse_bearer_header_works_even_without_query_token(tmp_path: Path) -> Non
 
 
 def test_pairing_router_mounted_under_v1() -> None:
-    app = create_app(object())  # type: ignore[arg-type]
+    app = create_app(fake_core())  # type: ignore[arg-type]
     paths = app.openapi()["paths"]
     assert "/v1/pairing/code" in paths
     assert "/v1/pairing/exchange" in paths

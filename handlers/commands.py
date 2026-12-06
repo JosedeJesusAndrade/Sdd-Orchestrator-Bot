@@ -18,13 +18,13 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from core_config import DEFAULT_SESSION_NAME, resolve_model
+from frontends.telegram.busy_copy import copy_for
 from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.container import AppContainer
 from frontends.telegram.keys import telegram_key
 from handlers import authorized
 from handlers._guards import require_chat, require_message
 from locales import get_strings
-from services.prompt_service import PromptAlreadyRunningError
 from services.settings_service import (
     InvalidProviderError,
     InvalidSettingValueError,
@@ -209,8 +209,8 @@ async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     container = _get_container(context)
     strings = get_strings()
 
-    ctx = await container.prompt_service.active_turn_context(key)
-    session_name = ctx.session_name
+    active = await container.session_store.get_active_session(key)
+    session_name = active.name if active else DEFAULT_SESSION_NAME
 
     if not container.prompt_service.is_running(key, session_name):
         await msg.reply_text(strings.CANCEL_NO_PROMPT)
@@ -244,15 +244,14 @@ async def open_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await msg.reply_text(strings.OPEN_USAGE)
         return
 
-    try:
-        ctx = await container.prompt_service.active_turn_context(key)
-        await container.prompt_service.execute(
-            ctx,
-            prompt,
-            TelegramChatView(container.message_sender, chat_id),
-        )
-    except PromptAlreadyRunningError:
-        await msg.reply_text(strings.OPEN_BUSY)
+    result = await container.prompt_service.submit_active(
+        key,
+        prompt,
+        TelegramChatView(container.message_sender, chat_id),
+    )
+    copy = copy_for(result, strings)
+    if copy is not None:
+        await msg.reply_text(copy)
 
 
 @authorized

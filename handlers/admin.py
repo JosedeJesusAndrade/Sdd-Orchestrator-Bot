@@ -14,12 +14,10 @@ from typing import cast
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from core_config import DEFAULT_SESSION_NAME
 from frontends.telegram.container import AppContainer
 from frontends.telegram.keys import telegram_key
 from handlers import authorized
 from handlers._guards import require_chat, require_message
-from persistence.sessions import fetch_opencode_sessions, load_session_map_safe
 from telegram_config import CONTAINER_KEY
 from utils.logging import get_module_logger, log_exception
 
@@ -64,37 +62,43 @@ async def session_preview_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Debug: show raw session state from both sessions.json and OpenCode."""
+    """Debug: show session state from the core services (no infra imports).
+
+    Both blocks are resolved through the container: the bot sessions come from
+    ``session_service.list_with_discovered`` (+ the active pointer from
+    ``session_store``) and the raw OpenCode rows from ``session_service.discover``.
+    The handler never imports ``persistence``/``opencode`` directly (R-LEAK-01).
+    """
     chat_id = require_chat(update).id
     container = _get_container(context)
+    key = telegram_key(chat_id)
 
-    smap = await load_session_map_safe()
-    chat_sessions = smap.get(str(telegram_key(chat_id)), {})
+    snapshot = await container.session_service.list_with_discovered(key)
+    active = await container.session_store.get_active_session(key)
+    active_name = active.name if active is not None else None
 
     lines = ["\U0001f4cb *Sesiones del Bot*"]
 
-    if chat_sessions.get("sessions"):
-        active_name = chat_sessions.get("active", DEFAULT_SESSION_NAME)
-        for name, info in chat_sessions["sessions"].items():
-            marker = "\U0001f7e2" if name == active_name else "\u26aa"
-            oc_id = info.get("id", "?")[:20] + "..."
+    if snapshot.sessions:
+        for session in snapshot.sessions:
+            marker = (
+                "\U0001f7e2"
+                if (session.is_active or session.name == active_name)
+                else "\u26aa"
+            )
+            oc_id = (session.real_id or "?")[:20] + "..."
             lines.append(
-                "{} *{}* → `{}` (prompts: {})".format(
-                    marker,
-                    name,
-                    oc_id,
-                    info.get("prompt_count", 0),
-                )
+                f"{marker} *{session.name}* \u2192 `{oc_id}` (prompts: {session.prompt_count})"
             )
     else:
-        lines.append("\u26aa No hay sesiones mapeadas aún")
+        lines.append("\u26aa No hay sesiones mapeadas a\u00fan")
 
     lines.append("")
     lines.append("\U0001f4cb *Sesiones OpenCode (raw)*")
     try:
-        raw = await fetch_opencode_sessions()
-        for s in raw[:10]:
-            lines.append("\u2022 `{}...` {}".format(s["id"][:20], s["title"][:40]))
+        discovered = await container.session_service.discover(key)
+        for oc_session in discovered[:10]:
+            lines.append(f"\u2022 `{oc_session.id[:20]}...` {oc_session.title[:40]}")
     except Exception as e:
         log_exception(
             "session_preview_fetch_error",

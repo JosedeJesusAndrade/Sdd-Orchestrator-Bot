@@ -24,6 +24,7 @@ from services.settings_service import (
     UnknownSettingError,
 )
 from services.workdir_failures import WorkdirFailure, WorkdirFailureKind
+from tests.api.support import fake_core
 
 
 def _assert(error: ApiError, status: int, code: str, kind: str) -> None:
@@ -117,7 +118,7 @@ def test_api_error_is_passthrough() -> None:
 
 
 def _client() -> TestClient:
-    app = create_app(object())  # type: ignore[arg-type]
+    app = create_app(fake_core())  # type: ignore[arg-type]
 
     @app.get("/boom")
     async def boom() -> None:

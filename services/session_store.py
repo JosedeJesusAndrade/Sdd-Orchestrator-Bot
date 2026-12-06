@@ -1,16 +1,13 @@
-"""SessionStore: clean, typed API wrapping persistence/sessions.py.
+"""SessionStore: typed, async-safe session state that owns its JSON I/O.
 
-This is the SINGLE SOURCE OF TRUTH for session state in the bot.
-It replaces:
-  - 5 global dicts in handlers/__init__.py (active_sessions, current_model, ...)
-  - Direct JSON read/write in 3+ handler modules
-  - Ad-hoc sync logic scattered across the codebase
+This is the SINGLE SOURCE OF TRUTH for bot session state.
 
-Architecture rationale:
-  The persistence/sessions.py module is a low-level data access layer
-  (load/save JSON, TTL cache, atomic writes). SessionStore is the
-  SERVICE layer — it adds domain logic (validation, error types, typed
-  return values via SessionInfo) while leaning on the DAL for storage.
+Storage model:
+  ``SessionStore`` reads and writes the sessions JSON file DIRECTLY. It owns
+  the whole I/O path: atomic ``.tmp`` -> replace writes (``_write_payload``), a
+  2 s TTL read cache and an ``asyncio.Lock`` around mutations. It does NOT wrap
+  ``persistence/sessions.py`` and does not import it; the module of the same
+  name is a separate low-level reader used only for OpenCode discovery.
 
   Why a class instead of more module-level functions?
     - Stateful: TTL cache + asyncio.Lock need an owning context
@@ -155,7 +152,7 @@ class SessionStorePort(Protocol):
 class SessionStore:
     """Typed, async-safe session state management.
 
-    Wraps a JSON file on disk with:
+    Owns a JSON file on disk with:
       - asyncio.Lock for concurrent access safety
       - TTL cache (2 s) to avoid re-reading the file on every handler call
       - Atomic writes (write to .tmp → replace) for crash safety

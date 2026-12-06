@@ -33,7 +33,13 @@ class PrivateOnlyHealth:
 
 
 def _core(health_service: Any) -> Any:
-    return SimpleNamespace(start_time=time.time() - 5, health_service=health_service)
+    return SimpleNamespace(
+        start_time=time.time() - 5,
+        health_service=health_service,
+        backend="server",
+        parallel_enabled=True,
+        max_concurrent_turns=3,
+    )
 
 
 def _build(tmp_path: Path, core: Any) -> TestClient:

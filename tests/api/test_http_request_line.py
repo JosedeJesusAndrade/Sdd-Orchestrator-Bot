@@ -20,6 +20,7 @@ from api.app import create_app
 from api.config import ApiSettings
 from api.deps import ClientIdentity, require_client
 from api.tokens import TokenStore
+from tests.api.support import fake_core
 from utils.logging import mask_conversation_key
 
 _LOGGER = "opencode_bot.api.middleware"
@@ -28,7 +29,7 @@ _LOGGER = "opencode_bot.api.middleware"
 def _build(tmp_path: Path) -> tuple[TestClient, TokenStore]:
     settings = replace(ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db"))
     store = TokenStore(settings.tokens_path)
-    app = create_app(object(), settings, token_store=store)  # type: ignore[arg-type]
+    app = create_app(fake_core(), settings, token_store=store)  # type: ignore[arg-type]
 
     @app.get("/probe/open")
     async def open_route() -> dict[str, bool]:

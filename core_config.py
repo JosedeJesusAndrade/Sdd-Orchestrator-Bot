@@ -371,6 +371,40 @@ def normalize_max_concurrent_turns(value: object) -> int:
     )
 
 
+def normalize_per_client_max_turns(value: object) -> int | None:
+    """Normalize the OPTIONAL per-client sub-cap (R-LIMIT-06).
+
+    Unset (``None``) or blank/whitespace means the sub-cap is DISABLED and the
+    result is ``None``. A valid value is an int in ``[1, 8]`` (the same bounds as
+    the global limit). Symmetric with :func:`normalize_max_concurrent_turns`, any
+    other value — ``0``, an out-of-range int, a bool, or an unparseable string —
+    is treated as "off" (``None``) and logs a WARN, rather than silently enabling
+    a degenerate cap. Never raises (no fail-fast).
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        _warn_invalid_env("API_PER_CLIENT_MAX_CONCURRENT_TURNS", value, None)
+        return None
+    if isinstance(value, int):
+        if MIN_CONCURRENT_TURNS <= value <= MAX_CONCURRENT_TURNS_CAP:
+            return value
+        _warn_invalid_env("API_PER_CLIENT_MAX_CONCURRENT_TURNS", value, None)
+        return None
+    text = str(value).strip()
+    if text == "":
+        return None
+    try:
+        parsed = int(text)
+    except (TypeError, ValueError):
+        _warn_invalid_env("API_PER_CLIENT_MAX_CONCURRENT_TURNS", value, None)
+        return None
+    if MIN_CONCURRENT_TURNS <= parsed <= MAX_CONCURRENT_TURNS_CAP:
+        return parsed
+    _warn_invalid_env("API_PER_CLIENT_MAX_CONCURRENT_TURNS", value, None)
+    return None
+
+
 #: Master switch for the HTTP/SSE API. OFF by default (opt-in).
 API_ENABLED = _flag(os.getenv("API_ENABLED", ""))
 #: Bind address. Loopback by default; TLS terminates at a reverse proxy.
@@ -390,6 +424,14 @@ API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)
 #: ``server`` uses this limit; ``cli`` is serial (effective 1) regardless.
 API_MAX_CONCURRENT_TURNS = normalize_max_concurrent_turns(
     os.getenv("API_MAX_CONCURRENT_TURNS")
+)
+#: OPTIONAL per-client sub-cap on top of the GLOBAL limit (R-LIMIT-06).
+#: Unset/empty = feature OFF (``None``). A valid value is 1-8; an out-of-range or
+#: unparseable value is also OFF (``None``) with a WARN (symmetric with the global
+#: default rule). When enabled it limits a single client without shrinking the
+#: global ceiling.
+API_PER_CLIENT_MAX_CONCURRENT_TURNS = normalize_per_client_max_turns(
+    os.getenv("API_PER_CLIENT_MAX_CONCURRENT_TURNS")
 )
 #: Path to the engine-capacity verdict written by ``scripts/engine_validation.py``
 #: (R-ENGINE-02). Relative paths resolve against the repository root. A missing

@@ -101,6 +101,37 @@ El límite no es una convención social: se comprueba en
 - No hay shims de compatibilidad permanentes en `services/`. Los módulos viejos
   se movieron y se actualizaron todas las importaciones de forma atómica.
 
+## Actualización — endurecimiento hexagonal (`hexagonal-hardening`)
+
+Este ADR sigue vigente. El cambio `hexagonal-hardening` (P1–P5) profundiza la
+misma frontera sin añadir capas nuevas:
+
+1. **Pipeline único.** Todos los frontends entran por `PromptService.submit`
+   (Telegram vía el seam `submit_active`, que solo resuelve la sesión activa y
+   delega). `execute` deja de ser un atajo público; el seam histórico
+   `active_turn_context` se eliminó sin alias. Una sola política de captura →
+   authorize → reconcile → guard → execute.
+2. **Límite GLOBAL de concurrencia (N1).** `API_MAX_CONCURRENT_TURNS` es ahora el
+   techo **process-wide** (compartido por Telegram, API y Flet in-process), no
+   por `ConversationKey`. El conteo es la unión
+   `_running ∪ _server_busy(true) ∪ _reserved`; el límite efectivo es
+   `min(configured, engine.supported_turns)`. El sub-cap por-cliente
+   (`API_PER_CLIENT_MAX_CONCURRENT_TURNS`) es opcional y está apagado por
+   defecto. Supera la semántica per-conversación de `parallel-session-turns`.
+3. **API perezosa.** El entry `bot.py` lee los knobs de `core_config` y difiere
+   `import api.main` a `_start_api()`; con `API_ENABLED` apagado, `import bot` no
+   arrastra `fastapi`/`uvicorn` ni `api.*` (probe en subproceso).
+4. **Callables C3 + puertos (sin over-abstraction).** `SessionService` y
+   `HealthService` reciben `fetch_sessions`/`session_stats`/`invalidate` por
+   inyección (defaults = implementación actual, con import diferido de infra).
+   `services/ports.py::ActiveTurnsSource` tipa el pull de `/metrics`;
+   `EngineCapacitySource` (síncrono) oculta la lectura del JSON de capacidad. Los
+   adapters dependen de la capacidad, no de la clase concreta (DIP), y un nuevo
+   adapter se inyecta sin editar los servicios (OCP).
+
+El límite de importación no cambia: `services/**` sigue sin importar
+`telegram`/`flet`/`frontends`/`api`/`fastapi`/`uvicorn`, ahora comprobado por AST.
+
 ## Alternativas consideradas
 
 1. **Core como librería embebida en cada frontend (rechazada).** Cada frontend

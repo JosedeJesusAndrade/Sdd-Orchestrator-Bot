@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.import_scan import find_import_offenders
 from tests.seam_support import probe_import
 
 _SERVICES_DIR = Path(__file__).resolve().parent.parent / "services"
@@ -40,20 +41,8 @@ def test_core_modules_are_ptb_free() -> None:
         assert loaded == set(), f"{module} imported {sorted(loaded)}"
 
 
-def test_services_package_imports_no_telegram_flet_or_frontends() -> None:
-    forbidden = (
-        "import telegram",
-        "from telegram",
-        "import flet",
-        "from flet",
-        "import frontends",
-        "from frontends",
-    )
-    offenders: list[str] = []
-    for path in sorted(_SERVICES_DIR.rglob("*.py")):
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith(forbidden):
-                offenders.append(f"{path}:{lineno}: {stripped}")
+def test_services_package_imports_no_frontends_or_transport() -> None:
+    forbidden = {"telegram", "flet", "frontends", "api", "fastapi", "uvicorn"}
+    offenders = find_import_offenders(_SERVICES_DIR, forbidden)
 
     assert offenders == [], "services/ must stay frontend-agnostic:\n" + "\n".join(offenders)

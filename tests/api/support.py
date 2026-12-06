@@ -56,5 +56,17 @@ def auth(token: str) -> dict[str, str]:
 
 
 def fake_core(**services: object) -> SimpleNamespace:
-    """Build a fake core graph from arbitrary service doubles."""
+    """Build a fake core graph from arbitrary service doubles.
+
+    The capacity surface consumed by ``create_app``/``/status`` is exposed on
+    the core itself (``ConcurrencyStatusSource``); mirror it from a supplied
+    ``prompt_service`` double when the test does not set it explicitly, so the
+    fakes keep satisfying the typed port.
+    """
+    prompt_service = services.get("prompt_service")
+    services.setdefault("backend", "server")
+    services.setdefault("parallel_enabled", getattr(prompt_service, "parallel_enabled", True))
+    services.setdefault(
+        "max_concurrent_turns", getattr(prompt_service, "max_concurrent_turns", 3)
+    )
     return SimpleNamespace(**services)

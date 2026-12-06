@@ -18,7 +18,12 @@ import pytest
 
 from services.chat_view import ConversationKey
 from services.effective_workdir import WorkdirResolution, WorkdirSource
-from services.prompt_service import PromptService, SessionTurnKey, TurnContext
+from services.prompt_service import (
+    PromptService,
+    SessionTurnKey,
+    SubmissionResult,
+    TurnContext,
+)
 from services.session_store import SessionInfo, SessionNotFoundError
 from tests.conversation_keys import conv
 
@@ -195,13 +200,14 @@ async def test_running_sessions_isolates_per_session() -> None:
     assert service.any_running(conv(3)) is False
 
 
-async def test_concurrency_guard_is_per_client_and_per_session() -> None:
+async def test_concurrency_guard_is_global_and_per_session() -> None:
     cid = conv(1)
     service = _service(_Store())  # default limit is 1 (serial)
     service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
 
     # Same session is always ``session_busy``; a DISTINCT session at the limit
-    # (default 1) is ``concurrency_limit``; another client is unaffected.
+    # (default 1) is ``concurrency_limit``. The ceiling is GLOBAL, so a session
+    # of ANOTHER client is also limited now (P1b / R-LIMIT-01).
     assert (
         service._concurrency_guard(cid, SessionTurnKey(cid, "chat-1"))
         == "session_busy"
@@ -210,7 +216,11 @@ async def test_concurrency_guard_is_per_client_and_per_session() -> None:
         service._concurrency_guard(cid, SessionTurnKey(cid, "chat-2"))
         == "concurrency_limit"
     )
-    assert service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-1")) is None
+    assert (
+        service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-1"))
+        == "concurrency_limit"
+    )
+    # The per-client VIEWS stay scoped to their own conversation.
     assert service.active_turns(cid) == 1
     assert service.active_keys(cid) == {SessionTurnKey(cid, "chat-1")}
     assert service.active_keys(conv(2)) == set()
@@ -390,12 +400,70 @@ async def test_capture_blank_name_falls_back_to_active() -> None:
     assert ctx.real_id == "ses_1"
 
 
-async def test_active_turn_context_resolves_the_active_session() -> None:
-    """Telegram seam: the ACTIVE handle is captured explicitly and still works."""
+async def test_submit_active_resolves_the_active_session_and_delegates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Telegram seam: the ACTIVE handle is resolved and passed to ``submit``."""
     store = _Store([_session("chat-2", "ses_2")])
     service = _service(store)
+    captured: dict[str, Any] = {}
 
-    ctx = await service.active_turn_context(conv(1))
+    async def fake_submit(
+        conversation_id: ConversationKey,
+        session_name: str,
+        prompt_text: str,
+        view: Any,
+        *,
+        gate: Any = None,
+        handler: str = "submit",
+        background: bool = False,
+        turn_id: str | None = None,
+    ) -> SubmissionResult:
+        captured.update(
+            conversation_id=conversation_id,
+            session_name=session_name,
+            prompt_text=prompt_text,
+            view=view,
+            handler=handler,
+        )
+        return SubmissionResult(accepted=True)
 
-    assert ctx.session_name == "chat-2"
-    assert ctx.real_id == "ses_2"
+    monkeypatch.setattr(service, "submit", fake_submit)
+    view = object()
+
+    result = await service.submit_active(conv(1), "hola", view)  # type: ignore[arg-type]
+
+    assert result.accepted is True
+    assert captured["session_name"] == "chat-2"
+    assert captured["prompt_text"] == "hola"
+    assert captured["view"] is view
+    assert captured["handler"] == "submit_active"
+
+
+async def test_submit_active_passes_blank_name_without_active_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No active session -> blank name, which ``submit`` bootstraps to default."""
+    store = _Store([])
+    service = _service(store)
+    captured: dict[str, Any] = {}
+
+    async def fake_submit(
+        conversation_id: ConversationKey,
+        session_name: str,
+        prompt_text: str,
+        view: Any,
+        *,
+        gate: Any = None,
+        handler: str = "submit",
+        background: bool = False,
+        turn_id: str | None = None,
+    ) -> SubmissionResult:
+        captured["session_name"] = session_name
+        return SubmissionResult(accepted=True)
+
+    monkeypatch.setattr(service, "submit", fake_submit)
+
+    await service.submit_active(conv(1), "hola", object())  # type: ignore[arg-type]
+
+    assert captured["session_name"] == ""

@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from services.health_service import HealthService
+from services.health_service import HealthService, _default_fetch_sessions
 from services.session_store import SessionStore
 from tests.conversation_keys import conv
 
@@ -61,7 +61,7 @@ def _fixed_clock_and_no_oc_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_sessions() -> list[dict[str, Any]]:
         return []
 
-    monkeypatch.setattr("services.health_service.fetch_opencode_sessions", no_sessions)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", no_sessions)
 
 
 def _write_version(tmp_path: Path, content: str) -> None:
@@ -160,7 +160,7 @@ async def test_oc_session_count_reflects_fetch(monkeypatch: pytest.MonkeyPatch) 
     async def fake_fetch() -> list[dict[str, Any]]:
         return [{"id": "ses_1"}, {"id": "ses_2"}]
 
-    monkeypatch.setattr("services.health_service.fetch_opencode_sessions", fake_fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", fake_fetch)
 
     snapshot = await _service().snapshot(conv(1))
 
@@ -173,7 +173,7 @@ async def test_oc_session_count_falls_back_to_none_on_error(
     async def fake_fetch() -> list[dict[str, Any]]:
         raise RuntimeError("opencode missing")
 
-    monkeypatch.setattr("services.health_service.fetch_opencode_sessions", fake_fetch)
+    monkeypatch.setattr("persistence.sessions.fetch_opencode_sessions", fake_fetch)
 
     snapshot = await _service().snapshot(conv(1))
 
@@ -190,3 +190,27 @@ async def test_workdir_and_model_are_read_from_the_store() -> None:
 
     assert snapshot.workdir == "C:/project"
     assert snapshot.model == "deepseek/deepseek-flash"
+
+
+# ── Injected fetch_sessions (R-PORT-01, T5.7) ─────────────────────────
+
+
+async def test_injected_fetch_sessions_is_used() -> None:
+    calls: list[bool] = []
+
+    async def fetch() -> list[dict[str, Any]]:
+        calls.append(True)
+        return [{"id": "ses_1"}, {"id": "ses_2"}, {"id": "ses_3"}]
+
+    service = HealthService(cast(SessionStore, FakeStore()), 900.0, fetch_sessions=fetch)
+
+    snapshot = await service.snapshot(conv(1))
+
+    assert snapshot.oc_session_count == 3
+    assert calls == [True]
+
+
+def test_default_fetch_sessions_is_wired_when_not_injected() -> None:
+    service = HealthService(cast(SessionStore, FakeStore()), 900.0)
+
+    assert service._fetch_sessions is _default_fetch_sessions

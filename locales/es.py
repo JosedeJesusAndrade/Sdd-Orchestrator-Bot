@@ -19,6 +19,12 @@ CANCEL_NO_PROMPT = "No hay ning\u00fan prompt en ejecuci\u00f3n."
 CANCEL_DONE = "\u274c Prompt cancelado."
 OPEN_USAGE = "Uso: /open `<prompt>`"
 OPEN_BUSY = "\u23f3 Ya hay un prompt en proceso. Us\u00e1 /cancel para cancelarlo."
+CONCURRENCY_LIMIT = (
+    "\u23f3 Se alcanz\u00f3 el l\u00edmite de turnos concurrentes. Espera a que "
+    "termine otro prompt o ajusta API_MAX_CONCURRENT_TURNS (l\u00edmite global) "
+    "o API_PER_CLIENT_MAX_CONCURRENT_TURNS (sub-l\u00edmite por cliente)."
+)
+PROMPT_DENIED = "\u26d4 No tienes permiso para realizar esta acci\u00f3n."
 SESSION_USAGE = "Uso: /session `[new|list|switch|delete|info|discover|adopt]` `[nombre]`"
 SESSION_NEW_USAGE = "Uso: /session new `<nombre>`"
 SESSION_SWITCH_USAGE = "Uso: /session switch `<nombre>`"

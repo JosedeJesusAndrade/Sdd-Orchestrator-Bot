@@ -25,8 +25,10 @@ def test_import_api_without_flet_available() -> None:
     script = (
         _BLOCKER
         + "import api\n"
+        + "from types import SimpleNamespace\n"
         + "from api.app import create_app\n"
-        + "app = create_app(object())\n"
+        + "core = SimpleNamespace(backend='server', parallel_enabled=True, max_concurrent_turns=3)\n"
+        + "app = create_app(core)\n"
         + "print(type(app).__name__)\n"
         + "print('flet' in sys.modules)\n"
     )
