@@ -88,7 +88,11 @@ class ServerLifecycle(Protocol):
 
 
 class WarmUpLifecycle(Protocol):
-    """Minimal contract for an eager GUI warm-up (no supervisor)."""
+    """Minimal contract for an optional server warm-up (no supervisor).
+
+    A core owner (``api_main.py`` / ``bot.py``) may pre-start the shared
+    OpenCode server through this seam; it is not driven by the Flet client.
+    """
 
     async def ensure_running(self, *, directory: str | Path | None = None) -> None: ...
 
@@ -98,11 +102,13 @@ async def warm_up_server(
     *,
     directory: str | Path | None = None,
 ) -> bool:
-    """Bring the shared server up for the GUI; NEVER raise on a server error.
+    """Optionally bring the shared server up; NEVER raise on a server error.
 
-    ``manager is None`` is the CLI rollback path, which needs no server. The
-    GUI must not crash when a spawn fails: it reports ``False`` so the caller
-    can show a notice and let the next prompt retry lazily.
+    This is an optional warm-up a core owner (``api_main.py`` / ``bot.py``) may
+    perform, not something the Flet client does. ``manager is None`` is the CLI
+    rollback path, which needs no server. A spawn failure must not crash the
+    caller: it reports ``False`` so the caller can show a notice and let the
+    next prompt retry lazily.
     """
     if manager is None:
         return True
