@@ -40,3 +40,6 @@ examples/
 
 # External agent artifacts (not ours)
 docs/architecture-flow.svg
+/data/
+/sessions.json.bak-*
+/sessions.json.lock
