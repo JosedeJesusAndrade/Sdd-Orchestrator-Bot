@@ -26,6 +26,15 @@ _TEST_ENGINE_CAPACITY = _TEST_LOG_DIR / "engine_capacity.json"
 _TEST_ENGINE_CAPACITY.unlink(missing_ok=True)
 os.environ["API_ENGINE_CAPACITY_PATH"] = str(_TEST_ENGINE_CAPACITY)
 
+# Neutralize the master API switch so a developer's local .env (e.g.
+# API_ENABLED=1 to run the server) can never leak into the suite: the
+# documented code default is OFF, and load_dotenv() will not overwrite a key
+# that already exists in the environment. Set BEFORE importing core_config
+# (it reads API_ENABLED at import time). Tests that need the switch on set it
+# explicitly — via monkeypatch on the module attr, or a subprocess env override
+# in run_python() — so this does not mask them.
+os.environ.setdefault("API_ENABLED", "")
+
 from core_config import DEFAULT_SESSION_NAME, setup_logger  # noqa: E402
 
 setup_logger()

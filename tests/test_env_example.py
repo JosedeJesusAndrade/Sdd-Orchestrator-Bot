@@ -37,6 +37,7 @@ EXPECTED_KEYS = {
     "API_ENABLED",
     "API_HOST",
     "API_PORT",
+    "API_BASE_URL",
     "API_CORS_ORIGINS",
     "API_PAIRING_TTL",
     "API_TOKENS_PATH",
