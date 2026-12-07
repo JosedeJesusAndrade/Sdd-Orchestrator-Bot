@@ -231,7 +231,8 @@ async def test_busy_with_new_client_msg_id_is_409_and_creates_no_turn(
         assert "turn_id" not in second.json()
         # Still only one turn: no extra execution, no second idempotency record.
         assert backend.calls == 1
-        assert first_turn.startswith("t-")
+        # W2: the core-produced turn id (single format) is what the API returns.
+        assert first_turn.startswith("turn_")
 
         backend.release.set()
         await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))

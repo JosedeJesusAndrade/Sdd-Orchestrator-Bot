@@ -479,6 +479,16 @@ class AncestorsResponse(_ApiModel):
     ancestors: list[str]
 
 
+class WorkdirPeersResponse(_ApiModel):
+    """Sessions with an active turn on the same resolved workdir (R-WD-01).
+
+    The router is a 1:1 transport of ``ConversationsService.workdir_peers``: the
+    core owns the intersection, self-exclusion and case-insensitive comparison.
+    """
+
+    peers: list[str]
+
+
 class DirectoryListingOut(_ApiModel):
     path: str
     parent: str | None
@@ -638,6 +648,27 @@ class RevokeResponse(_ApiModel):
     """Result of revoking a device token (O11)."""
 
     revoked: bool
+
+
+# ── Identity migration ─────────────────────────────────────────────────
+
+
+class IdentityMigrateRequest(_ApiModel):
+    """Body for ``POST /v1/identity/migrate`` (R-ID-02).
+
+    ``source`` is the legacy conversation key whose history is copied to the
+    caller's ``api:{client_id}`` key on first pairing.
+    """
+
+    source: str = "flet:local"
+
+
+class IdentityMigrateResponse(_ApiModel):
+    """Outcome of an identity migration: ``migrated`` is an idempotent no-op flag."""
+
+    migrated: bool
+    outcome: str
+    sessions: int
 
 
 # ── Models / settings / workdir requests ───────────────────────────────

@@ -31,8 +31,11 @@ ALLOWED_SERVICES: dict[str, set[str]] = {
     "permissions.py": {"permission_router"},
     "models.py": {"model_catalog", "settings_service"},
     "status.py": {"status_service"},
-    "workdir.py": {"workdir_service", "effective_workdir"},
+    # ``workdir_peers`` is a 1:1 transport of ConversationsService.workdir_peers.
+    "workdir.py": {"workdir_service", "effective_workdir", "conversations_service"},
     "settings.py": {"settings_service"},
+    # Identity migration: 1:1 transport of ``migrate_identity`` over the store.
+    "identity.py": {"session_store"},
     # Phase 8 observability routers (transport-only; helpers take the core).
     "health.py": set(),
     # /metrics pulls the active-turn gauge via the ActiveTurnsSource port.

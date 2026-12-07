@@ -1,47 +1,40 @@
 """Session handlers: /session new|list|switch|delete|info|discover|adopt.
 
-Architecture change (core-isolation item 9):
-  The ``if/elif`` router is gone. ``parse_session_command`` turns the raw args
-  into a typed command and ``SessionService.dispatch`` executes it; this module
-  only renders the outcome and maps domain errors to UI copy (the view).
+P2: the router parses the raw args into a typed command (a pure, PTB-free
+parser) and drives each operation through the per-chat ``GatewayClient`` (the
+``SessionsCapability`` mirroring ``/v1/sessions``). Domain failures arrive as
+typed ``GatewayError``s and are mapped to copy by ``code``/``reason`` — the
+handler never imports ``services.*`` session state or the session service.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.container import AppContainer
-from frontends.telegram.keys import telegram_key
+from gateway.errors import (
+    GatewayConflictError,
+    GatewayNotFoundError,
+    GatewayValidationError,
+)
 from handlers import authorized
 from handlers._guards import require_chat, require_message
 from locales import get_strings
 from services.session_commands import (
-    SessionAdopted,
     SessionCommandKind,
-    SessionCreated,
-    SessionDeleted,
-    SessionDiscovered,
-    SessionInfoResult,
-    SessionListed,
-    SessionSwitched,
     SessionUsage,
     parse_session_command,
 )
-from services.session_service import (
-    DiscoveredSession,
-    InvalidSessionNameError,
-    SessionDetails,
-    SessionListSnapshot,
-    SessionNotDiscoveredError,
-)
-from services.session_store import SessionExistsError, SessionNotFoundError
 from telegram_config import CONTAINER_KEY
-from utils.logging import get_module_logger, mask_conversation_key
+from utils.logging import get_module_logger
 from utils.time_formatting import relative_time
+
+if TYPE_CHECKING:
+    from gateway import dto
 
 logger = get_module_logger(__name__)
 
@@ -78,7 +71,7 @@ def _format_usage(strings: Any, usage: SessionUsage) -> str:
     return str(strings.SESSION_USAGE)
 
 
-def _format_list(strings: Any, snapshot: SessionListSnapshot) -> str:
+def _format_list(strings: Any, snapshot: dto.SessionListSnapshotOut) -> str:
     """Render bot-managed + OpenCode-discovered sessions (unified)."""
     bot_sessions = snapshot.sessions
     unadopted = snapshot.unadopted
@@ -117,8 +110,8 @@ def _format_list(strings: Any, snapshot: SessionListSnapshot) -> str:
     return "\n".join(lines)
 
 
-def _format_info(strings: Any, details: SessionDetails) -> str:
-    """Render the RAW ``SessionDetails`` into the ``/session info`` view."""
+def _format_info(strings: Any, details: dto.SessionDetailsOut) -> str:
+    """Render the RAW session details into the ``/session info`` view."""
     oc_id = details.real_id
     id_display = (
         str(strings.SESSION_INFO_NO_ID)
@@ -158,7 +151,7 @@ def _format_info(strings: Any, details: SessionDetails) -> str:
     return "\n".join(lines)
 
 
-def _format_discover(strings: Any, discovered: list[DiscoveredSession]) -> str:
+def _format_discover(strings: Any, discovered: list[dto.DiscoveredSessionOut]) -> str:
     """Render the OpenCode discovery listing (max 15 rows)."""
     if not discovered:
         return str(strings.SESSION_DISCOVER_EMPTY)
@@ -215,51 +208,6 @@ async def _reply_not_found(msg: Any, strings: Any, command: Any, resolved_name: 
     await msg.reply_text(str(strings.SESSION_NOT_FOUND.format(name=resolved_name)))
 
 
-async def _render_outcome(
-    msg: Any,
-    container: AppContainer,
-    chat_id: int,
-    key: Any,
-    strings: Any,
-    command: Any,
-    outcome: Any,
-) -> None:
-    """Render a successful dispatch outcome (the Telegram view)."""
-    if isinstance(outcome, SessionCreated):
-        name = command.name or outcome.session.name
-        logger.info("Session '%s' created for %s", name, mask_conversation_key(key))
-        await msg.reply_text(
-            str(strings.SESSION_CREATED.format(name=name))
-            + "\nEl pr\u00f3ximo prompt se ejecutar\u00e1 en esta sesi\u00f3n."
-        )
-    elif isinstance(outcome, SessionListed):
-        await msg.reply_text(_format_list(strings, outcome.snapshot))
-    elif isinstance(outcome, SessionSwitched):
-        name = command.name or outcome.session.name
-        logger.info("Session switched to '%s' for %s", name, mask_conversation_key(key))
-        await msg.reply_text(
-            str(strings.SESSION_SWITCHED.format(name=name))
-            + "\nPr\u00f3ximo prompt usar\u00e1 esta sesi\u00f3n."
-        )
-    elif isinstance(outcome, SessionDeleted):
-        await msg.reply_text(str(strings.SESSION_DELETED.format(name=outcome.name)))
-    elif isinstance(outcome, SessionInfoResult):
-        await msg.reply_text(_format_info(strings, outcome.details))
-    elif isinstance(outcome, SessionDiscovered):
-        text = _format_discover(strings, outcome.sessions)
-        if outcome.sessions:
-            # Use MessageSender for delivery of the (potentially long) list.
-            await container.message_sender.send_formatted(chat_id, text)
-        else:
-            await msg.reply_text(text)
-    elif isinstance(outcome, SessionAdopted):
-        await msg.reply_text(
-            f"\u2705 Sesi\u00f3n '{outcome.name}' adoptada (ID: `{outcome.real_id}`)"
-        )
-    else:
-        await msg.reply_text(_format_usage(strings, outcome))
-
-
 @authorized
 async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handler for /session subcommands."""
@@ -267,7 +215,6 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     chat_id = require_chat(update).id
     container = _get_container(context)
     strings = get_strings()
-    key = telegram_key(chat_id)
 
     parsed = parse_session_command(context.args or [])
     if isinstance(parsed, SessionUsage):
@@ -275,7 +222,7 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     # ``adopt`` argument guards are view-level: the ``<nombre>`` placeholder is
-    # documentation, not a valid session name, so it must never reach the service.
+    # documentation, not a valid session name, so it must never reach the core.
     if parsed.kind is SessionCommandKind.ADOPT and (
         not parsed.real_id or not parsed.name or parsed.name == "<nombre>"
     ):
@@ -286,19 +233,89 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await msg.reply_text(_ADOPT_PLACEHOLDER.format(real_id=parsed.real_id[:24]))
         return
 
-    try:
-        outcome = await container.session_service.dispatch(key, parsed)
-    except SessionExistsError:
-        await _reply_exists(msg, strings, parsed)
-        return
-    except SessionNotFoundError as exc:
-        await _reply_not_found(msg, strings, parsed, str(exc))
-        return
-    except InvalidSessionNameError:
-        await msg.reply_text(_ADOPT_INVALID_NAME)
-        return
-    except SessionNotDiscoveredError:
-        await msg.reply_text(f"\u274c La sesi\u00f3n `{parsed.real_id}` no existe en OpenCode.")
+    if parsed.kind in (
+        SessionCommandKind.NEW,
+        SessionCommandKind.SWITCH,
+        SessionCommandKind.DELETE,
+    ) and not parsed.name:
+        await msg.reply_text(_format_usage(strings, SessionUsage(kind=parsed.kind)))
         return
 
-    await _render_outcome(msg, container, chat_id, key, strings, parsed, outcome)
+    gateway = container.gateway_for(chat_id)
+    try:
+        await _dispatch(msg, container, chat_id, strings, parsed, gateway)
+    except GatewayConflictError as error:
+        if error.reason == "session_exists" or error.code == "session_exists":
+            await _reply_exists(msg, strings, parsed)
+            return
+        raise
+    except GatewayNotFoundError as error:
+        if parsed.kind is SessionCommandKind.ADOPT:
+            await msg.reply_text(
+                f"\u274c La sesi\u00f3n `{parsed.real_id}` no existe en OpenCode."
+            )
+            return
+        await _reply_not_found(msg, strings, parsed, error.detail)
+    except GatewayValidationError:
+        await msg.reply_text(_ADOPT_INVALID_NAME)
+
+
+async def _dispatch(
+    msg: Any,
+    container: AppContainer,
+    chat_id: int,
+    strings: Any,
+    parsed: Any,
+    gateway: Any,
+) -> None:
+    """Execute one parsed sub-command and render its outcome."""
+    kind = parsed.kind
+
+    if kind is SessionCommandKind.NEW:
+        session = await gateway.create_session(parsed.name)
+        name = parsed.name or session.name
+        logger.info("Session '%s' created", name)
+        await msg.reply_text(
+            str(strings.SESSION_CREATED.format(name=name))
+            + "\nEl pr\u00f3ximo prompt se ejecutar\u00e1 en esta sesi\u00f3n."
+        )
+        return
+
+    if kind is SessionCommandKind.LIST:
+        await msg.reply_text(_format_list(strings, await gateway.list_sessions()))
+        return
+
+    if kind is SessionCommandKind.SWITCH:
+        session = await gateway.switch_session(parsed.name)
+        name = parsed.name or session.name
+        logger.info("Session switched to '%s'", name)
+        await msg.reply_text(
+            str(strings.SESSION_SWITCHED.format(name=name))
+            + "\nPr\u00f3ximo prompt usar\u00e1 esta sesi\u00f3n."
+        )
+        return
+
+    if kind is SessionCommandKind.DELETE:
+        outcome = await gateway.delete_session(parsed.name)
+        await msg.reply_text(str(strings.SESSION_DELETED.format(name=outcome.deleted_name)))
+        return
+
+    if kind is SessionCommandKind.INFO:
+        await msg.reply_text(_format_info(strings, await gateway.session_details(parsed.name)))
+        return
+
+    if kind is SessionCommandKind.DISCOVER:
+        discovered = await gateway.discover_sessions()
+        text = _format_discover(strings, discovered)
+        if discovered:
+            await container.message_sender.send_formatted(chat_id, text)
+        else:
+            await msg.reply_text(text)
+        return
+
+    if kind is SessionCommandKind.ADOPT:
+        await gateway.adopt_session(parsed.real_id, parsed.name)
+        await msg.reply_text(
+            f"\u2705 Sesi\u00f3n '{parsed.name}' adoptada (ID: `{parsed.real_id}`)"
+        )
+        return

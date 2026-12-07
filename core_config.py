@@ -411,6 +411,9 @@ API_ENABLED = _flag(os.getenv("API_ENABLED", ""))
 API_HOST = os.getenv("API_HOST", "127.0.0.1")
 #: Bind port.
 API_PORT = _int(os.getenv("API_PORT"), 8000)
+#: Base URL the HTTP clients (Flet) use to reach ``/v1``. Defaults to the
+#: loopback bind address + port; override to point a device at a proxy.
+API_BASE_URL = os.getenv("API_BASE_URL", f"http://{API_HOST}:{API_PORT}")
 #: CORS allow-list (browser fallback only); empty by default.
 API_CORS_ORIGINS = _csv(os.getenv("API_CORS_ORIGINS", ""))
 #: Pairing code time-to-live, seconds (D-SPEC-02).

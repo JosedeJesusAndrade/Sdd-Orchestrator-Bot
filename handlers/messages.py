@@ -1,17 +1,14 @@
 """Message handlers: text prompts and voice messages.
 
-Architecture change (Week 2→3):
-  All handlers now access services via AppContainer from PTB context
-  instead of lazy-importing the bot module.
+P2: the handler talks to the per-chat ``GatewayClient`` (an ``InProcessGateway``
+fixed to ``telegram:{chat_id}``) instead of the core services. Voice
+transcription is a Telegram-only extra on the in-process adapter; the prompt
+itself goes through ``GatewayClient.submit`` with ``TelegramChatView`` as the
+``TurnView`` so progress-by-edit is preserved (R-TG-01/02, R-TG-03).
 
-Phase 2 logging:
-  - Uses per-module logger (`__name__`) instead of the root `config.logger`.
-
-Core-isolation:
-  - The Whisper transcription (and its ``transcribe_voice_skip`` /
-    ``transcribe_voice`` / ``api_error`` / ``voice_transcribe_error`` events)
-    lives in ``services/transcription_service.py``. This handler keeps only the
-    Telegram download and temp-file cleanup, then delegates to the service.
+The Whisper call still lives in ``services/transcription_service.py`` and is
+reached through ``extras.transcribe``; this module keeps only the Telegram
+download and temp-file cleanup.
 """
 
 from __future__ import annotations
@@ -20,16 +17,17 @@ import logging
 import os
 import tempfile
 from datetime import timedelta
-from typing import cast
+from typing import Any, cast
 
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from frontends.telegram.busy_copy import copy_for
+from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
 from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.container import AppContainer
-from frontends.telegram.keys import telegram_key
+from gateway.errors import GatewayConflictError, GatewayForbiddenError
+from gateway.extras import TelegramExtras
 from handlers import authorized
 from handlers._guards import require_chat, require_message, require_text
 from locales import get_strings
@@ -50,6 +48,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     chat_id = require_chat(update).id
     msg = require_message(update)
     container = _get_container(context)
+    extras = cast(TelegramExtras, container.gateway_for(chat_id))
 
     voice = msg.voice
     if not voice:
@@ -72,9 +71,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             temp_path = tmp.name
         await file.download_to_drive(temp_path)
 
-        text = await container.transcription_service.transcribe(
-            temp_path, key=telegram_key(chat_id)
-        )
+        text = await extras.transcribe(temp_path)
 
         if not text:
             await progress_msg.edit_text(
@@ -89,19 +86,14 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode=ParseMode.MARKDOWN_V2,
         )
 
-        # Delegate to PromptService via the single pipeline. ``submit_active``
-        # resolves the active session and delegates to ``submit`` (reconcile +
-        # guard + execute), so a session switch mid-turn cannot re-attribute it.
-        key = telegram_key(chat_id)
-        result = await container.prompt_service.submit_active(
-            key,
-            text,
-            TelegramChatView(container.message_sender, chat_id),
+        await container.gateway_for(chat_id).submit(
+            text, view=cast(Any, TelegramChatView(container.message_sender, chat_id))
         )
-        copy = copy_for(result, get_strings())
-        if copy is not None:
-            await progress_msg.edit_text(copy)
 
+    except GatewayConflictError as error:
+        await progress_msg.edit_text(copy_for_reason(error.reason, get_strings()))
+    except GatewayForbiddenError:
+        await progress_msg.edit_text(copy_for_denial(get_strings()))
     except Exception as e:
         # Why extra={} here? The bare "%s" formatter above meant we lost the
         # machine-readable event index and any correlated fields (chat_id,
@@ -139,12 +131,10 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 @authorized
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle a text prompt: validate, delegate to PromptService.
+    """Handle a text prompt through ``GatewayClient.submit``.
 
-    The prompt goes through ``submit_active`` -> ``submit`` (reconcile + guard +
-    execute); a busy/limit rejection is reported from the ``SubmissionResult``
-    reason. The caller (@authorized decorator) ensures only authorized chats can
-    use this.
+    A busy/limit rejection is reported from the typed ``reason``; a denial maps
+    to the generic denial copy. ``@authorized`` already gated the chat.
     """
     chat_id = require_chat(update).id
     msg = require_message(update)
@@ -154,12 +144,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not prompt:
         return
 
-    key = telegram_key(chat_id)
-    result = await container.prompt_service.submit_active(
-        key,
-        prompt,
-        TelegramChatView(container.message_sender, chat_id),
-    )
-    copy = copy_for(result, get_strings())
-    if copy is not None:
-        await msg.reply_text(copy)
+    gateway = container.gateway_for(chat_id)
+    try:
+        await gateway.submit(
+            prompt, view=cast(Any, TelegramChatView(container.message_sender, chat_id))
+        )
+    except GatewayConflictError as error:
+        await msg.reply_text(copy_for_reason(error.reason, get_strings()))
+    except GatewayForbiddenError:
+        await msg.reply_text(copy_for_denial(get_strings()))

@@ -27,6 +27,7 @@ from tests.handler_fakes import (
     FakeChatSettingsStore,
     FakeMessage,
     FakeSender,
+    gateway_container,
     make_context,
     make_update,
 )
@@ -48,10 +49,12 @@ async def _run(
     args: list[str] | None,
 ) -> FakeSender:
     sender = FakeSender()
-    container = SimpleNamespace(
+    container = gateway_container(
+        SimpleNamespace(
+            session_store=store,
+            workdir_service=WorkdirService(store),
+        ),
         message_sender=sender,
-        session_store=store,
-        workdir_service=WorkdirService(store),
     )
     await wdir_command(make_update(FakeMessage()), make_context(container, args=args))
     return sender

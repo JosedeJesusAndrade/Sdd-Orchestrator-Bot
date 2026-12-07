@@ -27,7 +27,8 @@ Design notes:
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 
 import flet as ft
 
@@ -80,6 +81,48 @@ def result_text(decision: PermissionDecision) -> str:
     return RESULT_PERMITTED
 
 
+def request_from_event(payload: Mapping[str, Any]) -> PermissionRequest:
+    """Build a :class:`PermissionRequest` from a ``permission.asked`` payload.
+
+    The SSE payload is the API's compact projection (``request_id``,
+    ``permission``, ``patterns``, ``agent``, ``metadata_summary``); the dialog
+    only needs those fields, so the missing session/message ids default to empty.
+    """
+    request_id = str(payload.get("request_id") or "")
+    patterns = payload.get("patterns")
+    metadata: dict[str, Any] = {}
+    summary = payload.get("metadata_summary")
+    if isinstance(summary, str) and summary:
+        metadata["description"] = summary
+    agent = payload.get("agent")
+    if isinstance(agent, str) and agent:
+        metadata["agent"] = agent
+    return PermissionRequest(
+        id=request_id,
+        session_id=str(payload.get("session_id") or ""),
+        permission=str(payload.get("permission") or ""),
+        patterns=tuple(str(item) for item in patterns) if isinstance(patterns, list) else (),
+        metadata=metadata,
+        always=(),
+        message_id=None,
+        call_id=None,
+    )
+
+
+def decision_from_event(payload: Mapping[str, Any]) -> PermissionDecision:
+    """Build a :class:`PermissionDecision` from a ``permission.resolved`` payload."""
+    via = payload.get("via")
+    reply = payload.get("reply")
+    normalized_reply: Reply = reply if reply in ("once", "always", "reject") else "reject"
+    timed_out = bool(payload.get("timed_out")) or via == "timeout"
+    return PermissionDecision(
+        reply=normalized_reply,
+        timed_out=timed_out,
+        cancelled=via in ("cancel", "turn_ended"),
+        turn_ended=via == "turn_ended",
+    )
+
+
 def _detail(label: str, value: str) -> ft.Control:
     """A muted label above a selectable value (DS tokens only)."""
     return ft.Column(
@@ -113,6 +156,10 @@ def build_details(request: PermissionRequest) -> ft.Column:
     command = request.metadata.get("command")
     if isinstance(command, str) and command:
         rows.append(_detail("Comando", command))
+
+    description = request.metadata.get("description")
+    if isinstance(description, str) and description and description != command:
+        rows.append(_detail("Detalle", description))
 
     if request.always:
         rows.append(_detail("Siempre", ", ".join(request.always)))

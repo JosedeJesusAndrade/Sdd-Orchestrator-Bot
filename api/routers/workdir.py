@@ -19,6 +19,7 @@ from api.schemas import (
     DirectoryEntryOut,
     DirectoryListingOut,
     WorkdirCreateRequest,
+    WorkdirPeersResponse,
     WorkdirRenameRequest,
     WorkdirSelectRequest,
     WorkdirSummaryOut,
@@ -94,6 +95,21 @@ async def get_workdir(
         recent=[str(item) for item in recent],
         workdir=str(resolved.path),
     )
+
+
+@router.get("/workdir/peers", response_model=WorkdirPeersResponse)
+async def workdir_peers(
+    identity: Annotated[ClientIdentity, Depends(require_client)],
+    core: Annotated[CoreStack, Depends(get_core)],
+    session: Annotated[str, Query(min_length=1)],
+) -> WorkdirPeersResponse:
+    """Return peers sharing ``session``'s resolved workdir (R-WD-01/02).
+
+    Pure 1:1 transport of ``ConversationsService.workdir_peers``: the core owns
+    the intersection, self-exclusion and the case-insensitive comparison.
+    """
+    peers = await core.conversations_service.workdir_peers(identity.cid, session)
+    return WorkdirPeersResponse(peers=peers)
 
 
 @router.get("/workdir/ancestors", response_model=AncestorsResponse)

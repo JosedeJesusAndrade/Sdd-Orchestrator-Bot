@@ -1,59 +1,91 @@
-"""Flet startup lifecycle (finding #6): eager warm-up, never stop.
+"""Flet API-client bootstrap: pair once, persist, migrate, reuse (R-FLET-09/R-ID-02).
 
-D5: the OpenCode server lives always. The GUI warms it up eagerly (adopt or
-spawn) and, on failure, shows a clear notice without crashing; closing the GUI
-never stops a process the bot may be sharing.
+``prepare_client`` is the startup seam extracted from ``main``. It is driven here
+with an ``httpx.MockTransport`` so the whole pairing → token persistence →
+identity-migration flow is exercised without a live server or Flet session.
 """
 
 from __future__ import annotations
 
-from flet_app.main import WARM_UP_FAILED_MESSAGE, warm_up_gui
-from services.opencode_server.errors import OpenCodeUnavailableError
+from pathlib import Path
+
+import httpx
+import pytest
+
+from flet_app.main import ClientSession, prepare_client
+from gateway.auth import LocalTokenStore
+from gateway.errors import GatewayTransportError
 
 
-class _FakeManager:
-    def __init__(self, *, fail: bool = False) -> None:
-        self.fail = fail
-        self.directories: list[object] = []
-        self.stop_calls = 0
+def _transport(seen: list[tuple[str, str]]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/v1/pairing/code":
+            return httpx.Response(200, json={"code": "abc123", "expires_in": 300})
+        if request.url.path == "/v1/pairing/exchange":
+            return httpx.Response(200, json={"token": "tok-1", "client_id": "client-1"})
+        if request.url.path == "/v1/identity/migrate":
+            return httpx.Response(
+                200,
+                json={"migrated": False, "outcome": "noop_no_source", "sessions": 0},
+            )
+        raise AssertionError(f"unexpected path {request.url.path}")
 
-    async def ensure_running(self, *, directory: object = None) -> None:
-        self.directories.append(directory)
-        if self.fail:
-            raise OpenCodeUnavailableError("no se pudo iniciar opencode serve")
-
-    async def stop(self) -> None:
-        self.stop_calls += 1
-
-
-class _FakeSend:
-    def __init__(self) -> None:
-        self.sent: list[str] = []
-
-    async def __call__(self, text: str) -> bool:
-        self.sent.append(text)
-        return True
+    return httpx.MockTransport(handler)
 
 
-async def test_startup_warms_the_server_and_is_silent_on_success() -> None:
-    manager = _FakeManager()
-    send = _FakeSend()
-
-    ok = await warm_up_gui(send, manager, directory="C:/base")
-
-    assert ok is True
-    assert manager.directories == ["C:/base"]
-    assert send.sent == []
-    assert manager.stop_calls == 0
+async def _prepare(
+    tmp_path: Path,
+    seen: list[tuple[str, str]],
+) -> tuple[ClientSession, LocalTokenStore]:
+    store = LocalTokenStore(tmp_path / "data" / "flet_client.json")
+    http = httpx.AsyncClient(transport=_transport(seen), base_url="http://test")
+    session = await prepare_client(base_url="http://test", store=store, http=http)
+    return session, store
 
 
-async def test_failed_warm_up_shows_a_clear_notice_and_does_not_crash() -> None:
-    manager = _FakeManager(fail=True)
-    send = _FakeSend()
+async def test_first_run_pairs_persists_and_migrates(tmp_path: Path) -> None:
+    seen: list[tuple[str, str]] = []
 
-    ok = await warm_up_gui(send, manager, directory="C:/base")
+    session, store = await _prepare(tmp_path, seen)
 
-    assert ok is False
-    assert send.sent == [WARM_UP_FAILED_MESSAGE]
-    assert "No se pudo preparar el servidor OpenCode" in send.sent[0]
-    assert manager.stop_calls == 0
+    assert session.credentials.token == "tok-1"
+    assert session.credentials.client_id == "client-1"
+    # Persisted for the next launch.
+    persisted = store.load()
+    assert persisted is not None
+    assert persisted.token == "tok-1"
+    # Pairing happened before the identity migration.
+    assert seen == [
+        ("POST", "/v1/pairing/code"),
+        ("POST", "/v1/pairing/exchange"),
+        ("POST", "/v1/identity/migrate"),
+    ]
+    await session.http.aclose()
+
+
+async def test_second_launch_reuses_the_token(tmp_path: Path) -> None:
+    seen: list[tuple[str, str]] = []
+    session, store = await _prepare(tmp_path, seen)
+    await session.http.aclose()
+
+    second_seen: list[tuple[str, str]] = []
+    http = httpx.AsyncClient(transport=_transport(second_seen), base_url="http://test")
+    second = await prepare_client(base_url="http://test", store=store, http=http)
+
+    assert second.credentials.token == "tok-1"
+    # No re-pairing: only the (idempotent) migration runs on the next launch.
+    assert second_seen == [("POST", "/v1/identity/migrate")]
+    await second.http.aclose()
+
+
+async def test_unreachable_api_raises_a_transport_error(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no api", request=request)
+
+    store = LocalTokenStore(tmp_path / "flet_client.json")
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+
+    with pytest.raises(GatewayTransportError):
+        await prepare_client(base_url="http://test", store=store, http=http)
+    await http.aclose()

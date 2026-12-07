@@ -37,6 +37,7 @@ packages = [
     "flet_app.screens",
     "frontends",
     "frontends.telegram",
+    "gateway",
     "handlers",
     "locales",
     "opencode",

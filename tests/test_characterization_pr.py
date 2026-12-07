@@ -28,6 +28,7 @@ from tests.handler_fakes import (
     FakeChatSettingsStore,
     FakeMessage,
     FakeSender,
+    gateway_container,
     make_context,
     make_update,
 )
@@ -152,7 +153,9 @@ async def _run_pr(
     sender: FakeSender,
     args: list[str] | None,
 ) -> None:
-    container = SimpleNamespace(message_sender=sender, pull_request_service=service)
+    container = gateway_container(
+        SimpleNamespace(pull_request_service=service), message_sender=sender
+    )
     await pr_command(make_update(msg), make_context(container, args=args))
 
 

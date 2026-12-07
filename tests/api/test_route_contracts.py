@@ -90,6 +90,7 @@ def test_path_outside_v1_is_404_envelope(tmp_path: Path) -> None:
         "/v1/status",
         "/v1/workdir",
         "/v1/workdir/list",
+        "/v1/workdir/peers?session=A",
         "/v1/settings",
     ],
 )

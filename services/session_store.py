@@ -18,6 +18,7 @@ Storage model:
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from dataclasses import dataclass
@@ -273,6 +274,45 @@ class SessionStore:
             self._write_payload(data)
             self._cache = data
             self._cache_time = asyncio.get_event_loop().time()
+
+    # ── Public API: opaque conversation buckets (identity migration) ──
+
+    async def get_bucket(
+        self, conversation_id: ConversationKey
+    ) -> dict[str, Any] | None:
+        """Return a deep copy of one conversation's raw bucket, or ``None``.
+
+        Used by :mod:`services.identity_migration` to move a legacy
+        ``flet:local`` history to the paired ``api:{client_id}`` key without
+        reaching into private state and without sharing mutable references.
+        """
+        data = await self._load()
+        bucket = data.get(str(conversation_id))
+        return copy.deepcopy(bucket) if isinstance(bucket, dict) else None
+
+    async def set_bucket(
+        self, conversation_id: ConversationKey, bucket: dict[str, Any]
+    ) -> None:
+        """Atomically replace one conversation's bucket (tmp -> replace)."""
+        data = await self._load()
+        updated = copy.deepcopy(data)
+        updated[str(conversation_id)] = copy.deepcopy(bucket)
+        await self._save(updated)
+
+    def write_timestamped_backup(self, stamp: str) -> Path | None:
+        """Write ``sessions.json.bak-<stamp>`` with the current on-disk payload.
+
+        Returns the backup path, or ``None`` when there is no file to copy. The
+        backup is taken BEFORE a migration write so no history can be lost
+        silently (ADR-0002 / R-ID-02).
+        """
+        try:
+            content = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        backup_path = self._path.with_name(f"{self._path.name}.bak-{stamp}")
+        backup_path.write_text(content, encoding="utf-8")
+        return backup_path
 
     # ── Public API: session CRUD ───────────────────────────────────
 

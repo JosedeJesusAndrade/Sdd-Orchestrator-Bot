@@ -37,6 +37,8 @@ _DATA_MODULES = (
     "flet_app.data.status_strip",
     "flet_app.data.model_selector",
     "flet_app.data.explorer",
+    "flet_app.data.event_pump",
+    "flet_app.data.gateway_sources",
 )
 
 
@@ -44,7 +46,9 @@ def test_data_package_exists() -> None:
     assert (_DATA_DIR / "__init__.py").is_file()
     assert sorted(path.name for path in _DATA_DIR.glob("*.py")) == [
         "__init__.py",
+        "event_pump.py",
         "explorer.py",
+        "gateway_sources.py",
         "model_selector.py",
         "session_switch.py",
         "sidebar.py",
@@ -77,7 +81,9 @@ def test_main_does_not_write_the_workdir_at_startup() -> None:
 
     assert not re.search(r"settings_service\.set\s*\(", source)
     assert not re.search(r"set_chat_setting\s*\(", source)
-    assert "effective_workdir.resolve" in source
+    # The effective workdir is read through the gateway sidebar source.
+    assert "GatewayWorkdirSummarySource" in source
+    assert "workdir_peers" in source
 
 
 def test_main_builds_the_data_controllers() -> None:

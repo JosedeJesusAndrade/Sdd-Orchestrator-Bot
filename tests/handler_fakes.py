@@ -8,12 +8,34 @@ still runs, so ``CHAT_ID`` must be in the configured allow-list.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from frontends.telegram.gate import TelegramGate
+from frontends.telegram.keys import telegram_key
+from gateway.in_process import InProcessGateway
+from services.composition import CoreStack
 from telegram_config import ALLOWED_CHAT_IDS, CONTAINER_KEY, GATE_KEY
 
 CHAT_ID = ALLOWED_CHAT_IDS[0]
+
+
+def gateway_factory(core: Any) -> Any:
+    """Build a ``gateway_for(chat_id)`` factory over a fake core.
+
+    The handlers depend on the factory (DIP), so tests provide the REAL
+    ``InProcessGateway`` wrapping fake services — the adapter path is exercised,
+    not bypassed.
+    """
+
+    def _factory(chat_id: int) -> InProcessGateway:
+        return InProcessGateway(cast(CoreStack, core), telegram_key(chat_id))
+
+    return _factory
+
+
+def gateway_container(core: Any, **extra: Any) -> SimpleNamespace:
+    """A minimal container exposing the gateway factory (plus ``extra`` fields)."""
+    return SimpleNamespace(gateway_for=gateway_factory(core), **extra)
 
 
 class FakeMessage:

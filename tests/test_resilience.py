@@ -21,7 +21,7 @@ import flet as ft
 import pytest
 
 from flet_app.flet_chat_view import render_history
-from flet_app.resilience import BUSY_NOTICE, DisconnectGuard, busy_notice
+from flet_app.resilience import BUSY_NOTICE, busy_notice
 from frontends.telegram.strings import TELEGRAM_STRINGS
 from services.agent_sessions import Message
 from services.prompt_service import PromptService, ReconcileResult, SessionTurnKey
@@ -470,66 +470,7 @@ def test_busy_state_yields_a_clear_notice_not_a_freeze() -> None:
     assert "sigue trabajando" in BUSY_NOTICE
 
 
-# 5. transient blip vs real close -> only the close aborts (F5) -------------
-
-
-async def test_disconnect_blip_does_not_abort_the_turn() -> None:
-    aborts: list[int] = []
-
-    async def abort() -> bool:
-        aborts.append(1)
-        return True
-
-    guard = DisconnectGuard(abort, grace_s=0.05)
-
-    await guard.on_disconnect()
-    assert guard.armed is True
-    # A quick reconnect (the Wi-Fi came back) disarms the pending abort.
-    guard.disarm()
-    await asyncio.sleep(0.1)
-
-    assert aborts == []
-    assert guard.armed is False
-
-
-async def test_close_aborts_immediately_even_after_a_disconnect() -> None:
-    aborts: list[int] = []
-
-    async def abort() -> bool:
-        aborts.append(1)
-        return True
-
-    guard = DisconnectGuard(abort, grace_s=10.0)
-
-    await guard.on_disconnect()
-    closed = await guard.on_close()
-
-    assert closed is True
-    assert aborts == [1]
-    # The pending grace timer was cancelled: no second (orphan) abort later.
-    await asyncio.sleep(0.02)
-    assert aborts == [1]
-
-
-async def test_disconnect_without_reconnect_aborts_after_grace() -> None:
-    aborts: list[int] = []
-
-    async def abort() -> bool:
-        aborts.append(1)
-        return True
-
-    guard = DisconnectGuard(abort, grace_s=0.02)
-
-    await guard.on_disconnect()
-    assert aborts == []
-    await asyncio.sleep(0.06)
-
-    # No reconnect within the grace window -> a real disconnect -> abort.
-    assert aborts == [1]
-    assert guard.armed is False
-
-
-# 6. the SSE connect wait is no longer aggressive ---------------------------
+# 5. the SSE connect wait is no longer aggressive ---------------------------
 
 
 def test_sse_connect_timeout_default_is_not_aggressive() -> None:

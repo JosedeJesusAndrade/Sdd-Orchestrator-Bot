@@ -25,6 +25,7 @@ from api.permission_presenter import ApiPermissionPresenter, SessionConvIndex
 from api.routers.conversations import router as conversations_router
 from api.routers.events import router as events_router
 from api.routers.health import router as health_router
+from api.routers.identity import router as identity_router
 from api.routers.metrics import router as metrics_router
 from api.routers.models import router as models_router
 from api.routers.pairing import router as pairing_router
@@ -144,5 +145,6 @@ def create_app(
     app.include_router(status_router, prefix="/v1")
     app.include_router(workdir_router, prefix="/v1")
     app.include_router(settings_router, prefix="/v1")
+    app.include_router(identity_router, prefix="/v1")
     app.include_router(metrics_router)
     return app

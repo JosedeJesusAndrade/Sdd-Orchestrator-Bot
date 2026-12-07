@@ -8,7 +8,14 @@ from typing import Any
 from frontends.telegram.keys import telegram_key
 from handlers.messages import handle_message
 from services.prompt_service import SubmissionResult
-from tests.handler_fakes import CHAT_ID, FakeMessage, FakeSender, make_context, make_update
+from tests.handler_fakes import (
+    CHAT_ID,
+    FakeMessage,
+    FakeSender,
+    gateway_container,
+    make_context,
+    make_update,
+)
 
 
 class _RecordingPromptService:
@@ -31,7 +38,9 @@ class _RecordingPromptService:
 
 async def test_telegram_text_handler_mints_the_namespaced_key() -> None:
     service = _RecordingPromptService()
-    container = SimpleNamespace(prompt_service=service, message_sender=FakeSender())
+    container = gateway_container(
+        SimpleNamespace(prompt_service=service), message_sender=FakeSender()
+    )
 
     await handle_message(make_update(FakeMessage("hola")), make_context(container))
 

@@ -15,19 +15,20 @@ if TYPE_CHECKING:
 
     from services.prompt_service import SubmissionResult
 
-    #: A builder receives the rejection result and the locale strings module.
-    CopyBuilder = Callable[[SubmissionResult, Any], str]
+    #: A builder receives the rejection result (or ``None`` for a gateway reason)
+    #: and the locale strings module.
+    CopyBuilder = Callable[[Any, Any], str]
 
 
-def _session_busy(_result: SubmissionResult, strings: Any) -> str:
+def _session_busy(_result: Any, strings: Any) -> str:
     return str(strings.OPEN_BUSY)
 
 
-def _concurrency_limit(_result: SubmissionResult, strings: Any) -> str:
+def _concurrency_limit(_result: Any, strings: Any) -> str:
     return str(strings.CONCURRENCY_LIMIT)
 
 
-def _denied(_result: SubmissionResult, strings: Any) -> str:
+def _denied(_result: Any, strings: Any) -> str:
     return str(strings.PROMPT_DENIED)
 
 
@@ -61,3 +62,16 @@ def copy_for(result: SubmissionResult, strings: Any) -> str | None:
     if builder is None:
         return _session_busy(result, strings)
     return builder(result, strings)
+
+
+def copy_for_reason(reason: str | None, strings: Any) -> str:
+    """Return the busy copy for a gateway ``reason`` (never silent)."""
+    builder = _BY_REASON.get(reason or "")
+    if builder is None:
+        return _session_busy(None, strings)
+    return builder(None, strings)
+
+
+def copy_for_denial(strings: Any) -> str:
+    """Return the generic "prompt denied" copy for a gateway forbidden error."""
+    return _denied(None, strings)

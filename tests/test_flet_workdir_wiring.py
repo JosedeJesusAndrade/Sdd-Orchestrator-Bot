@@ -1,10 +1,9 @@
-"""Static wiring tests for the P2.3 UI integration in ``flet_app/main.py``.
+"""Static wiring tests for the P1b API-client integration in ``flet_app/main.py``.
 
 ``main()`` cannot be imported without a live Flet session, so these inspect the
-parsed source to pin the wiring: the workdir warning is evaluated AT SEND (before
-the inline submit, so the banner appears immediately instead of only after the
-turn completes), the CLI badge follows ``core.backend`` and the busy copy is
-chosen by ``reason`` with the effective limit.
+parsed source to pin the wiring: same-workdir peers come from ``/v1/workdir/peers``
+(evaluated AT SEND, before submit), drafts/busy derive from the sidebar, and the
+busy copy is chosen by ``reason`` (never by text).
 """
 
 from __future__ import annotations
@@ -46,16 +45,17 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     ]
 
 
-def test_workdir_peers_is_queried_from_the_core() -> None:
+def test_workdir_peers_is_queried_from_the_gateway() -> None:
     refresh = _function(_tree(), "refresh_workdir_notice")
-    calls = _attribute_calls(refresh, "workdir_peers")
-    assert calls, "refresh_workdir_notice must ask the core for workdir_peers"
+    assert _attribute_calls(refresh, "workdir_peers"), (
+        "refresh_workdir_notice must ask the gateway for workdir_peers"
+    )
 
 
 def test_on_send_evaluates_the_workdir_notice_before_submit() -> None:
     on_send = _function(_tree(), "on_send")
-    # The banner must be evaluated AT SEND: before the (inline) submit so it
-    # appears immediately, not only after the turn completes.
+    # The banner must be evaluated AT SEND: before submit so it appears
+    # immediately, not only after the turn completes.
     refresh_lines = [call.lineno for call in _name_calls(on_send, "refresh_workdir_notice")]
     submit_lines = [call.lineno for call in _attribute_calls(on_send, "submit")]
     assert refresh_lines, "on_send must evaluate the workdir notice at send time"
@@ -63,7 +63,7 @@ def test_on_send_evaluates_the_workdir_notice_before_submit() -> None:
     assert min(refresh_lines) < min(submit_lines), (
         "the workdir notice must be evaluated BEFORE submit"
     )
-    # The intersection still lives in the core (never recomputed inline).
+    # The intersection lives on the server (never recomputed inline).
     assert not _attribute_calls(on_send, "workdir_peers")
     assert not _attribute_calls(on_send, "evaluate")
 
@@ -95,8 +95,9 @@ def test_cli_badge_follows_the_backend() -> None:
     assert "cli" in ast.unparse(cli_mode.value)
 
 
-def test_busy_notice_gets_the_effective_limit() -> None:
-    calls = _name_calls(_function(_tree(), "on_send"), "busy_notice")
+def test_busy_copy_is_chosen_by_reason_with_retry_after() -> None:
+    calls = _name_calls(_function(_tree(), "on_send"), "reason_notice")
     assert calls
     keywords = {kw.arg for call in calls for kw in call.keywords}
-    assert "max_concurrent_turns" in keywords
+    assert "retry_after" in keywords
+    assert "limit" in keywords

@@ -88,7 +88,9 @@ def test_submit_returns_202_and_uses_background_submit(tmp_path: Path) -> None:
         )
     assert response.status_code == 202
     body = response.json()
-    assert body["turn_id"].startswith("t-")
+    # The turn id uses the core's single format (W2), never a protocol-distinct
+    # ``t-`` prefix.
+    assert body["turn_id"].startswith("turn_")
     assert body["status"] == "running"
     assert body["session"] == "default"
     call = service.submit_calls[0]

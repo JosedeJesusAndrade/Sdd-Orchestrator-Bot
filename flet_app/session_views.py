@@ -88,3 +88,42 @@ def composer_running(
     if session_name is None:
         return False
     return prompt_service.is_running(conversation_id, session_name)
+
+
+class ActiveTurns:
+    """Frontend-local set of sessions with a turn in flight (R-FLET-03/05).
+
+    With the turn owned by the SERVER, the Flet client does not know the core's
+    running map; it learns about turns from the SSE stream (``turn.started`` ->
+    add, terminal -> discard) and from an accepted ``submit``. This tracker keeps
+    the composer's cancel button and the "returning to a running session" mount
+    rule working exactly like the old in-process port, without importing the core.
+    """
+
+    def __init__(self) -> None:
+        self._names: set[str] = set()
+
+    def add(self, session_name: str) -> None:
+        """Mark ``session_name`` as running (idempotent)."""
+        if session_name:
+            self._names.add(session_name)
+
+    def discard(self, session_name: str) -> None:
+        """Clear ``session_name`` once its turn reached a terminal (idempotent)."""
+        self._names.discard(session_name)
+
+    def clear(self) -> None:
+        """Forget every tracked turn (fresh load / resync)."""
+        self._names.clear()
+
+    def is_running(self, conversation_id: ConversationKey, session_name: str) -> bool:
+        """Whether ``session_name`` has an in-flight turn."""
+        return session_name in self._names
+
+    def is_local_running(self, conversation_id: ConversationKey, session_name: str) -> bool:
+        """Alias kept for ``mount_session_column``'s structural port."""
+        return session_name in self._names
+
+    def running_sessions(self, conversation_id: ConversationKey) -> frozenset[str]:
+        """The currently tracked running session names."""
+        return frozenset(self._names)

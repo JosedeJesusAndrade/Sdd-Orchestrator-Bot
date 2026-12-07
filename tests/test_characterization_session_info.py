@@ -18,6 +18,7 @@ from services.session_store import SessionInfo, SessionStore
 from tests.handler_fakes import (
     CHAT_ID,
     FakeMessage,
+    gateway_container,
     make_context,
     make_update,
 )
@@ -80,7 +81,7 @@ async def _run_info(
     args: list[str],
 ) -> None:
     service.bind(store)
-    container = SimpleNamespace(session_store=store, session_service=service)
+    container = gateway_container(SimpleNamespace(session_service=service))
     await session_command(make_update(msg), make_context(container, args=args))
 
 

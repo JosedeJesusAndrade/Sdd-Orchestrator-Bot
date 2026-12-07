@@ -14,7 +14,14 @@ from frontends.telegram.keys import telegram_key
 from handlers.admin import session_preview_command
 from services.session_service import DiscoveredSession, SessionListSnapshot
 from services.session_store import SessionInfo
-from tests.handler_fakes import CHAT_ID, FakeMessage, FakeSender, make_context, make_update
+from tests.handler_fakes import (
+    CHAT_ID,
+    FakeMessage,
+    FakeSender,
+    gateway_container,
+    make_context,
+    make_update,
+)
 
 
 def _info(
@@ -72,11 +79,9 @@ def _container(
     service: FakeSessionService,
     store: FakeStore,
     sender: FakeSender,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        session_service=service,
-        session_store=store,
-        message_sender=sender,
+) -> Any:
+    return gateway_container(
+        SimpleNamespace(session_service=service), message_sender=sender
     )
 
 

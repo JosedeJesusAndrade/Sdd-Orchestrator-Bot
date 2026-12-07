@@ -18,7 +18,13 @@ from handlers.sessions import session_command
 from locales import get_strings
 from services.session_service import DeleteOutcome, SessionListSnapshot, SessionService
 from services.session_store import SessionInfo, SessionStore
-from tests.handler_fakes import CHAT_ID, FakeMessage, make_context, make_update
+from tests.handler_fakes import (
+    CHAT_ID,
+    FakeMessage,
+    gateway_container,
+    make_context,
+    make_update,
+)
 
 KEY = telegram_key(CHAT_ID)
 
@@ -101,7 +107,7 @@ async def _run(
     args: list[str] | None,
 ) -> None:
     service.bind(store)
-    container = SimpleNamespace(session_service=service, session_store=store)
+    container = gateway_container(SimpleNamespace(session_service=service))
     await session_command(make_update(msg), make_context(container, args=args))
 
 

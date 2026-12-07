@@ -1,10 +1,9 @@
-"""The Flet send path goes through ``PromptService.submit`` (G2, R-CORE-01).
+"""The Flet send path goes through ``GatewayClient.submit`` (R-FLET-01/06).
 
 ``on_send`` is a closure inside ``flet_app.main.main(page)``, so it cannot be
-imported and called without starting a live Flet session. This spy therefore
-inspects the parsed source: it pins that ``on_send`` calls
-``prompt_service.submit(...)`` (with the Flet gate/handler) and no longer
-duplicates ``authorize_request`` + ``reconcile`` + ``execute`` inline.
+imported and called without starting a live Flet session. This spy inspects the
+parsed source: it pins that ``on_send`` submits through the gateway with a
+``client_msg_id`` and NEVER builds the core or calls the old inline pipeline.
 """
 
 from __future__ import annotations
@@ -43,40 +42,29 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     ]
 
 
-def test_flet_on_send_calls_prompt_service_submit() -> None:
+def test_flet_on_send_calls_gateway_submit() -> None:
     on_send = _on_send()
     submit_calls = _attribute_calls(on_send, "submit")
-    assert submit_calls, "on_send must call prompt_service.submit()"
-
-    keywords = {kw.arg for call in submit_calls for kw in call.keywords}
-    assert "gate" in keywords
-    assert any(
-        kw.arg == "handler" and isinstance(kw.value, ast.Constant) and kw.value.value == "flet_on_send"
-        for call in submit_calls
-        for kw in call.keywords
-    )
+    assert submit_calls, "on_send must call gateway.submit()"
 
 
-def test_flet_on_send_passes_the_displayed_session_to_submit() -> None:
-    """P1: submit now carries the origin session (cid, session_name, text, view)."""
+def test_flet_on_send_passes_session_and_client_msg_id() -> None:
     submit_calls = _attribute_calls(_on_send(), "submit")
     assert submit_calls
-    call = submit_calls[0]
-
-    assert len(call.args) >= 4, "submit(cid, session_name, text, view)"
-    session_arg = call.args[1]
-    assert isinstance(session_arg, ast.Name)
-    assert session_arg.id == "session_name"
+    keywords = {kw.arg for call in submit_calls for kw in call.keywords}
+    assert "session" in keywords, "submit must target the origin session"
+    assert "client_msg_id" in keywords, "submit must carry the idempotency key"
 
 
-def test_flet_on_send_does_not_inline_execute_or_authorize() -> None:
+def test_flet_on_send_does_not_build_the_core_or_run_inline() -> None:
     on_send = _on_send()
-    assert not _attribute_calls(on_send, "execute"), "on_send must not call execute directly"
-    assert not _name_calls(
-        on_send, "authorize_request"
-    ), "on_send must not call authorize_request directly"
+    assert not _attribute_calls(on_send, "execute"), "on_send must not execute a turn inline"
+    assert not _name_calls(on_send, "authorize_request")
+    assert not _name_calls(on_send, "build_prompt_stack")
+    source = ast.unparse(on_send)
+    assert "AllowAllGate" not in source
 
 
-def test_flet_on_send_keeps_the_busy_notice() -> None:
+def test_flet_on_send_uses_the_reason_based_conflict_copy() -> None:
     on_send = _on_send()
-    assert _name_calls(on_send, "busy_notice"), "on_send must keep busy_notice(result.reconcile)"
+    assert _name_calls(on_send, "reason_notice"), "409 copy must be chosen by reason"

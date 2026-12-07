@@ -1,11 +1,10 @@
-"""Pin the Flet disconnect/close handler -> helper wiring (W1).
+"""Pin the no-abort policy for the Flet API client (R-FLET-05 / O9).
 
-``on_page_disconnect`` and ``on_page_close`` are closures inside
-``flet_app.main.main(page)``, so they cannot be imported and called without a
-live Flet session. This AST test inspects the parsed source instead and pins
-that each handler delegates to its module-level helper and does NOT call
-``page.run_task``. Reverting only the handler body back to ``page.run_task``
-(while keeping the helpers) therefore fails here.
+``on_page_disconnect`` / ``on_page_close`` are closures inside
+``flet_app.main.main(page)``. With Flet as a pure ``/v1`` client the turn is
+owned by the SERVER, so a disconnect or close must NOT arm a grace timer nor
+abort anything — the SSE pump reconnects with ``Last-Event-ID``. This AST test
+pins that policy on the parsed source.
 """
 
 from __future__ import annotations
@@ -16,9 +15,12 @@ from pathlib import Path
 _MAIN = Path(__file__).resolve().parent.parent / "flet_app" / "main.py"
 
 
-def _handler(name: str) -> ast.FunctionDef:
-    tree = ast.parse(_MAIN.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
+def _tree() -> ast.Module:
+    return ast.parse(_MAIN.read_text(encoding="utf-8"))
+
+
+def _function(name: str) -> ast.FunctionDef:
+    for node in ast.walk(_tree()):
         if isinstance(node, ast.FunctionDef) and node.name == name:
             return node
     raise AssertionError(f"{name} not found in flet_app/main.py")
@@ -34,29 +36,34 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     ]
 
 
-def _page_run_task_calls(node: ast.AST) -> list[ast.Call]:
+def _attribute_calls(node: ast.AST, attr: str) -> list[ast.Call]:
     return [
         call
         for call in ast.walk(node)
         if isinstance(call, ast.Call)
         and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "run_task"
+        and call.func.attr == attr
     ]
 
 
-def test_on_page_disconnect_delegates_to_the_helper_and_not_run_task() -> None:
-    handler = _handler("on_page_disconnect")
-    assert _name_calls(
-        handler, "_schedule_disconnect_guard"
-    ), "on_page_disconnect must call _schedule_disconnect_guard"
-    assert not _page_run_task_calls(
-        handler
-    ), "on_page_disconnect must not call page.run_task"
+def test_on_page_disconnect_does_not_abort_or_run_task() -> None:
+    handler = _function("on_page_disconnect")
+    source = ast.unparse(handler)
+    assert "DisconnectGuard" not in source
+    assert "abort" not in source
+    assert not _attribute_calls(handler, "run_task")
 
 
-def test_on_page_close_delegates_to_the_helper_and_not_run_task() -> None:
-    handler = _handler("on_page_close")
-    assert _name_calls(
-        handler, "_schedule_close_guard"
-    ), "on_page_close must call _schedule_close_guard"
-    assert not _page_run_task_calls(handler), "on_page_close must not call page.run_task"
+def test_on_page_close_stops_the_pump_without_aborting() -> None:
+    handler = _function("on_page_close")
+    source = ast.unparse(handler)
+    assert "DisconnectGuard" not in source
+    assert "abort" not in source
+    # The local SSE transport is cancelled on close.
+    assert _attribute_calls(handler, "cancel")
+
+
+def test_main_never_registers_a_core_permission_presenter() -> None:
+    source = ast.unparse(_tree())
+    assert "permission_router" not in source
+    assert "add_presenter" not in source

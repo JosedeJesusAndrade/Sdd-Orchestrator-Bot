@@ -175,6 +175,7 @@ async def test_p1a_telegram_text_enters_the_single_pipeline(monkeypatch) -> None
     from tests.handler_fakes import (
         CHAT_ID,
         FakeMessage,
+        gateway_container,
         make_context,
         make_update,
     )
@@ -200,8 +201,8 @@ async def test_p1a_telegram_text_enters_the_single_pipeline(monkeypatch) -> None
 
     from handlers.messages import handle_message
 
-    container = SimpleNamespace(
-        prompt_service=service, message_sender=HandlerFakeSender()
+    container = gateway_container(
+        SimpleNamespace(prompt_service=service), message_sender=HandlerFakeSender()
     )
     msg = FakeMessage("hola")
 

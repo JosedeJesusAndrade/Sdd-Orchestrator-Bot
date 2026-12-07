@@ -30,6 +30,7 @@ from tests.handler_fakes import (
     CHAT_ID,
     FakeMessage,
     FakeSender,
+    gateway_container,
     make_context,
     make_update,
 )
@@ -263,10 +264,9 @@ def _voice_message(duration: int) -> FakeMessage:
 
 
 def _container(service: _FakePromptService, transcription: _FakeTranscriptionService) -> Any:
-    return SimpleNamespace(
+    return gateway_container(
+        SimpleNamespace(prompt_service=service, transcription_service=transcription),
         message_sender=FakeSender(),
-        prompt_service=service,
-        transcription_service=transcription,
     )
 
 

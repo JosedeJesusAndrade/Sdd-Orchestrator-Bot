@@ -434,25 +434,37 @@ async def run_bot() -> None:
     bot_port = TelegramAdapter(app.bot)
     message_sender = MessageSender(bot_port, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
 
+    # ── Per-chat gateway factory (P2) ───────────────────────────────
+    # The ONLY adapter that knows the core: handlers depend on the GatewayClient
+    # seam (DIP), so a second frontend reuses the contract without touching the
+    # handlers. Imported lazily so importing ``bot`` (API off) never pulls the
+    # DTO/api module chain into the boot path.
+    from frontends.telegram.keys import telegram_key
+    from gateway.in_process import InProcessGateway
+
+    def _request_restart() -> None:
+        """Signal the shared shutdown loop to exit with code 42 (``/update``)."""
+        app.bot_data["exit_code"][0] = 42
+        app.bot_data["stop_event"].set()
+
+    def gateway_for(chat_id: int) -> InProcessGateway:
+        return InProcessGateway(
+            core,
+            telegram_key(chat_id),
+            connectivity_probe=bot_port,
+            update_trigger=_request_restart,
+        )
+
     container = AppContainer(
-        session_store=core.session_store,
+        gateway_for=gateway_for,
         message_sender=message_sender,
-        prompt_service=core.prompt_service,
-        provider_factory=core.provider_factory,
-        status_service=core.status_service,
-        health_service=core.health_service,
-        session_service=core.session_service,
-        settings_service=core.settings_service,
-        workdir_service=core.workdir_service,
-        pull_request_service=core.pull_request_service,
-        transcription_service=core.transcription_service,
         bot_port=bot_port,
         start_time=core.start_time,
         allowed_chat_ids=ALLOWED_CHAT_IDS,
         default_model=DEFAULT_MODEL,
-        permission_router=core.permission_router,
     )
     app.bot_data[CONTAINER_KEY] = container
+    app.bot_data["gateway_for"] = gateway_for
     logger.info(
         "Service layer initialized (SessionStore + MessageSender + PromptService + AppContainer)"
     )

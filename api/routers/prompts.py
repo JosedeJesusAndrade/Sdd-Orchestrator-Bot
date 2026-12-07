@@ -12,7 +12,6 @@ reads that sink, so a client disconnect never cancels the turn (O9).
 from __future__ import annotations
 
 from typing import Annotated
-from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
 
@@ -44,7 +43,7 @@ from core_config import DEFAULT_SESSION_NAME
 from services.composition import CoreStack
 from services.conversation import ConversationKey
 from services.frontend_gate import AllowAllGate
-from services.prompt_service import ReconcileResult
+from services.prompt_service import ReconcileResult, new_turn_id
 from utils.logging import get_module_logger
 
 logger = get_module_logger(__name__)
@@ -147,7 +146,10 @@ async def submit_prompt(
                 turn_id=cached.turn_id, status=cached.status, session=session_name
             )
 
-    turn_id = f"t-{uuid4().hex[:12]}"
+    # Seed the view with the core's turn-id format so the SSE events and the
+    # ``202`` response agree even before ``submit`` reports the accepted id
+    # (W2: one format, core-owned; no protocol-distinct ``t-`` prefix).
+    turn_id = new_turn_id()
     # ``create_app`` always installs the broker (O14); there is no orphan sink.
     sink = broker.sink_for(str(identity.cid))
     view = ApiChatView(
@@ -162,6 +164,12 @@ async def submit_prompt(
         handler="api_prompt",
         background=True,
     )
+    # Adopt the core-generated id as the single source of truth. No ``await`` has
+    # happened since ``submit`` returned, so the background turn has not emitted
+    # an event yet: retagging the view here keeps SSE and the response identical.
+    if result.turn_id:
+        turn_id = result.turn_id
+        view.turn_id = turn_id
     if result.reconcile is not None:
         metrics.record_reconcile(_reconcile_label(result.reconcile))
     if result.busy:

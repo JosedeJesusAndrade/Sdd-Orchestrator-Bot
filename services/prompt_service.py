@@ -96,8 +96,14 @@ DEFAULT_STALE_ABORT_ATTEMPTS = 3
 DEFAULT_STALE_ABORT_BACKOFF_S = 1.0
 
 
-def _new_turn_id() -> str:
-    """Return a fresh opaque turn identifier for traceability (R-RES-02)."""
+def new_turn_id() -> str:
+    """Return a fresh opaque turn identifier for traceability (R-RES-02).
+
+    This is the SINGLE generator of turn ids shared by every transport: the API
+    router seeds the in-flight view with it and ``InProcessGateway`` returns the
+    core-produced id, so HTTP and in-process submissions report the same format
+    (``turn_<16hex>``).
+    """
     return f"turn_{uuid.uuid4().hex[:16]}"
 
 
@@ -472,7 +478,7 @@ class PromptService:
             provider=provider,
             agent=agent,
             timeout=timeout,
-            turn_id=turn_id or _new_turn_id(),
+            turn_id=turn_id or new_turn_id(),
         )
 
     async def submit_active(

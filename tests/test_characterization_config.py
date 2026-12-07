@@ -21,7 +21,7 @@ from locales import get_strings
 from services.session_store import SessionStore
 from services.settings_service import SettingsService
 from services.workdir_service import WorkdirService
-from tests.handler_fakes import CHAT_ID, FakeMessage, make_context, make_update
+from tests.handler_fakes import CHAT_ID, FakeMessage, gateway_container, make_context, make_update
 
 
 class _FakeSettingsStore:
@@ -59,7 +59,9 @@ async def _run(
         cast(SessionStore, store),
         workdir_service=workdir_service,
     )
-    container = SimpleNamespace(settings_service=service)
+    container = gateway_container(
+        SimpleNamespace(settings_service=service, session_store=store)
+    )
     await config_command(make_update(msg), make_context(container, args=args))
 
 
@@ -231,7 +233,7 @@ async def test_model_command_still_sets_the_effective_model() -> None:
     store = _FakeSettingsStore()
     msg = FakeMessage()
     service = SettingsService(cast(SessionStore, store))
-    container = SimpleNamespace(settings_service=service, session_store=store)
+    container = gateway_container(SimpleNamespace(settings_service=service, session_store=store))
 
     await model_command(make_update(msg), make_context(container, args=["flash"]))
 
@@ -247,7 +249,7 @@ async def test_model_command_no_longer_resolves_m27() -> None:
     store = _FakeSettingsStore()
     msg = FakeMessage()
     service = SettingsService(cast(SessionStore, store))
-    container = SimpleNamespace(settings_service=service, session_store=store)
+    container = gateway_container(SimpleNamespace(settings_service=service, session_store=store))
 
     await model_command(make_update(msg), make_context(container, args=["m27"]))
 

@@ -1,9 +1,9 @@
 """Admin handlers: /test_md, /session_preview.
 
-Architecture change (Week 2→3):
-  All handlers now access services via AppContainer from PTB context
-  instead of lazy-importing the bot module.
-  Direct context.bot.send_message() calls replaced with container.message_sender.
+P2: ``/session_preview`` reads the session list and the OpenCode discovery
+through the per-chat ``GatewayClient`` (the ``SessionsCapability``); it no
+longer imports the core session service or store (R-TG-01). ``/test_md`` only
+exercises ``MessageSender``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.container import AppContainer
-from frontends.telegram.keys import telegram_key
 from handlers import authorized
 from handlers._guards import require_chat, require_message
 from telegram_config import CONTAINER_KEY
@@ -62,30 +61,23 @@ async def session_preview_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Debug: show session state from the core services (no infra imports).
+    """Debug: show the bot sessions and the raw OpenCode discovery.
 
-    Both blocks are resolved through the container: the bot sessions come from
-    ``session_service.list_with_discovered`` (+ the active pointer from
-    ``session_store``) and the raw OpenCode rows from ``session_service.discover``.
-    The handler never imports ``persistence``/``opencode`` directly (R-LEAK-01).
+    Both blocks come from the gateway: ``list_sessions`` is the merged snapshot
+    (bot rows + not-yet-adopted OpenCode rows) and ``discover_sessions`` is the
+    raw OpenCode listing. No ``persistence``/``opencode`` import lives here.
     """
     chat_id = require_chat(update).id
     container = _get_container(context)
-    key = telegram_key(chat_id)
+    gateway = container.gateway_for(chat_id)
 
-    snapshot = await container.session_service.list_with_discovered(key)
-    active = await container.session_store.get_active_session(key)
-    active_name = active.name if active is not None else None
+    snapshot = await gateway.list_sessions()
 
     lines = ["\U0001f4cb *Sesiones del Bot*"]
 
     if snapshot.sessions:
         for session in snapshot.sessions:
-            marker = (
-                "\U0001f7e2"
-                if (session.is_active or session.name == active_name)
-                else "\u26aa"
-            )
+            marker = "\U0001f7e2" if session.is_active else "\u26aa"
             oc_id = (session.real_id or "?")[:20] + "..."
             lines.append(
                 f"{marker} *{session.name}* \u2192 `{oc_id}` (prompts: {session.prompt_count})"
@@ -96,7 +88,7 @@ async def session_preview_command(
     lines.append("")
     lines.append("\U0001f4cb *Sesiones OpenCode (raw)*")
     try:
-        discovered = await container.session_service.discover(key)
+        discovered = await gateway.discover_sessions()
         for oc_session in discovered[:10]:
             lines.append(f"\u2022 `{oc_session.id[:20]}...` {oc_session.title[:40]}")
     except Exception as e:

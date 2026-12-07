@@ -1,41 +1,35 @@
 """Telegram callback handler for permission buttons.
 
 The inline keyboard built by ``TelegramPermissionPresenter`` sends
-``callback_data="perm:<request_id>:<once|always|reject>"``. This handler is the
-only place that turns that click into a ``PermissionDecision``:
+``callback_data="perm:<request_id>:<once|always|reject>"``. This handler parses
+and validates the payload, delegates the decision to the gateway
+(``GatewayClient.reply_permission``) and answers the callback. It deliberately
+does NOT edit the message: the presenter owns the edit and a second one would
+race it.
 
-  1. Parse + validate the callback payload (malformed clicks are answered, not
-     crashed).
-  2. ``permission_router.resolve_from_ui(...)`` — the router is first-wins and
-     returns ``False`` for unknown/already-resolved requests.
-  3. Answer the callback (the little toast Telegram shows on the button).
-
-It deliberately does NOT edit the message: the router notifies every presenter
-after a successful resolution, and ``TelegramPermissionPresenter.resolve``
-owns the edit. Editing here would race the presenter and double-edit the same
-message.
-
-Auth: ``@authorized`` is used on purpose. ``Update.effective_chat`` is present
-on callback queries (it is the chat that owns the original message), so the
-same allow-list gate that protects every command also protects the buttons;
-the keyboard is only ever delivered to allowed chats in the first place.
+P2: the decision travels through the per-chat ``GatewayClient``; the handler no
+longer touches the core ``PermissionRouter`` directly (R-TG-01).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import cast
+from typing import Literal, cast
 
 from telegram import CallbackQuery, Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.container import AppContainer
+from gateway.errors import GatewayError
 from handlers import authorized
-from services.permissions import PermissionDecision, Reply
 from telegram_config import CONTAINER_KEY
 from utils.logging import get_module_logger, log_exception
 
 logger = get_module_logger(__name__)
+
+#: Kept local so importing this handler never pulls in ``gateway.client`` (which
+#: imports the DTO module, and therefore ``api``) on the API-off boot path.
+Reply = Literal["once", "always", "reject"]
 
 ALREADY_RESOLVED_TOAST = "Ya fue resuelto"
 INVALID_CALLBACK_TOAST = "Solicitud inválida"
@@ -99,20 +93,14 @@ async def permission_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     request_id, reply = parsed
-    router = _get_container(context).permission_router
-    if router is None:
-        # CLI rollback path: nothing can be pending, so the button is stale.
-        logger.debug(
-            "Permission callback ignored: no router (CLI backend)",
-            extra={"event": "permission_callback_no_router", "request_id": request_id},
-        )
-        await _answer(query, ALREADY_RESOLVED_TOAST)
-        return
+    chat_id = update.effective_chat.id if update.effective_chat else 0
+    gateway = _get_container(context).gateway_for(chat_id)
+    try:
+        response = await gateway.reply_permission(request_id, cast(Reply, reply))
+    except GatewayError:
+        response = None
 
-    decision = PermissionDecision(reply=cast(Reply, reply))
-    resolved = await router.resolve_from_ui(request_id, decision)
-
-    if not resolved:
+    if response is None or not response.accepted:
         logger.info(
             "Permission callback ignored: already resolved or unknown",
             extra={"event": "permission_callback_unresolved", "request_id": request_id},

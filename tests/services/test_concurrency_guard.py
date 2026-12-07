@@ -284,7 +284,11 @@ async def test_two_concurrent_submits_cannot_double_claim_the_last_slot(
 def _container(service: PromptService) -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(prompt_service=service, message_sender=FakeSender())
+    from tests.handler_fakes import gateway_container
+
+    return gateway_container(
+        SimpleNamespace(prompt_service=service), message_sender=FakeSender()
+    )
 
 
 async def test_telegram_turn_occupies_a_global_slot() -> None:

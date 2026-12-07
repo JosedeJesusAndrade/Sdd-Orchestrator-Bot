@@ -22,6 +22,7 @@ from handlers.permissions import (
 )
 from services.permissions import PermissionDecision, Reply
 from telegram_config import ALLOWED_CHAT_IDS, CONTAINER_KEY, GATE_KEY
+from tests.handler_fakes import gateway_factory
 
 
 class _FakeQuery:
@@ -62,7 +63,9 @@ def _build(
         effective_chat=SimpleNamespace(id=chat_id if chat_id is not None else ALLOWED_CHAT_IDS[0]),
         callback_query=query,
     )
-    container = SimpleNamespace(permission_router=router)
+    container = SimpleNamespace(
+        gateway_for=gateway_factory(SimpleNamespace(permission_router=router))
+    )
     context = SimpleNamespace(
         application=SimpleNamespace(
             bot_data={

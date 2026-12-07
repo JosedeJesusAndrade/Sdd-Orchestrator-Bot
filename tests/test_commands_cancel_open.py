@@ -25,6 +25,7 @@ from tests.handler_fakes import (
     CHAT_ID,
     FakeMessage,
     FakeSender,
+    gateway_container,
     make_context,
     make_update,
 )
@@ -89,7 +90,8 @@ class _OpenPromptService:
 
 
 def _container(**services: Any) -> SimpleNamespace:
-    return SimpleNamespace(**services)
+    sender = services.pop("message_sender", None)
+    return gateway_container(SimpleNamespace(**services), message_sender=sender)
 
 
 async def test_cancel_resolves_active_session_and_cancels_without_submit() -> None:
