@@ -101,3 +101,20 @@ def test_busy_copy_is_chosen_by_reason_with_retry_after() -> None:
     keywords = {kw.arg for call in calls for kw in call.keywords}
     assert "retry_after" in keywords
     assert "limit" in keywords
+
+
+def test_after_explorer_select_loads_the_last_session_or_a_new_chat() -> None:
+    after = _function(_tree(), "after_explorer_select")
+    # The new workdir's LAST session (server list order) must be mounted, with a
+    # fresh draft as the empty-workdir fallback.
+    assert _name_calls(after, "last_session_name"), (
+        "after_explorer_select must resolve the last session of the new workdir"
+    )
+    assert _name_calls(after, "select_session") or _name_calls(after, "new_chat"), (
+        "after_explorer_select must select a session or create a draft"
+    )
+    # The snapshot must be refreshed BEFORE it is inspected.
+    refresh_lines = [call.lineno for call in _name_calls(after, "refresh_all")]
+    last_lines = [call.lineno for call in _name_calls(after, "last_session_name")]
+    assert refresh_lines and last_lines
+    assert min(refresh_lines) < min(last_lines)

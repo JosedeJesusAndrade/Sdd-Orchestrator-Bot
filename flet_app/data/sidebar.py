@@ -103,6 +103,24 @@ class SidebarSnapshot:
     active_name: str | None = None
 
 
+def last_session_name(snapshot: SidebarSnapshot) -> str | None:
+    """Handle of the most recent session in ``snapshot`` (server list order).
+
+    ``/v1/sidebar`` already orders sessions by recency (``time_updated DESC``)
+    and PREPENDS drafts (``real_id is None``), so the most recent real session is
+    the first row with a ``real_id``. When only drafts exist, the first draft is
+    the newest. The HTTP fallback chain is ``name`` -> ``adopted_name`` ->
+    ``real_id``; ``None`` means the list is empty.
+    """
+    if not snapshot.sessions:
+        return None
+    latest = next(
+        (session for session in snapshot.sessions if session.real_id is not None),
+        snapshot.sessions[0],
+    )
+    return latest.name or latest.adopted_name or latest.real_id
+
+
 # ── Stored-title overlay (D2 — the rename must be VISIBLE) ─────────────
 
 

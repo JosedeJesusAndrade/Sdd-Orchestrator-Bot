@@ -66,7 +66,7 @@ from flet_app.data.gateway_sources import (  # noqa: E402
 )
 from flet_app.data.model_selector import ModelSelectorController  # noqa: E402
 from flet_app.data.session_switch import SessionSwitcher, SwitchResult  # noqa: E402
-from flet_app.data.sidebar import SidebarController  # noqa: E402
+from flet_app.data.sidebar import SidebarController, last_session_name  # noqa: E402
 from flet_app.data.status_strip import StatusStripController  # noqa: E402
 from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
 from flet_app.flet_chat_view import render_history  # noqa: E402
@@ -914,8 +914,13 @@ async def main(page: ft.Page) -> None:
         page.run_task(show_chat)
 
     async def after_explorer_select() -> None:
-        """Refresh the chrome for the new workdir, then reveal the chat."""
+        """Refresh for the new workdir, load its last session (or a new draft)."""
         await refresh_all()
+        target = last_session_name(sidebar.snapshot)
+        if target is not None:
+            await select_session(target)
+        else:
+            await new_chat()
         await host.show(chat.control)
 
     presenter: ExplorerPresenter

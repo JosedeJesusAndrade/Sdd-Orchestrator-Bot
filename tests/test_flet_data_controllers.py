@@ -20,6 +20,7 @@ from flet_app.data.sidebar import (
     DEFAULT_PROFILE_NAME,
     SidebarController,
     SidebarSnapshot,
+    last_session_name,
 )
 from flet_app.data.state import (
     Loadable,
@@ -819,3 +820,71 @@ async def test_explorer_recent_returns_the_recorded_paths(tmp_path: Path) -> Non
     await controller.select(project)
 
     assert await controller.recent() == (project.resolve(),)
+
+
+# ── last_session_name (workdir switch -> last session) ─────────────────
+
+
+def _snapshot_of(sessions: list[ConversationSummary]) -> SidebarSnapshot:
+    return SidebarSnapshot(
+        expanded=True,
+        sessions=tuple(sessions),
+        active_real_id=None,
+        workdir="C:/proj",
+        model="",
+        state=LoadIdle[None](),
+        error=None,
+        profile_name="Ana",
+    )
+
+
+def _row(
+    real_id: str | None,
+    *,
+    name: str | None = None,
+    adopted_name: str | None = None,
+) -> ConversationSummary:
+    return ConversationSummary(
+        real_id=real_id,
+        title=name or real_id or "draft",
+        created_at=0,
+        updated_at=0,
+        message_count=0,
+        directory="/w",
+        agent="opencode",
+        adopted_name=adopted_name,
+        name=name,
+        pending=real_id is None,
+    )
+
+
+def test_last_session_name_empty_is_none() -> None:
+    assert last_session_name(_snapshot_of([])) is None
+
+
+def test_last_session_name_picks_the_first_engine_row_in_list_order() -> None:
+    # Drafts are PREPENDED by the server; the first engine row is the newest.
+    draft = _row(None, name="chat-9")
+    newest = _row("ses_b", name="chat-b")
+    older = _row("ses_a", name="chat-a")
+
+    assert last_session_name(_snapshot_of([draft, newest, older])) == "chat-b"
+
+
+def test_last_session_name_ignores_drafts_when_an_engine_exists() -> None:
+    draft = _row(None, name="chat-9")
+    engine = _row("ses_a", name="chat-a")
+
+    assert last_session_name(_snapshot_of([draft, engine])) == "chat-a"
+
+
+def test_last_session_name_only_drafts_returns_the_first_draft() -> None:
+    drafts = [_row(None, name="chat-9"), _row(None, name="chat-10")]
+
+    assert last_session_name(_snapshot_of(drafts)) == "chat-9"
+
+
+def test_last_session_name_falls_back_to_adopted_name_then_real_id() -> None:
+    assert last_session_name(_snapshot_of([_row("ses_a", name="chat-1")])) == "chat-1"
+    assert last_session_name(_snapshot_of([_row("ses_b", adopted_name="chat-2")])) == "chat-2"
+    assert last_session_name(_snapshot_of([_row("ses_c")])) == "ses_c"
