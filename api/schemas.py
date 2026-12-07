@@ -46,14 +46,37 @@ def _iso_utc(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
-def epoch_to_iso_utc(epoch: int) -> str:
-    """Convert a Unix epoch (seconds) into an ISO-8601 UTC string."""
-    return _iso_utc(datetime.fromtimestamp(epoch, tz=UTC))
+#: Values above this are treated as epoch MILLISECONDS. 1e11 seconds is the year
+#: 5138, so every real second-based value stays below it while OpenCode's
+#: millisecond timestamps (~1.79e12 today) sit well above it.
+_EPOCH_MS_THRESHOLD = 100_000_000_000
+
+
+def _epoch_seconds(epoch: int | float) -> float:
+    """Normalize a Unix epoch expressed in SECONDS or MILLISECONDS to seconds."""
+    value = float(epoch)
+    if abs(value) > _EPOCH_MS_THRESHOLD:
+        value /= 1000.0
+    return value
 
 
 def epoch_to_dt(epoch: int) -> datetime:
-    """Convert a Unix epoch (seconds) into a timezone-aware UTC datetime."""
-    return datetime.fromtimestamp(epoch, tz=UTC)
+    """Convert a Unix epoch (seconds OR milliseconds) into an aware UTC datetime.
+
+    OpenCode persists session timestamps in milliseconds; other callers may pass
+    seconds. Units are normalized (``> 1e11`` is treated as ms). A malformed or
+    out-of-range value NEVER raises — it falls back to the Unix epoch so a bad
+    row cannot turn ``/v1/conversations`` or ``/v1/sidebar`` into a 500.
+    """
+    try:
+        return datetime.fromtimestamp(_epoch_seconds(epoch), tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def epoch_to_iso_utc(epoch: int) -> str:
+    """Convert a Unix epoch (seconds OR milliseconds) into an ISO-8601 UTC string."""
+    return _iso_utc(epoch_to_dt(epoch))
 
 
 #: A datetime that serializes as an ISO-8601 UTC string in JSON output.

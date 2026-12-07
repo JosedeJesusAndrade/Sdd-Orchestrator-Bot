@@ -16,6 +16,7 @@ explorer keeps rendering failures inline.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from gateway import dto
@@ -37,12 +38,23 @@ _MAX_LIST = 200
 # ── DTO -> core dataclass mapping ──────────────────────────────────────
 
 
+def _epoch_ms(value: datetime) -> int:
+    """Milliseconds since the Unix epoch — the unit the core/Flet UI uses.
+
+    The DTO carries an aware ``datetime``; the core dataclasses and the drawer
+    (``session_buckets``/``relative_time``) work in epoch MILLISECONDS, which is
+    also what OpenCode stores natively. ``round`` keeps the ms precision the
+    float round-trip would otherwise truncate by one.
+    """
+    return int(round(value.timestamp() * 1000))
+
+
 def _summary(out: dto.ConversationSummaryOut) -> ConversationSummary:
     return ConversationSummary(
         real_id=out.real_id,
         title=out.title,
-        created_at=int(out.created_at.timestamp()),
-        updated_at=int(out.updated_at.timestamp()),
+        created_at=_epoch_ms(out.created_at),
+        updated_at=_epoch_ms(out.updated_at),
         message_count=out.message_count,
         directory=out.directory,
         agent=out.agent,
@@ -73,7 +85,7 @@ def _message(out: dto.MessageOut) -> Message:
         id=out.id,
         role=out.role,
         text=out.text,
-        timestamp=int(out.timestamp.timestamp()),
+        timestamp=_epoch_ms(out.timestamp),
         parts=parts,
     )
 

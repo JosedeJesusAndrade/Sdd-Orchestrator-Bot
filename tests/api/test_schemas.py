@@ -19,6 +19,8 @@ from api.schemas import (
     MessageOut,
     MessagePartOut,
     StatusSnapshotOut,
+    epoch_to_dt,
+    epoch_to_iso_utc,
 )
 from services.agent_sessions import ConversationSummary, Message, MessagePart
 from services.status_service import StatusSnapshot
@@ -165,3 +167,43 @@ def test_prompt_dtos_carry_session() -> None:
     assert state.session == "chat-1"
     assert PromptCancelRequest(session="chat-2").session == "chat-2"
     assert PromptReconcileRequest().session is None
+
+
+# ── Epoch unit normalization (ms-as-seconds bugfix) ────────────────────
+
+
+def test_epoch_to_dt_accepts_seconds_and_milliseconds_identically() -> None:
+    # 1_790_000_000 s and 1_790_000_000_000 ms are the SAME instant.
+    assert epoch_to_dt(1_790_000_000) == epoch_to_dt(1_790_000_000_000)
+    assert epoch_to_iso_utc(1_790_000_000_000) == epoch_to_iso_utc(1_790_000_000)
+
+
+def test_epoch_to_dt_handles_a_real_world_millisecond_value() -> None:
+    # ~1.79e12 is the shape OpenCode writes today; on Windows the old seconds
+    # path raised ``OSError: [Errno 22]``.
+    milliseconds = 1_792_003_123_456
+    expected = datetime.fromtimestamp(1_792_003_123.456, tz=UTC)
+    assert epoch_to_dt(milliseconds) == expected
+
+
+def test_conversation_summary_millisecond_epochs_do_not_raise() -> None:
+    core = ConversationSummary(
+        real_id="ses_ms",
+        title="T",
+        created_at=1_790_000_000_000,
+        updated_at=1_790_000_100_000,
+        message_count=1,
+        directory="/tmp",
+        agent="opencode",
+        is_active=True,
+        adopted_name="chat-1",
+    )
+    payload = json.loads(ConversationSummaryOut.from_core(core).model_dump_json())
+    assert _is_iso_utc(payload["created_at"])
+    assert _is_iso_utc(payload["updated_at"])
+    assert payload["created_at"].startswith("2026-")
+
+
+def test_epoch_to_dt_bad_value_falls_back_instead_of_raising() -> None:
+    assert epoch_to_dt(10**30) == datetime(1970, 1, 1, tzinfo=UTC)
+    assert _is_iso_utc(epoch_to_iso_utc(10**30))
