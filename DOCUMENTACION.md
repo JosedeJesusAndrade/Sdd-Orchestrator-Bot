@@ -39,12 +39,14 @@ Está dirigida a quien necesita mantener, extender o desplegar el bot.
 ### 1.1 Propósito
 
 Este proyecto es un **core frontend-agnóstico** para ejecutar prompts de
-desarrollo contra un agente **OpenCode**. Expone ese core mediante dos
-frontends:
+desarrollo contra un agente **OpenCode**. El core se expone como **API HTTP/SSE
+`/v1`** (entry point `api_main.py`) y todos los clientes consumen esa superficie
+a través de `GatewayClient`:
 
-- **Telegram** (`frontends/telegram/`, entry point `bot.py`), orientado a uso
-  móvil y operación remota.
-- **Flet** (`flet_app/`), una GUI de escritorio/Android de un solo usuario.
+- **Telegram** (`frontends/telegram/`, entry point `bot.py`), frontend opcional
+  in-process (`InProcessGateway`) orientado a uso móvil y operación remota.
+- **Flet** (`flet_app/`), una GUI de escritorio/Android de un solo usuario que es
+  cliente HTTP/SSE (`HttpGateway`) de la API; no construye el core.
 
 El core vive en `services/` y no conoce Telegram ni Flet. El agente OpenCode se
 consume de dos formas:
@@ -75,8 +77,9 @@ transporta prompts y respuestas.
 |---|---|---|
 | Lenguaje | Python `>=3.11` | `pyproject.toml` |
 | Bot | `python-telegram-bot>=21.0` | Probado con 22.8 |
-| GUI | `flet==1.0.3` (extra `gui`) | Pensada primero para móvil |
-| HTTP/SSE | `httpx>=0.28` | Cliente del servidor OpenCode |
+| GUI | `flet==1.0.3` (extra `gui`) | Cliente HTTP/SSE de la API; pensada primero para móvil |
+| API | `fastapi` + `uvicorn` | API HTTP/SSE `/v1` sobre el core |
+| HTTP/SSE | `httpx>=0.28` | Cliente HTTP/SSE (API y servidor OpenCode) |
 | Orquestador | OpenCode (`server` o `cli`) | El binario se autodetecta |
 | Voz | `openai>=1.0.0` (opcional) | Whisper `whisper-1` |
 | Lint | `ruff` | Reglas `E, F, I, N, W, UP, B, C4, SIM, T20` |
@@ -94,7 +97,7 @@ transporta prompts y respuestas.
 |---|---|---|---|
 | Core | `services/`, `core_config.py`, `formatting/`, `opencode/`, `persistence/` | Dominio, orquestación, persistencia y puertos | stdlib y módulos del core (`core_config`, `formatting`, `opencode`, `persistence`, `utils`) |
 | Frontends | `frontends/telegram/`, `flet_app/`, `handlers/`, `bot.py` | Transporte, UI, autenticación y composición | todo el core |
-| API HTTP (futura) | — | Exponer el core por HTTP | el core |
+| API | `api/` | Expone el core por HTTP/SSE (`/v1`) | el core |
 
 La regla que sostiene el diseño es verificable:
 
@@ -107,15 +110,19 @@ importación de cada módulo del core en un subproceso (sin `telegram`/`flet` en
 
 ### 2.2 Composition roots
 
-`bot.py` y `flet_app/main.py` son los *composition roots*. Ambos llaman a
+`bot.py` y `api_main.py` son los *composition roots*. Ambos llaman a
 `services.composition.build_prompt_stack()` y le inyectan sus propios
 adaptadores:
 
 ```text
-Telegram ──> bot.py ───────────────┐
-                                   ├──> build_prompt_stack() ──> CoreStack
-Flet ─────> flet_app/main.py ──────┘
+Telegram ──> bot.py (InProcessGateway) ──┐
+                                         ├──> build_prompt_stack() ──> CoreStack
+Flet ─────> HttpGateway ──> API /v1 ─────┘   (API servida por api_main.py)
 ```
+
+`flet_app/main.py` **no** es un composition root: es un cliente HTTP/SSE que no
+construye el core ni abre un segundo `SessionStore`; habla con la API a través de
+`GatewayClient`/`HttpGateway`.
 
 `CoreStack` (`services/composition.py`) contiene el grafo compartido:
 `SessionStore`, `AIProviderFactory`, `PromptService`, `StatusService`,
@@ -144,7 +151,7 @@ recurso, a los alias de `MODEL_ALIASES`. Cachea las opciones 300 s y recomputa
 | `ProgressHandle` | `services/chat_view.py` | `_TelegramProgressHandle` | `FletProgressHandle` |
 | `PermissionPort` / `PermissionPresenter` | `services/permissions.py` | `frontends/telegram/permission_presenter.py` | `flet_app/flet_permission_presenter.py` |
 | `AIBackend` | `services/ai_backend.py` | `opencode_server_backend.py` / `opencode_cli_backend.py` | igual |
-| `FrontendGate` | `services/frontend_gate.py` | `TelegramGate` (`frontends/telegram/gate.py`) | `AllowAllGate` |
+| `FrontendGate` | `services/frontend_gate.py` | `TelegramGate` (`frontends/telegram/gate.py`) | — (la API autentica con bearer token) |
 | `ConversationKey` | `services/conversation.py` | `frontends/telegram/keys.py` | `flet_app/keys.py` |
 | `SessionStorePort` | `services/session_store.py` | `SessionStore` | `SessionStore` |
 | `ProviderFactoryPort` | `services/ai_provider_factory.py` | `AIProviderFactory` | `AIProviderFactory` |
@@ -157,7 +164,9 @@ opaco: el core no ve `message_id` ni operaciones de edición de la plataforma.
 Con el backend por defecto (`server`):
 
 1. Telegram entrega el `Update`; `@authorized` valida el chat.
-2. El handler llama a `PromptService.execute(conversation_id, prompt, view)`.
+2. El handler llama a `container.gateway_for(chat_id).submit(prompt, view=...)`;
+   el gateway fija la identidad `telegram:{chat_id}` y delega en
+   `PromptService.submit_active` (o `submit` si se indica una sesión).
 3. `PromptService` verifica que no haya otro prompt en ejecución para esa
    conversación.
 4. Lee modelo (`SessionStore.get_model`) y sesión activa
@@ -204,8 +213,9 @@ Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 
 | Componente | Rol | Ubicación |
 |---|---|---|
-| `bot.py` | Entry point de Telegram, registro de handlers, lifecycle | raíz |
-| `flet_app/main.py` | Entry point de Flet, composición y warm-up | `flet_app/` |
+| `bot.py` | Entry point de Telegram (in-process), registro de handlers, lifecycle | raíz |
+| `api_main.py` | Entry point de la API HTTP/SSE (`/v1`), solo API sin Telegram | raíz |
+| `flet_app/main.py` | Entry point de Flet, cliente HTTP/SSE de la API | `flet_app/` |
 | `build_prompt_stack()` | Composition root del core | `services/composition.py` |
 | `AppContainer` | Payload DI de Telegram | `frontends/telegram/container.py` |
 | `PromptService` | Orquestación de prompts, cancelación, entrega | `services/prompt_service.py` |
@@ -223,10 +233,11 @@ Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 
 La capa `flet_app/data/` concentra la lógica de la GUI sin importar `flet`:
 `SidebarController`, `SessionSwitcher`, `ExplorerController`,
-`ModelSelectorController` y `StatusStripController`. Cada controlador consume
-puertos del core y publica un snapshot tipado; las vistas (`screens/`,
-`components/`) solo pintan datos y emiten callbacks. `tests/test_flet_data_boundary.py`
-impone que esa capa no importe widgets.
+`ModelSelectorController` y `StatusStripController`. Cada controlador consume el
+`GatewayClient` (vía los adaptadores de `flet_app/data/gateway_sources.py`) y
+publica un snapshot tipado; las vistas (`screens/`, `components/`) solo pintan
+datos y emiten callbacks. `tests/test_flet_data_boundary.py` impone que esa capa
+no importe widgets.
 
 ### 2.8 Formateo y troceo del output
 
@@ -281,7 +292,7 @@ La plantilla comentada es `.env.example`.
 | `BOT_LOG_FILE` | No | `<repo>/bot.log` | Archivo de log rotativo (5 MB, 3 backups). |
 | `EXPLORE_DB` | No | deshabilitado | `1`/`true`/`yes` explora el esquema de `opencode.db` al arrancar. |
 | `OPENCODE_DB_PATH` | No | `$XDG_DATA_HOME/opencode/opencode.db` o `~/.local/share/opencode/opencode.db` | SQLite usado por las lecturas directas de historial (tests e instalaciones a medida). |
-| `API_MAX_CONCURRENT_TURNS` | No | `3` | Límite **GLOBAL del proceso** (compartido por Telegram, API y Flet in-process) de turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
+| `API_MAX_CONCURRENT_TURNS` | No | `3` | Límite **GLOBAL del proceso** (compartido por todos los clientes del proceso: Telegram y los clientes de la API, Flet incluido) de turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
 | `API_PER_CLIENT_MAX_CONCURRENT_TURNS` | No | deshabilitado | Sub-cap **opcional** por cliente (rango `1-8`). Apagado por defecto; si se define, limita a un cliente sin reducir el techo global y rechaza con `concurrency_limit`. |
 | `API_ENGINE_CAPACITY_PATH` | No | `data/engine_capacity.json` | Veredicto del arnés de capacidad del motor; si existe, **capa** el límite. Falta o SKIP = límite intacto. |
 
@@ -289,7 +300,7 @@ Notas:
 
 - `OPENCODE_TIMEOUT` y `OPENCODE_PERMISSION_TIMEOUT` se convierten con `int()`;
   un valor no numérico falla al importar `core_config`.
-- El servidor escucha solo en loopback porque el bot es su único cliente. Un
+- El servidor escucha solo en loopback porque los procesos que construyen el core (bot/API) son locales. Un
   host distinto lanza `OpenCodeServerConfigError` salvo
   `OPENCODE_SERVER_ALLOW_REMOTE=1`.
 - `OPENCODE_SERVER_PASSWORD` nunca se escribe en los logs.
@@ -387,9 +398,11 @@ en cada `list()`.
 
 ### 5.1 Concepto
 
-Cada conversación (`telegram:{chat_id}` o `flet:local`) mantiene sesiones
-nombradas. Una sola está activa. Una sesión puede existir sin ID real de
-OpenCode (`id: null`): se materializa en el próximo prompt.
+Cada conversación mantiene sesiones nombradas. La clave depende del cliente:
+`telegram:{chat_id}` en Telegram y `api:{client_id}` en clientes API/Flet
+autenticados con bearer token; `flet:local` es solo una clave local legada. Una
+sola sesión está activa. Una sesión puede existir sin ID real de OpenCode
+(`id: null`): se materializa en el próximo prompt.
 
 ### 5.2 `SessionStore` — internals
 
@@ -443,6 +456,11 @@ reset_session(conversation_id)
   }
 }
 ```
+
+Las claves de conversación siguen el formato de §5.1: `telegram:{chat_id}` para
+Telegram, `api:{client_id}` para clientes API/Flet autenticados con bearer token,
+y `flet:local` únicamente como clave local/legada. El ejemplo de arriba usa una
+conversación de Telegram.
 
 | Campo | Descripción |
 |---|---|
@@ -542,8 +560,8 @@ Cualquier otro valor lanza `ValueError` al construir el core.
   rechaza (fail closed).
 - El supervisor del manager revisa la salud cada 30 s y reinicia tras 3 fallos
   consecutivos.
-- La GUI y el bot pueden compartir el servidor; `stop()` solo mata el proceso
-  que el manager lanzó (ownership).
+- El bot y la API reutilizan un mismo `opencode serve` (adopción); `stop()` solo
+  mata el proceso que el manager lanzó (ownership).
 
 ### 6.3 Modo CLI (rollback)
 
@@ -573,8 +591,8 @@ opencode run --format json [--model <model>] [--agent <agent>] \
 4. Un fallo de configuración o de arranque se registra y termina con
    `SystemExit(1)`, sin traceback crudo.
 
-`warm_up_server()` es la variante de la GUI: nunca lanza; devuelve `False` y la
-GUI muestra un aviso para reintentar en el próximo mensaje.
+`warm_up_server()` es un warm-up opcional que nunca lanza: devuelve `False` ante
+un fallo de arranque para que el llamador muestre un aviso y reintente.
 
 ### 6.5 Concurrencia entre sesiones (modo server)
 
@@ -728,14 +746,19 @@ Reglas:
 
 ### 9.1 Ejecución
 
+La interfaz Flet es un **cliente HTTP/SSE** de la API `/v1`, no un composition
+root: no construye el core ni abre un segundo `SessionStore`. Habla con la API a
+través de `GatewayClient`/`HttpGateway` (REST + SSE) y resuelve los permisos por
+`/v1/permissions`.
+
 ```bash
 pip install -e ".[gui]"
-python -m flet_app.main
+python -m flet run flet_app/main.py
 ```
 
-Desde la raíz del repo. El entry point también funciona con
-`flet run flet_app/main.py` (el módulo ajusta `sys.path` cuando se ejecuta como
-script).
+Desde la raíz del repo, con la API levantada y `API_BASE_URL` apuntando a ella.
+En el primer arranque Flet pide un código de pairing por loopback y guarda el
+token en `data/flet_client.json`.
 
 ### 9.2 Pantallas, componentes y tokens
 
@@ -775,8 +798,11 @@ impone el límite.
 - `FletChatView` implementa `ChatView`; `source_label = "📱 Flet"`.
 - `FletPermissionPresenter` muestra `ft.AlertDialog` modales, uno a la vez, con
   cola para solicitudes simultáneas.
-- `AllowAllGate` es la política v1: acceso físico al dispositivo.
-- La clave es **`flet:local`** (`flet_app/keys.py`), estable entre arranques.
+- Flet no usa un `FrontendGate` local: la autenticación es el bearer token de la
+  API (ver §10.2).
+- La identidad real de la conversación la fija el bearer token como
+  **`api:{client_id}`**; `flet:local` (`flet_app/keys.py`) queda solo como clave
+  local de los controladores y como bucket legado de migración.
 
 ### 9.5 Sesiones recientes y cambio de sesión
 
@@ -817,13 +843,17 @@ impone el límite.
 - El texto del asistente conserva encabezados, listas, código y énfasis; los
   turnos en blanco se omiten.
 
-### 9.9 Warm-up y servidor compartido
+### 9.9 Arranque, pairing y reconexión
 
-- `main()` construye el core, monta la UI y luego ejecuta `warm_up_gui()`:
-  adopta o lanza el servidor antes del primer prompt.
-- Si el warm-up falla, muestra un aviso; el siguiente mensaje reintenta.
-- Al cerrar la GUI **nunca** se detiene el servidor: el bot puede compartirlo.
-- Si no hay workdir explícito para `flet:local`, la GUI lo fija a `BASE_DIR`.
+- `main()` monta la UI y actúa como cliente de la API: no construye el core ni
+  adopta/lanza el servidor OpenCode; el lifecycle del servidor pertenece al
+  proceso de la API (`api_main.py`, o `bot.py` con la API embebida).
+- En el primer arranque hace el pairing por loopback y persiste el bearer token
+  en `data/flet_client.json`; las lecturas y escrituras van por `HttpGateway`.
+- El pump SSE (`FletEventPump`) se reconecta con backoff y **nunca** aborta un
+  turno en curso (O9 / R-FLET-05).
+- El workdir inicial proviene de la API (`workdir_source.roots()`), no de un
+  default local; al cerrar la GUI no se detiene la API ni el servidor OpenCode.
 
 ### 9.10 Empaquetado
 
@@ -849,10 +879,13 @@ Funciona tanto en modo editable como en una instalación no editable.
 
 ### 10.2 Flet
 
-- `AllowAllGate` autoriza todo: el modelo de seguridad es el acceso físico al
-  dispositivo.
-- El camino `authorize_request()` / `finish_request()` es el mismo que Telegram,
-  así que los eventos de logging y el `request_id` no divergen.
+- La GUI se autentica contra la API con un **bearer token**: pairing por loopback
+  en el primer arranque y persistencia en `data/flet_client.json`.
+- El token fija el `client_id`, que determina la clave de conversación
+  `api:{client_id}` (ver §9.4).
+- El acceso físico al dispositivo ya no es el límite de seguridad: el control
+  vive en la API (bind loopback por defecto, pairing solo por loopback y tokens
+  revocables).
 
 ---
 
@@ -1095,6 +1128,9 @@ Decisiones vigentes:
   `pull_request_service`.
 - `launcher.bat` es exclusivo de Windows. En Linux usa `systemd`, `supervisor`
   o un script equivalente que reinicie tras el exit code 42.
+- **Sin VPS / despliegue local:** para levantar la API (`api_main.py`), Flet y
+  Telegram en tu equipo y exponer la API por un túnel, consulta la sección
+  [Quickstart sin VPS](README.md#quickstart-sin-vps) del README.
 - Crea el venv e instala dependencias:
 
   ```bash
@@ -1117,6 +1153,7 @@ Decisiones vigentes:
 ```text
 Sdd-Orchestrator-Telegram-Bot/
 ├── bot.py                          # Entry point de Telegram
+├── api_main.py                     # Entry point de la API HTTP/SSE (sin Telegram)
 ├── core_config.py                  # Config del core (sin SystemExit en import)
 ├── telegram_config.py              # Token + allow-list + fail-fast explícito
 ├── launcher.bat                    # Babysitter Windows (exit 42 -> pull + restart)
@@ -1126,6 +1163,9 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── sessions.example.json           # Plantilla
 ├── pyproject.toml                  # Deps, ruff, mypy, pytest, paquetes
 ├── .env.example                    # Plantilla de variables
+│
+├── api/                            # API HTTP/SSE (/v1): routers, auth, SSE
+├── gateway/                         # GatewayClient: in-process, HTTP, DTOs, errores
 │
 ├── services/                       # Core PTB-free
 │   ├── composition.py              # build_prompt_stack() / CoreStack
@@ -1183,7 +1223,7 @@ Sdd-Orchestrator-Telegram-Bot/
 │   └── ci.py                       # /pr /update /wdir
 │
 ├── flet_app/                       # Frontend Flet
-│   ├── main.py                     # Entry point + composición + ExplorerPresenter
+│   ├── main.py                     # Entry point + cliente HTTP/SSE + ExplorerPresenter
 │   ├── flet_chat_view.py           # ChatView + render de Markdown
 │   ├── flet_permission_presenter.py
 │   ├── edit_mode.py                # Modo edición del drawer

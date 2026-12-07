@@ -1,6 +1,6 @@
 # Sdd-Orchestrator-Bot
 
-Una **puerta de entrada personal al desarrollo con IA**: un solo bot que conecta a tus clientes (Telegram y una interfaz gráfica en Flet) con un agente de programación por CLI. El bot se encarga del ciclo de vida del agente, de los permisos interactivos y de la continuidad de las sesiones, para que puedas dirigir trabajo real de software desde el teléfono.
+Una **puerta de entrada personal al desarrollo con IA** con la **API HTTP/SSE `/v1` como producto**. La API expone el motor de agente (OpenCode) y todos los clientes la consumen a través del mismo contrato `GatewayClient`: la interfaz Flet, el bot de Telegram y un futuro APK. **Telegram es un frontend secundario opcional y gratuito**: no requiere un servidor dedicado, y la API puede ejecutarse sola con `api_main.py`.
 
 ![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
 ![Tests](https://img.shields.io/badge/tests-1123%20passing-brightgreen)
@@ -10,13 +10,15 @@ Una **puerta de entrada personal al desarrollo con IA**: un solo bot que conecta
 
 ## Qué es
 
-Trabajar con un agente de programación normalmente significa quedarse frente a una terminal. Este proyecto elimina esa restricción: el servidor se ejecuta en un VPS Linux, la aplicación vive en tu teléfono y un solo bot es el puente entre ambos. Recibe los prompts, transmite en vivo el avance del agente, reenvía las solicitudes de permisos para que las apruebes y mantiene cada conversación reanudable tras los reinicios.
+El producto es la **API `/v1`**: un contrato HTTP/SSE único sobre el núcleo (`CoreStack`) que gestiona sesiones, prompts, permisos y concurrencia del agente. Cada cliente —la interfaz Flet, Telegram y un eventual APK— habla con esa superficie a través de `GatewayClient`: Flet por HTTP/SSE (`HttpGateway`) y Telegram in-process (`InProcessGateway`). No hay lógica de negocio duplicada por frontend.
 
-El bot es deliberadamente **agnóstico del frontend**. Toda la lógica de negocio vive en un núcleo puro en `services/`; Telegram (`frontends/telegram/`) y la aplicación Flet (`flet_app/`) son adaptadores delgados que implementan los puertos del núcleo. El mismo punto de composición `build_prompt_stack()` alimenta a ambos, de modo que los dos clientes comparten una única ruta de orquestación en lugar de divergir. Cambiar o añadir un frontend —o el backend de IA detrás del puerto `AIBackend`— nunca toca el dominio.
+El diseño es **agnóstico del frontend**. Toda la lógica de negocio vive en un núcleo puro en `services/`; la API (`api/`), Telegram (`frontends/telegram/`) y la interfaz Flet (`flet_app/`) son adaptadores delgados sobre ese núcleo. El mismo punto de composición `build_prompt_stack()` alimenta a todos, de modo que comparten una única ruta de orquestación. Cambiar o añadir un frontend —o el backend de IA detrás del puerto `AIBackend`— nunca toca el dominio.
+
+Telegram es **opcional**: si no quieres mantener un bot, la API corre sola con `api_main.py` y cualquier cliente se conecta por HTTP. Consulta [Quickstart sin VPS](#quickstart-sin-vps) para levantar todo en local, sin servidor dedicado.
 
 Hoy el único backend de agente implementado y funcional es **OpenCode** (servidor HTTP por defecto, CLI como rollback). El puerto `AIBackend` es el punto de extensión previsto para **adaptadores futuros (Codex, Claude Code, …), que están en desarrollo** y todavía no forman parte de las funcionalidades disponibles.
 
-### Telegram de un vistazo
+### Telegram de un vistazo (frontend opcional)
 
 | Comando | Qué hace |
 |---|---|
@@ -51,14 +53,14 @@ La referencia completa de comandos está en [DOCUMENTACION.md](DOCUMENTACION.md)
 - **Modo de edición.** Renombra en línea los títulos de las sesiones vinculadas al bot desde el panel; si algo falla, el modo de edición permanece activo para que puedas reintentar.
 - **Selector de modelo respaldado por el catálogo real.** El selector lee la lista `providers` en vivo del agente y muestra solo los modelos que el agente puede ejecutar, agrupados por proveedor, con el modelo activo de la conversación marcado.
 - **Ciclo de vida del servidor con un supervisor.** El bot adopta un `opencode serve` saludable o lanza el suyo propio, espera en `/global/health` y lo supervisa; al apagarse solo detiene las instancias que él mismo inició, de modo que el bot y la GUI pueden compartir un mismo servidor.
-- **Dos frontends, un solo núcleo.** Telegram en producción y una GUI Flet 1.0.3 pensada primero para móvil, ambas compuestas a partir de los mismos servicios y puertos.
+- **Una API, varios clientes.** La API `/v1` es el producto; la interfaz Flet 1.0.3 es su cliente HTTP/SSE y Telegram un frontend secundario opcional. Todos comparten el mismo contrato `GatewayClient` y el mismo núcleo.
 
 ## Arquitectura
 
 ```text
-  Telegram (phone) ──┐
-                     ├── ports ──►  CORE (services/)  ──►  AIBackend  ──►  OpenCode server / CLI
-  Flet GUI (phone) ──┘             domain · orchestration · persistence
+  Flet GUI   (HTTP/SSE) ──┐
+  APK futuro (HTTP/SSE) ──┼──►  API /v1  ──►  CORE (services/)  ──►  AIBackend  ──►  OpenCode server / CLI
+  Telegram   (in-proc)  ──┘     GatewayClient    domain · orchestration · persistence
 ```
 
 La regla que sostiene todo el diseño es una sola y verificable:
@@ -73,7 +75,7 @@ No es una convención: `tests/test_core_isolation_boundary.py` importa cada mód
 |---|---|---|---|
 | Núcleo | `services/`, `core_config.py`, `formatting/`, `opencode/`, `persistence/` | Dominio, orquestación, persistencia y contratos | stdlib + `core_config` |
 | Frontends | `frontends/telegram/`, `flet_app/`, `handlers/`, `bot.py` | Transporte, UI, autenticación y composición | todo el núcleo |
-| API (futura) | — | Expone el núcleo sobre HTTP | el núcleo |
+| API | `api/` | Expone el núcleo sobre HTTP/SSE (`/v1`) | el núcleo |
 
 ### Puertos
 
@@ -85,7 +87,7 @@ No es una convención: `tests/test_core_isolation_boundary.py` importa cada mód
 | `FrontendGate` | `services/frontend_gate.py` | `TelegramGate` (allow-list) | `AllowAllGate` |
 | `ConversationKey` | `services/conversation.py` | `telegram:{chat_id}` | `flet:local` |
 
-`bot.py` y `flet_app/main.py` son los puntos de composición: cada uno llama a `build_prompt_stack()` e inyecta sus propios adaptadores. El núcleo nunca sabe que alguno de los dos frontends existe.
+`bot.py` y `api_main.py` son los puntos de composición del servidor: `bot.py` compone Telegram (in-process) y puede arrancar la API embebida con `API_ENABLED=1`; `api_main.py` arranca solo la API. La interfaz Flet (`flet_app/main.py`) es un cliente HTTP/SSE y no construye el núcleo. El núcleo nunca sabe que alguno de esos clientes existe.
 
 El razonamiento de diseño, las alternativas descartadas y la migración de `sessions.json` están documentados en:
 
@@ -96,8 +98,9 @@ El razonamiento de diseño, las alternativas descartadas y la migración de `ses
 
 - **Python 3.13** (`requires-python >= 3.11` declarado; la CI cubre de 3.11 a 3.13)
 - **python-telegram-bot 21+** para el transporte de Telegram
-- **Flet 1.0.3** para la GUI pensada primero para móvil (extra `[gui]`)
-- **httpx** para el cliente HTTP/SSE de OpenCode
+- **Flet 1.0.3** para la interfaz móvil, cliente HTTP/SSE de la API (extra `[gui]`)
+- **FastAPI + uvicorn** para la API HTTP/SSE (`/v1`)
+- **httpx** para el cliente HTTP/SSE (API y OpenCode)
 - **SQLite** para lecturas de sesión rápidas y de solo lectura directamente desde `opencode.db` (con fallback a la CLI)
 - **pytest + pytest-asyncio** para las pruebas, **mypy --strict** para los tipos y **ruff** para lint/formato
 - **OpenCode** como backend del agente (modo servidor por defecto, CLI como rollback)
@@ -120,8 +123,9 @@ source .venv/bin/activate
 
 cp .env.example .env          # then fill in TELEGRAM_BOT_TOKEN, ALLOWED_CHAT_IDS, …
 
-.venv/bin/python bot.py                 # Telegram bot
-.venv/bin/flet run flet_app/main.py     # Flet GUI
+.venv/bin/python api_main.py            # API HTTP/SSE (sin Telegram)
+.venv/bin/python bot.py                 # Telegram bot (opcional)
+.venv/bin/flet run flet_app/main.py     # Flet GUI (cliente de la API)
 .venv/bin/python -m pytest              # test suite
 ```
 
@@ -137,12 +141,110 @@ python -m venv .venv
 
 Copy-Item .env.example .env   # then fill in TELEGRAM_BOT_TOKEN, ALLOWED_CHAT_IDS, …
 
-.\.venv\Scripts\python.exe bot.py                # Telegram bot
-.\.venv\Scripts\flet.exe run flet_app/main.py    # Flet GUI
+.\.venv\Scripts\python.exe api_main.py           # API HTTP/SSE (sin Telegram)
+.\.venv\Scripts\python.exe bot.py                # Telegram bot (opcional)
+.\.venv\Scripts\flet.exe run flet_app/main.py    # Flet GUI (cliente de la API)
 .\.venv\Scripts\python.exe -m pytest             # test suite
 ```
 
 `pip install -e ".[dev]"` es suficiente si solo necesitas el bot de Telegram y las herramientas; añade `[gui]` para la aplicación Flet. El modo servidor también requiere `OPENCODE_SERVER_PASSWORD` (autenticación básica); define `OPENCODE_BACKEND=cli` para ejecutar sin ella. Todas las variables están documentadas en [`.env.example`](.env.example) y en [DOCUMENTACION.md](DOCUMENTACION.md) §3.
+
+La API se habilita con `API_ENABLED=1` y expone `/v1`; Flet y Telegram son clientes. Para levantar todo en tu equipo sin servidor dedicado, consulta [Quickstart sin VPS](#quickstart-sin-vps).
+
+## Quickstart sin VPS
+
+Esta guía levanta el proyecto en tu equipo (Windows o POSIX), sin servidor dedicado. La API `/v1` es el producto; Flet y Telegram son clientes de esa superficie.
+
+### 1. Requisitos
+
+- Python 3.11+ y un entorno virtual (`.venv`).
+- Dependencias instaladas. Con `pyproject.toml`:
+
+  ```powershell
+  .\.venv\Scripts\python.exe -m pip install -e ".[dev,gui]"
+  ```
+
+  Alternativa con las versiones fijadas del repositorio: `pip install -r requirements.txt` (incluye Flet). El extra `[gui]` es necesario para la interfaz Flet.
+- El motor **OpenCode** disponible en `127.0.0.1:4096`. En modo `server` (default) exige `OPENCODE_SERVER_PASSWORD`; usa `OPENCODE_BACKEND=cli` para ejecutar sin Basic auth.
+
+### 2. Modo local (API-only)
+
+1. En `.env`, habilita la API y apunta los clientes al mismo host:
+
+   ```dotenv
+   API_ENABLED=1
+   API_BASE_URL=http://127.0.0.1:8000
+   ```
+
+   Defaults: `API_HOST=127.0.0.1`, `API_PORT=8000`.
+2. Arranca **solo** la API (sin bot de Telegram ni polling):
+
+   ```powershell
+   .\.venv\Scripts\python.exe api_main.py
+   ```
+3. Verifica el liveness (ruta abierta, sin token):
+
+   ```powershell
+   curl.exe -s http://127.0.0.1:8000/v1/health
+   # {"status":"ok","uptime":...,"version":"..."}
+   ```
+
+`api_main.py` y `bot.py` comparten el mismo `sessions.json` y un guardia de proceso único: no los ejecutes al mismo tiempo.
+
+### 3. Frontend Flet
+
+La interfaz Flet es un cliente HTTP/SSE puro (no construye el núcleo). Arranca contra `API_BASE_URL`:
+
+```powershell
+.\.venv\Scripts\python.exe -m flet run flet_app/main.py
+```
+
+En el primer arranque, Flet pide un código de pairing por loopback y guarda el token en `data/flet_client.json`. Por eso, para un dispositivo remoto, haz el pairing fuera de banda (ver §5).
+
+### 4. Telegram (segundo plano, gratis)
+
+Telegram es un frontend **opcional y gratuito**: no requiere un host dedicado y la API no lo necesita para funcionar. Puede correr junto con la API si `API_ENABLED=1` (el bot arranca la API embebida) o de forma independiente.
+
+```powershell
+.\.venv\Scripts\python.exe bot.py
+```
+
+La identidad de cada chat es `telegram:{chat_id}` y `ALLOWED_CHAT_IDS` sigue siendo obligatoria.
+
+### 5. Acceso remoto SIN VPS
+
+Desde un teléfono, `127.0.0.1` apunta al propio teléfono, no a tu equipo. Expón la API con una tunelización o red privada y apunta el cliente a esa URL:
+
+- **Cloudflare Tunnel**, **ngrok** o **Tailscale** son opciones gratuitas de túnel/VPN. Elige según tu caso; esta guía no las avala.
+- Configura `API_BASE_URL` en el cliente con la URL del túnel o la IP de tu LAN, por ejemplo `https://mi-tunel.example.com` o `http://192.168.1.20:8000`.
+- En el equipo, genera el código de pairing (solo loopback):
+
+  ```powershell
+  curl.exe -s -X POST http://127.0.0.1:8000/v1/pairing/code
+  # {"code":"a1b2c3","expires_in":300}
+  ```
+- En el cliente remoto, canjéalo por un token:
+
+  ```powershell
+  curl.exe -s -X POST https://mi-tunel.example.com/v1/pairing/exchange -H "Content-Type: application/json" -d "{\"code\":\"a1b2c3\"}"
+  # {"token":"<bearer>","client_id":"4f9a2c1b7e03"}
+  ```
+
+El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despliegue con TLS en [docs/api/tls-reverse-proxy.md](docs/api/tls-reverse-proxy.md).
+
+### 6. Seguridad
+
+- La API bindea **loopback** por defecto (`API_HOST=127.0.0.1`); el TLS termina en un reverse proxy o túnel.
+- `POST /v1/pairing/code` y `POST /v1/pairing/revoke` solo se permiten desde loopback/admin.
+- Mantén `.env` fuera de git (contiene secretos); rota el token y la password.
+- No publiques `/metrics` hacia Internet.
+
+### 7. Límites de concurrencia
+
+- `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`): techo **global del proceso**, compartido por Telegram, API y Flet.
+- `API_PER_CLIENT_MAX_CONCURRENT_TURNS` (opcional, apagado por defecto): sub-cap por cliente.
+- `API_ENGINE_CAPACITY_PATH`: veredicto de capacidad del motor que **capa** el límite si el motor sostuvo menos.
+- Al exceder el límite, la API responde `409` con `reason` `session_busy` o `concurrency_limit` y `Retry-After`; no hay cola ni reintento automático.
 
 ## Estado del proyecto
 
