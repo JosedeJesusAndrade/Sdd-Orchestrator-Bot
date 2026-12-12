@@ -16,7 +16,7 @@ from gateway.in_process import InProcessGateway
 from services.composition import CoreStack
 from telegram_config import ALLOWED_CHAT_IDS, CONTAINER_KEY, GATE_KEY
 
-CHAT_ID = ALLOWED_CHAT_IDS[0]
+CHAT_ID = ALLOWED_CHAT_IDS[0] if ALLOWED_CHAT_IDS else 123456789
 
 
 def gateway_factory(core: Any) -> Any:

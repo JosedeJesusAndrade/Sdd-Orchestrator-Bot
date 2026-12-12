@@ -35,6 +35,11 @@ os.environ["API_ENGINE_CAPACITY_PATH"] = str(_TEST_ENGINE_CAPACITY)
 # in run_python() — so this does not mask them.
 os.environ.setdefault("API_ENABLED", "")
 
+# Guarantee a deterministic, non-empty allow-list for the suite even when no
+# .env is present (e.g. CI): handler fakes and @authorized depend on at least
+# one chat id. core_config loads .env with override=False, so this wins.
+os.environ.setdefault("ALLOWED_CHAT_IDS", "123456789")
+
 from core_config import DEFAULT_SESSION_NAME, setup_logger  # noqa: E402
 
 setup_logger()
