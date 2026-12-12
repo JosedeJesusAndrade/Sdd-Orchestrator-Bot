@@ -7,8 +7,13 @@ every symbol now lives in exactly one half of the split.
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
+import pytest
+
+from core_config import resolve_opencode_cmd
 from tests.seam_support import FRONTEND_MODULES, run_python
 
 
@@ -117,3 +122,40 @@ def test_flet_main_imports_without_telegram_vars(tmp_path: Path) -> None:
     }
     result = run_python("import flet_app.main", env=env)
     assert result.returncode == 0, result.stderr
+
+
+def _raise_no_home(_self: Path) -> Path:
+    raise RuntimeError("Could not determine home directory.")
+
+
+def test_resolve_opencode_cmd_tolerates_expanduser_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: a home-resolution failure on the Windows npm path never crashes.
+
+    Reproduces the Linux CI crash where ``Path("~\\AppData/Roaming/npm/...")``
+    had no resolvable home directory. The Windows candidate must be skipped and
+    the portable fallback returned.
+    """
+    monkeypatch.delenv("OPENCODE_CMD", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(Path, "expanduser", _raise_no_home)
+
+    assert resolve_opencode_cmd() == "opencode"
+
+
+def test_resolve_opencode_cmd_skips_windows_npm_path_on_posix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Windows-only npm path is not even probed on POSIX platforms."""
+    monkeypatch.delenv("OPENCODE_CMD", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setattr(os, "name", "posix")
+
+    def _unexpected_expanduser(_self: Path) -> Path:
+        raise AssertionError("expanduser must not be called on posix")
+
+    monkeypatch.setattr(Path, "expanduser", _unexpected_expanduser)
+
+    assert resolve_opencode_cmd() == "opencode"

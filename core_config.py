@@ -157,18 +157,24 @@ def resolve_opencode_cmd() -> str:
 
     Portable by construction: ``shutil.which("opencode")`` is the candidate that
     resolves on Linux (the production VPS). The ``AppData/Roaming/npm`` entry is
-    only a Windows dev-machine convenience — ``Path.expanduser`` turns it into a
-    non-existent path on Linux, so it degrades gracefully instead of breaking.
+    only a Windows dev-machine convenience; it is considered only on Windows, and
+    ``Path.expanduser`` failures (no resolvable home directory) are tolerated, so
+    the Linux path degrades gracefully instead of crashing at import time.
     """
     import shutil
 
-    known_npm_path = Path(r"~\AppData\Roaming\npm\opencode.cmd").expanduser()
-    candidates = [
+    candidates: list[tuple[str, str | None]] = [
         ("OPENCODE_CMD env var", os.getenv("OPENCODE_CMD")),
         ("shutil.which('opencode')", shutil.which("opencode")),
         ("shutil.which('opencode.cmd')", shutil.which("opencode.cmd")),
-        ("known npm path", str(known_npm_path)),
     ]
+    if os.name == "nt":
+        try:
+            known_npm_path = Path(r"~\AppData\Roaming\npm\opencode.cmd").expanduser()
+        except (RuntimeError, OSError, KeyError):
+            pass
+        else:
+            candidates.append(("known npm path", str(known_npm_path)))
     for _source, path in candidates:
         if path and Path(path).is_file():
             return path
