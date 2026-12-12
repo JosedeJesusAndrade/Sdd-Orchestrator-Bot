@@ -8,6 +8,7 @@ the single ``workdir_mismatch`` WARNING, the raw-setting read (task 1.4) and the
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,17 @@ from services.effective_workdir import (
 from services.session_store import SessionInfo
 from tests.conversation_keys import conv
 
-_FALLBACK = Path("C:/fallback")
+
+def _abs(name: str) -> str:
+    """Build an ABSOLUTE path string for the running OS.
+
+    ``C:/wA`` is relative on POSIX and ``/wA`` is relative on Windows, so a
+    hardcoded prefix would silently bypass the resolver's absolute-path check.
+    """
+    return ("C:/" if os.name == "nt" else "/") + name
+
+
+_FALLBACK = Path(_abs("fallback"))
 
 
 class FakeStore:
@@ -111,15 +122,15 @@ def _mismatch_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecor
 async def test_setting_wins_over_a_divergent_active_session(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    store = FakeStore(setting="C:/wA", active=_session())
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wB")})
+    store = FakeStore(setting=_abs("wA"), active=_session())
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wB"))})
     resolver = _resolver(store, catalog)
 
     with caplog.at_level(logging.WARNING, logger="opencode_bot.services.effective_workdir"):
         result = await resolver.resolve(conv(42))
 
     assert isinstance(result, WorkdirResolution)
-    assert result.path == Path("C:/wA")
+    assert result.path == Path(_abs("wA"))
     assert result.source is WorkdirSource.SETTING
     assert result.mismatch is True
     # Exactly ONE warning per resolve.
@@ -134,8 +145,8 @@ async def test_mismatch_logs_once_across_repeated_resolves(
     # One request evaluates the resolver several times (pre-send reconcile,
     # execution, status/history). The SAME divergence must log ONCE (the log
     # analysis counted ×3 per action), not once per evaluation.
-    store = FakeStore(setting="C:/wA", active=_session())
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wB")})
+    store = FakeStore(setting=_abs("wA"), active=_session())
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wB"))})
     resolver = _resolver(store, catalog)
 
     with caplog.at_level(logging.WARNING, logger="opencode_bot.services.effective_workdir"):
@@ -148,13 +159,13 @@ async def test_mismatch_logs_once_across_repeated_resolves(
 async def test_no_warning_when_the_setting_matches_the_active_session(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    store = FakeStore(setting="C:/wA", active=_session())
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wA")})
+    store = FakeStore(setting=_abs("wA"), active=_session())
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wA"))})
 
     with caplog.at_level(logging.WARNING, logger="opencode_bot.services.effective_workdir"):
         result = await _resolver(store, catalog).resolve(conv(42))
 
-    assert result.path == Path("C:/wA")
+    assert result.path == Path(_abs("wA"))
     assert result.source is WorkdirSource.SETTING
     assert result.mismatch is False
     assert _mismatch_records(caplog) == []
@@ -162,11 +173,11 @@ async def test_no_warning_when_the_setting_matches_the_active_session(
 
 async def test_active_session_directory_is_used_without_a_setting() -> None:
     store = FakeStore(active=_session())
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wB")})
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wB"))})
 
     result = await _resolver(store, catalog).resolve(conv(42))
 
-    assert result.path == Path("C:/wB")
+    assert result.path == Path(_abs("wB"))
     assert result.source is WorkdirSource.ACTIVE_SESSION
     assert result.mismatch is False
     assert catalog.calls == ["ses_active"]
@@ -186,11 +197,11 @@ async def test_env_fallback_when_nothing_is_bound() -> None:
 @pytest.mark.parametrize("setting", ["", "   ", "relative/dir", "../above"])
 async def test_empty_or_relative_settings_are_ignored(setting: str) -> None:
     store = FakeStore(setting=setting, active=_session())
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wB")})
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wB"))})
 
     result = await _resolver(store, catalog).resolve(conv(42))
 
-    assert result.path == Path("C:/wB")
+    assert result.path == Path(_abs("wB"))
     assert result.source is WorkdirSource.ACTIVE_SESSION
 
 
@@ -227,13 +238,13 @@ async def test_active_session_unknown_to_the_catalog_is_skipped() -> None:
 
 
 async def test_catalog_failure_does_not_break_resolution() -> None:
-    store = FakeStore(setting="C:/wA", active=_session())
+    store = FakeStore(setting=_abs("wA"), active=_session())
     catalog = FakeCatalog(error=RuntimeError("db down"))
 
     result = await _resolver(store, catalog).resolve(conv(42))
 
     # The setting still wins; the mismatch cannot be proven, so it is False.
-    assert result.path == Path("C:/wA")
+    assert result.path == Path(_abs("wA"))
     assert result.source is WorkdirSource.SETTING
     assert result.mismatch is False
 
@@ -259,14 +270,14 @@ async def test_resolve_for_uses_the_named_session() -> None:
     )
     catalog = FakeCatalog(
         {
-            "ses_active": _summary("ses_active", "C:/wA"),
-            "ses_two": _summary("ses_two", "C:/wC"),
+            "ses_active": _summary("ses_active", _abs("wA")),
+            "ses_two": _summary("ses_two", _abs("wC")),
         }
     )
 
     result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
 
-    assert result.path == Path("C:/wC")
+    assert result.path == Path(_abs("wC"))
     assert result.source is WorkdirSource.ACTIVE_SESSION
     # Only the NAMED session's directory is consulted, never the active one.
     assert catalog.calls == ["ses_two"]
@@ -274,15 +285,15 @@ async def test_resolve_for_uses_the_named_session() -> None:
 
 async def test_resolve_for_setting_still_wins_over_the_named_session() -> None:
     store = FakeStore(
-        setting="C:/wSetting",
+        setting=_abs("wSetting"),
         active=_session("ses_active"),
         named={"chat-2": _named("chat-2", "ses_two")},
     )
-    catalog = FakeCatalog({"ses_two": _summary("ses_two", "C:/wC")})
+    catalog = FakeCatalog({"ses_two": _summary("ses_two", _abs("wC"))})
 
     result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
 
-    assert result.path == Path("C:/wSetting")
+    assert result.path == Path(_abs("wSetting"))
     assert result.source is WorkdirSource.SETTING
 
 
@@ -291,7 +302,7 @@ async def test_resolve_for_draft_falls_back_to_env() -> None:
         active=_session("ses_active"),
         named={"chat-2": _named("chat-2", None)},
     )
-    catalog = FakeCatalog({"ses_active": _summary("ses_active", "C:/wA")})
+    catalog = FakeCatalog({"ses_active": _summary("ses_active", _abs("wA"))})
 
     result = await _resolver(store, catalog).resolve_for(conv(42), "chat-2")
 
@@ -306,7 +317,7 @@ async def test_fallback_property_exposes_the_env_default() -> None:
 
 
 async def test_resolver_returns_an_absolute_normalized_path() -> None:
-    store = FakeStore(setting="C:\\wA\\..\\wA", active=None)
+    store = FakeStore(setting=str(Path(_abs("wA")) / ".." / "wA"), active=None)
 
     result = await _resolver(store, FakeCatalog()).resolve(conv(42))
 

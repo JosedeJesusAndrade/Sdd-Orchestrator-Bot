@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+
+import pytest
 
 from services.conversations_service import ConversationsService
 from tests.conversation_keys import conv
@@ -86,6 +89,7 @@ async def test_no_running_peers_returns_empty() -> None:
     assert peers == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows case-insensitive path semantics")
 async def test_case_only_difference_matches_on_windows() -> None:
     prompt = _Prompt({"chat-1", "chat-2"})
     workdir = _Workdir({"chat-1": r"C:\Repo", "chat-2": r"c:\repo"})

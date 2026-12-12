@@ -7,6 +7,7 @@ manual APK check is deferred (A7).
 
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable
 from typing import cast
 
@@ -118,7 +119,8 @@ def test_set_workdir_updates_the_caption() -> None:
 
     composer.set_workdir(path)
 
-    assert composer.workdir_text.value == "…\\python\\Sdd-Orchestrator-Telegram-Bot"
+    expected = "…" + os.sep + os.sep.join(["python", "Sdd-Orchestrator-Telegram-Bot"])
+    assert composer.workdir_text.value == expected
     assert composer.workdir_caption.tooltip == path
 
 

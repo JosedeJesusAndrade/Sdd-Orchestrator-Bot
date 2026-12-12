@@ -8,6 +8,7 @@ history checks and the shell behavior (top bar callbacks, welcome gradient,
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable, Iterator
 from typing import cast
@@ -235,7 +236,8 @@ def test_chat_screen_set_workdir_updates_the_caption() -> None:
     chat = build_chat_screen(model="deepseek/deepseek-flash", workdir=".")
     chat.set_workdir("C:/Users/marie/Desktop/mono/python/Sdd-Orchestrator-Telegram-Bot")
 
-    assert chat.composer.workdir_text.value == "…\\python\\Sdd-Orchestrator-Telegram-Bot"
+    expected = "…" + os.sep + os.sep.join(["python", "Sdd-Orchestrator-Telegram-Bot"])
+    assert chat.composer.workdir_text.value == expected
     assert chat.composer.workdir_caption.tooltip is not None
 
 
