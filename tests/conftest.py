@@ -91,13 +91,11 @@ def import_probes() -> ImportProbeCache:
 
 
 @pytest.fixture
-def tmp_sessions_json():
+def tmp_sessions_json(tmp_path: Path) -> Path:
     """Create a temporary sessions.json for testing."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
-        json.dump({}, f)
-        path = f.name
-    yield path
-    Path(path).unlink(missing_ok=True)
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps({}), encoding="utf-8")
+    return path
 
 
 @pytest.fixture

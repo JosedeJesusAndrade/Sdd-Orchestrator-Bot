@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -13,11 +12,9 @@ from tests.conversation_keys import conv
 
 
 @pytest.fixture
-def tmp_store():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        path = Path(tmpdir) / "test_sessions.json"
-        store = SessionStore(path)
-        yield store
+def tmp_store(tmp_path: Path):
+    path = tmp_path / "test_sessions.json"
+    return SessionStore(path)
 
 
 def test_get_model_default(tmp_store):
