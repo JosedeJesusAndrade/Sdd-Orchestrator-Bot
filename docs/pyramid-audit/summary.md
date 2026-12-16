@@ -1,0 +1,159 @@
+# Auditoría de clasificación por comportamiento — test-pyramid-hardening (Phase 0 + Phase 1a)
+
+Fecha: 2026-12-16
+Alcance: 100% de los **1895** tests recolectados en el HEAD `81fd13f` (inventario auditado).
+Inventario completo actualizado: `docs/pyramid-audit/classification_inventory.tsv` (1895 filas + encabezado; gitignored por `/docs/`).
+Resumen por archivo: `docs/pyramid-audit/classification_by_file.txt` (generado en Phase 0).
+Mapa rastreado para CI: `tests/pyramid_classification.py` (defaults por archivo + overrides por test + `SNAPSHOT_COUNTS`).
+
+## Método
+
+Clasificación **por comportamiento, no por path**, combinando análisis AST de los 184 archivos de test y revisión manual de los grupos ambiguos:
+
+1. Extracción AST por test: colaboradores instanciados (resolución transitiva de helpers locales y fixtures), I/O real vs fake, mecanismo (`subprocess`/`run_python`/`probe_import`, `TestClient`/`build_client`, `httpx.AsyncClient`, uvicorn loopback, SQLite, archivos `tmp_path`), y objetivo de aserción.
+2. Reglas normativas del design (Amendment 2):
+   - `unit`: un solo unit bajo prueba; colaboradores hand-faked; sin I/O real.
+   - `component`: UI/widget/screen/controller/handler/presenter/view con fakes; `TestClient` in-process con fakes; también tests cuyo único I/O es `tmp_path`/FS de entrada/salida o fixtures sin seam real de store/DB/API/red (política (a) y re-auditoría).
+   - `integration`: ≥2 colaboradores reales cruzando un seam: app FastAPI real + `TokenStore`/SQLite real, `HttpGateway` real + API, `SessionStore`/`SessionService` reales con `tmp_path`, servicios reales + backend fake, loopback/uvicorn real, SQLite real, persistencia real de `sessions.json`/capacidad.
+   - `architecture`: intérprete Python fresco (`subprocess`/`run_python`/`probe_import`).
+   - `static`: AST/fuente/import-scan sin proceso ni runtime.
+   - `e2e`: proceso/stack/red/motor real (0 en default).
+3. `TestClient` + fakes (p. ej. `test_app`, `test_deps`, `test_errors` handlers) se dejó como `component` legítimo (Amendment 2), no como `integration`. Los `tests/api/**` con `create_app` real + `TokenStore` real (`build_client` o `TokenStore(tmp_path)`) se clasificaron `integration`.
+
+## Política (a) — liberación de 68 tests `tmp_path`/FS-only (Phase 1a)
+
+Se liberaron de `integration` a `component` los 68 tests cuyo único I/O es `tmp_path`/filesystem sin seam real de store/DB/API/red (por superficie):
+
+| Archivo | Tests liberados | Superficie |
+|---|---:|---|
+| `tests/test_explorer_screen.py` | 17 | screen + `WorkdirService` real sobre FS |
+| `tests/test_characterization_wdir.py` | 14 | handler `/wdir` + `WorkdirService` real sobre FS |
+| `tests/test_flet_data_controllers.py` | 9 | controllers Flet + `WorkdirService` real sobre FS |
+| `tests/test_characterization_pr.py` | 8 | handler/PR service con archivo `CHANGELOG.md` en `tmp_path` |
+| `tests/test_workdir_paths.py` | 7 | `PathGuard` sobre FS temporal |
+| `tests/test_characterization_voice.py` | 6 | lectura de audio real en `tmp_path` |
+| `tests/test_health_service.py` | 4 | lectura de `pyproject.toml` en `tmp_path` |
+| `tests/test_characterization_config.py` | 3 | `SettingsService`/`WorkdirService` reales sobre FS |
+| **Total** | **68** | |
+
+## Re-auditoría de borderline (Phase 1a, 27 tests adicionales)
+
+Sobre los 414 `integration` restantes tras la política (a), se re-inspeccionaron casos borderline con colaboradores fake o solo `tmp_path` inerte, sin store/DB/API/red reales. Se liberaron **27** más a `component`; los casos claros de integración no se tocaron:
+
+| Archivo / test | Tests | Evidencia / razón |
+|---|---:|---|
+| `tests/test_engine_capacity.py` (parser/lectura de JSON en `tmp_path`, excepto `test_write_then_load_round_trips` y los 2 de composition) | 25 | `load_engine_capacity(path)` sobre archivo fixture; sin store/DB/API/red; `test_missing_verdict_is_none` usa ruta inerte. Se conservan `integration`: `test_write_then_load_round_trips` (escritura+lectura real) y los 2 de `build_prompt_stack` |
+| `tests/test_opencode_db.py::test_open_sessions_direct_falls_back_to_the_cli` | 1 | `query_opencode_db` monkeypatcheado fake + `db_path` inexistente inerte; no se ejercita SQLite real |
+| `tests/integration/test_flet_http.py::test_events_parses_frames_and_sends_last_event_id` | 1 | `httpx.MockTransport` fake + parser SSE de `HttpGateway`; sin API/store/red reales |
+| **Total re-auditoría** | **27** | |
+
+Ejemplos que **NO** se tocaron (integración clara): `tests/api/**` con `create_app` real + `TokenStore` real (178+), `tests/test_session_store.py` (`SessionStore` real), `tests/test_workdir_service.py` (`SessionStore`/`WorkdirService` reales), `tests/test_composition.py` (stack real), `tests/gateway/test_parity.py` (`HttpGateway` real + API), uvicorn loopback (`test_loop_integration`, `test_single_loop_covives`), `tests/test_opencode_sessions.py`/`test_opencode_db.py` (SQLite real), `tests/test_persistence.py`/`test_session_backup.py` (persistencia real), `tests/test_flet_lifecycle.py` (`LocalTokenStore` real en archivo).
+
+## Conteos post-auditoría (inventario 1895 tests)
+
+| Tier | Conteo | % de B | % de T | Estado de banda |
+|---|---:|---:|---:|---|
+| `unit` | 884 | 50.8% | 46.6% | PASS (50–65% de B, guía) |
+| `component` | 468 | 26.9% | 24.7% | WARN guía (>25% de B; no bloqueante) |
+| `integration` | 387 | 22.3% | 20.4% | PASS (15–25% de B, guía) |
+| `architecture` | 64 | — | 3.4% | G/T = 8.23% |
+| `static` | 92 | — | 4.9% | G/T = 8.23% |
+| `e2e` | 0 | — | 0.0% | PASS (≤2% de T) |
+
+Denominadores exactos:
+- `B = unit + component + integration = 1739`
+- `G = architecture + static = 156`
+- `E = e2e = 0`
+- `T = B + G + E = 1895`
+
+## Chequeo de bandas (sin manipular marcadores)
+
+| Métrica | Fórmula | Valor | Regla | Resultado |
+|---|---|---|---|---|
+| `unit` | unit / B | 884/1739 = **50.83%** | 50–65% (guía) | PASS |
+| `component` | component / B | 468/1739 = **26.91%** | 15–25% (guía) | WARN (guía, no bloqueante) |
+| `integration` | integration / B | 387/1739 = **22.25%** | 15–25% (guía) | PASS |
+| Gate duro | (unit+component) / B | 1352/1739 = **77.75%** | ≥75% | **PASS** |
+| Guardrails | G / T | 156/1895 = **8.23%** | ≤5% verde; 5–8% warning; >8% bloqueante | **FAIL bloqueante (KNOWN_GAP pre-dedupe, tarea 3.8)** |
+| E2E | E / T | 0/1895 = **0.00%** | ≤2% target; >2% bloqueante | PASS |
+
+### Calibración del guard incluyendo sus propios tests (Phase 1b)
+
+El guard `tests/test_pyramid_metrics.py` añade 3 tests `static` (módulo `pytestmark = pytest.mark.static`), que se cuentan a sí mismos en la colección (1898 tests):
+
+| Tier | Conteo | % de B | % de T |
+|---|---:|---:|---:|
+| `unit` | 884 | 50.83% | 46.58% |
+| `component` | 468 | 26.91% | 24.66% |
+| `integration` | 387 | 22.25% | 20.39% |
+| `architecture` | 64 | — | 3.37% |
+| `static` | 95 | — | 5.01% |
+| `e2e` | 0 | — | 0.00% |
+
+`B=1739`, `G=159`, `E=0`, `T=1898`; gate `1352/1739 = 77.75%` PASS; `G/T = 159/1898 = 8.38%` (KNOWN_GAP pre-dedupe, tarea 3.8; documentado en el guard, no oculto en métricas: `--check` sale 1 por esta regla); `E/T = 0%` PASS. El guard está verde porque trata únicamente `G/T >8%` como warning/KNOWN_GAP explícito con techo 8.5% y falla duro ante cualquier otro gate o invariante estructural.
+
+### Hallazgos
+
+1. **Gate duro y bandas conductuales:** tras política (a) + re-auditoría, `unit+component = 77.75%` cumple el gate ≥75%; `integration = 22.25%` dentro de guía. `component = 26.91%` queda por encima de la guía 15–25% (solo warning, no bloqueante).
+2. **Guardrails G/T >8% (KNOWN_GAP pre-dedupe):** 156 guardrails (64 `architecture` + 92 `static`) = 8.23% del total (8.38% incluyendo los 3 tests del guard). Requiere dedupe/fusión de sondas (tarea 3.8) para bajar a ≤8% (≤~151) y target ≤5% (≤~95). Las conversiones `architecture→static` (tarea 3.7) no reducen G. No se manipularon marcadores.
+3. **Presupuesto de runtime (gap de Phase 1b):** el full actual tarda ~126s con 25 fases top ≥1.01s (incluye sondas subprocess `architecture`, uvicorn `integration` y sleeps de `opencode_server_backend`); el re-level/batch y determinismo quedan en tareas 3.3–3.8, 7.1–7.2 y 3.5.
+
+## Misclasificaciones vs heurística por path
+
+Heurística por path (default inicial): `tests/e2e/**`→e2e, `tests/integration/**`→integration, `tests/api/**`→component, resto→unit. Sin marcadores explícitos previos (0 `pytestmark`).
+
+Heurística path: unit 1478 (78.0%), component 405 (21.4%), integration 12 (0.6%), architecture 0, static 0, e2e 0.
+**1090 / 1895 (57.5%)** tests difieren de la heurística por path tras política (a) + re-auditoría.
+
+Matriz heurística → comportamiento (actualizada):
+
+| Heurística \ Comportamiento | unit | component | integration | architecture | static | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| unit | 744 | 411 | 201 | 58 | 64 | 1478 |
+| component | 140 | 53 | 178 | 6 | 28 | 405 |
+| integration | 0 | 4 | 8 | 0 | 0 | 12 |
+
+### Grupos clave mal clasificados por la heurística
+
+- **`tests/api/**` con app FastAPI real + `TokenStore`/SQLite real (`build_client`/`TokenStore(tmp_path)`) → `integration`** (no `component`): 178 tests api pasan de component a integration; ejemplos: `tests/api/test_auth.py` (13), `tests/api/test_health.py` (7), `tests/api/test_boundary_validation.py` (23), `tests/api/test_route_contracts.py` (19), `tests/api/test_routes_conversations.py` (12), `tests/api/test_routes_prompts.py` (14), `tests/api/test_tokens.py` (9), `tests/api/test_response_models.py` (8), `tests/api/test_workdir_peers.py` (4).
+- **Tests de servicio con `SessionStore`/SQLite/archivo real → `integration`** (no `unit`): `tests/test_session_store.py` (20), `tests/test_workdir_service.py` (62), `tests/test_session_service.py` (9), `tests/test_settings_service.py` (7), `tests/services/test_persistence_origin.py` (7), `tests/test_session_store_migration.py` (6), `tests/test_opencode_db.py` (6), `tests/test_opencode_sessions.py` (13), `tests/test_composition.py` (24), `tests/test_engine_capacity.py` (3), `tests/test_persistence.py` (3), `tests/test_session_backup.py` (1), etc.
+- **Sondas con intérprete fresco (`subprocess`/`run_python`/`probe_import`) → `architecture`** (nunca unit/component/integration): 64 tests. Principales: `tests/test_config_server_guard.py` (10), `tests/test_flet_data_boundary.py::test_data_modules_import_headless` (9), `tests/test_config_split.py` (8), `tests/test_import_no_side_effects.py` (7), `tests/test_config_failfast.py` (5), `tests/test_log_format_selection.py` (4), `tests/test_seam_support.py` (4), `tests/test_import_headless.py` (2), `tests/test_bot_lazy_api.py` (2), `tests/test_core_isolation_boundary.py` (2), `tests/api/test_import_headless.py` (2), `tests/api/test_api_boundary.py` (1), `tests/api/test_api_main.py` (1), `tests/api/test_config.py::test_import_with_invalid_env_never_exits` (1), `tests/api/test_process_guard.py::test_second_process_is_rejected` (1), `tests/test_frontend_gate.py::test_frontend_gate_module_is_ptb_free` (1), `tests/test_agent_sessions.py::test_agent_sessions_module_is_ptb_free` (1), `tests/test_composition.py::test_composition_module_is_ptb_free` (1), `tests/test_opencode_sessions.py::test_opencode_sessions_module_is_ptb_free` (1), `tests/test_session_buckets.py::test_helper_module_is_flet_free` (1), `tests/test_ui_strings.py::test_strings_module_is_flet_free` (1), `tests/test_workdir_service.py::test_workdir_service_is_ptb_free` (1).
+- **Checks AST/fuente/import-scan → `static`** (no `unit`/`component`): 92 tests. Principales: `tests/api/test_router_service_map.py` (26), `tests/test_flet_gateway_sources_drift.py` (9), `tests/test_frontend_boundary.py` (7), `tests/test_flet_workdir_wiring.py` (6), `tests/test_flet_uses_submit.py` (4), `tests/test_flet_data_boundary.py` (4 static), `tests/test_env_example.py` (4), `tests/test_import_scan.py` (4), `tests/test_closeout.py` (3), `tests/test_component_tokens.py` (3), `tests/test_flet_disconnect_ast.py` (3), `tests/test_flet_disconnect_wiring.py` (3), `tests/gateway/test_adapter_boundary.py` (3), `tests/gateway/test_ocp.py` (2), `tests/test_core_strings.py` (2), `tests/test_documentation_copy.py` (2), y singulares de frontera/AST (`test_bot_lazy_api` 1, `core_isolation_boundary` 1, `api_boundary` 1, `api/test_single_loop_covives` 1, `test_explorer_screen` 1, `test_handlers_boundary` 1, `test_workdir_service::test_env_tokens_only_in_effective_workdir` 1).
+- **`TestClient` in-process con colaboradores fake → `component`** (se mantiene legítimamente): `tests/api/test_app.py` (8), `tests/api/test_deps.py` (7), `tests/api/test_errors.py` (4 handlers), `tests/api/test_chat_view.py` (11), `tests/api/test_permission_presenter.py` (7); no se forzó `integration`.
+- **View/handler/controller con fakes → `component`** (no `unit`): ej., `tests/test_chat_shell.py` (15), `tests/test_composer_state.py` (17), `tests/test_drawer.py` (20), `tests/test_characterization_session_info.py` (15), `tests/test_characterization_session_routing.py` (18), `tests/test_characterization_config.py` (22), `tests/test_telegram_permission_presenter.py` (19), `tests/test_message_bubble.py` (16), `tests/test_flet_permission_presenter.py` (21).
+
+## Los 6 archivos `tests/test_characterization_*.py` (100 tests)
+
+| Archivo | Tests | unit | component | integration | Nota |
+|---|---:|---:|---:|---:|---|
+| `test_characterization_config.py` | 22 | 0 | 22 | 0 | 19 handler/fakes + 3 FS-only liberados a component (política a) |
+| `test_characterization_pr.py` | 19 | 11 | 8 | 0 | 8 tests FS-only liberados a component (política a) |
+| `test_characterization_session_info.py` | 15 | 0 | 15 | 0 | handler + fakes |
+| `test_characterization_session_routing.py` | 18 | 0 | 18 | 0 | router + fakes |
+| `test_characterization_voice.py` | 12 | 1 | 11 | 0 | 5 handler/fakes + 6 audio real en tmp_path liberados a component (política a) |
+| `test_characterization_wdir.py` | 14 | 0 | 14 | 0 | 14 tests FS-only liberados a component (política a) |
+| **Total** | **100** | **12** | **88** | **0** | |
+
+## Inventario
+
+- Formato TSV con columnas exactas: `test_nodeid | path_autoclass_actual | collaborators | io | mechanism | assertion_target | behavior_category | misclassified | reason` (separador TAB).
+- Cobertura: **1895/1895** filas (== colección auditada).
+- `misclassified` recalculado contra heurística por path: 1090 Y / 805 N.
+- Spot-checks verificados:
+  - `tests/test_session_store.py::test_create_session` → `integration` (SessionStore real + archivo JSON).
+  - `tests/test_workdir_service.py::test_list_discovers_git_dir_and_git_file` → `integration` (SessionStore real + WorkdirService + FS).
+  - `tests/api/test_health.py::test_health_is_open` → `integration` (create_app + TokenStore real en `tmp_path`).
+  - `tests/api/test_app.py::test_create_app_builds_with_core` → `component` (create_app + fake_core sin store real ejercitado).
+  - `tests/test_seam_support.py::test_probe_reports_core_config_as_frontend_free` → `architecture` (`probe_import`).
+  - `tests/api/test_router_service_map.py::test_router_only_uses_its_service_allowlist` → `static` (AST/fuente).
+  - `tests/test_engine_capacity.py::test_missing_verdict_is_none` → `component` (ruta inerte en tmp_path).
+  - `tests/test_opencode_db.py::test_open_sessions_direct_falls_back_to_the_cli` → `component` (fake query + missing path).
+  - `tests/integration/test_flet_http.py::test_events_parses_frames_and_sends_last_event_id` → `component` (MockTransport fake).
+
+## Recomendaciones / pendientes
+
+1. **Dedupe de guardrails (tarea 3.8):** bajar G/T de 8.38% a ≤8% (sin bloquear; objetivo ≤5%) fusionando sondas duplicadas; mantener `architecture` para intérprete fresco y `static` para AST sin proceso. `tests/test_pyramid_metrics.py` documenta el KNOWN_GAP y fallará si G/T supera el techo 8.5% o si cualquier otro gate falla.
+2. **Re-level/batch de sondas subprocess (tareas 3.3–3.5):** las 35 sondas lentas se convertirán a `static` o se batchearán como `architecture`; objetivo fast ≤90s (actual 23.9s), full ≤270s (actual 126s), <10 tests >1s (actual top-25 ≥1.01s, ~24–25 >1s). El guard static tarda ~1.5s por escaneo AST completo; candidato a optimización o `slow` si el presupuesto estricto lo exige.
+3. **Phase 5 (e2e):** E=0 actual; al añadir tests opt-in `e2e`, actualizar `SNAPSHOT_COUNTS`/inventario y re-evaluar G/T.
+4. **Política de cobertura:** sin umbral en PR; nightly report-only (task 2.2/7.3).
+5. **Checkpoint obligatorio tras Phase 4:** re-evaluar bandas con datos reales de `real_service_stack` (nuevos tests `integration`) y actualizar snapshot/mapa.
