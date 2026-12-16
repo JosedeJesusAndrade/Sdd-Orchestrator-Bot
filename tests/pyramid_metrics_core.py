@@ -39,12 +39,6 @@ GUARDRAIL_TARGET_MAX = 0.05
 GUARDRAIL_WARN_MAX = 0.08
 E2E_TARGET_MAX = 0.02
 
-# Pre-dedupe known gap (Phase 1b): 156 guardrails / 1895 = 8.23% (without the
-# guard tests); with the three static guard tests 159 / 1898 = 8.38%. Task 3.8
-# (dedupe/merge of duplicated probes) must bring G/T back to <= 8% (target 5%).
-KNOWN_GAP_GUARDRAILS_DEDUPE_TASK = "3.8"
-KNOWN_GAP_GUARDRAILS_CEILING = 0.085
-
 # Runtime budgets (validated after Phase 1b re-leveling; reported by metrics).
 FAST_BUDGET_SECONDS = 90.0
 INTEGRATION_BUDGET_SECONDS = 120.0
@@ -156,8 +150,7 @@ def evaluate_metrics(counts: Mapping[str, int]) -> MetricsEvaluation:
         guardrail_status = "FAIL"
     guardrail_detail = (
         f"G/T objetivo <= {GUARDRAIL_TARGET_MAX:.0%}; "
-        f"> {GUARDRAIL_WARN_MAX:.0%} bloqueante; "
-        f"KNOWN_GAP pre-dedupe (tarea {KNOWN_GAP_GUARDRAILS_DEDUPE_TASK})"
+        f"> {GUARDRAIL_WARN_MAX:.0%} bloqueante"
     )
     rules.append(
         RuleResult(

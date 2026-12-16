@@ -111,20 +111,20 @@ def _import_config(extra_env: dict[str, str]) -> subprocess.CompletedProcess[str
     )
 
 
-@pytest.mark.parametrize("raw", ["1", "true", "yes", "TRUE", " Yes "])
-def test_allow_remote_env_values_enable_the_opt_in(raw: str) -> None:
-    result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
+def test_allow_remote_env_values_enable_the_opt_in() -> None:
+    for raw in ("1", "true", "yes", "TRUE", " Yes "):
+        result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "True"
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "True"
 
 
-@pytest.mark.parametrize("raw", ["", "0", "false", "no"])
-def test_other_allow_remote_env_values_disable_the_opt_in(raw: str) -> None:
-    result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
+def test_other_allow_remote_env_values_disable_the_opt_in() -> None:
+    for raw in ("", "0", "false", "no"):
+        result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "False"
 
 
 def test_importing_config_with_a_non_loopback_host_does_not_fail() -> None:

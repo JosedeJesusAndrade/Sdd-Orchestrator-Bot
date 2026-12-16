@@ -21,19 +21,16 @@ def _main_source() -> str:
     return _MAIN.read_text(encoding="utf-8")
 
 
-def test_main_tracks_window_resize() -> None:
-    """The page resize hook keeps the drawer width/height on the page size."""
+def test_closeout_source_wiring_and_no_run_thread() -> None:
+    """Resize/refresh wiring lives in main and the app never calls ``run_thread``."""
     source = _main_source()
 
+    # The page resize hook keeps the drawer width/height on the page size.
     assert "page.on_resize = on_resize" in source
     assert "drawer.set_width" in source
     assert "drawer.set_height" in source
 
-
-def test_status_refresh_icon_refreshes_sessions_and_status() -> None:
-    """The refresh icon fans out to ``refresh_all`` (sessions + strip)."""
-    source = _main_source()
-
+    # The refresh icon fans out to ``refresh_all`` (sessions + strip).
     block = re.search(
         r"def on_status_refresh\(\) -> None:.*?(?=\n    async def refresh_all)",
         source,
@@ -42,9 +39,7 @@ def test_status_refresh_icon_refreshes_sessions_and_status() -> None:
     assert block is not None, "on_status_refresh must sit before refresh_all"
     assert "page.run_task(refresh_all)" in block.group(0)
 
-
-def test_flet_app_never_calls_run_thread() -> None:
-    """FD-05/SH-05: the app is single-loop; ``page.run_thread`` is never called."""
+    # FD-05/SH-05: the app is single-loop; ``page.run_thread`` is never called.
     offenders: list[str] = []
     for path in sorted(_FLET_DIR.rglob("*.py")):
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):

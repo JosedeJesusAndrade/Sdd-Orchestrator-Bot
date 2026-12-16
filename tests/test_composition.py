@@ -7,14 +7,13 @@ Covers:
     real coverage gap: the registration used to be untested (see
     ``foundation/testing`` #425).
   - ``start_time`` is honored / defaults to ~now.
-  - ``services.composition`` is PTB-free (never imports ``telegram``).
+  - The PTB-free guarantee for ``services.composition`` lives in
+    ``tests/test_core_isolation_boundary.py``.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -38,9 +37,6 @@ from services.permissions import NoOpPermissionPort
 from services.prompt_service import PromptService
 from services.session_service import SessionService, _default_session_stats
 from services.session_store import SessionStore
-
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 
 # ── Shape / typing ────────────────────────────────────────────────────
 
@@ -304,22 +300,3 @@ def test_health_service_gets_injected_fetch_sessions(tmp_path: Path) -> None:
     core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
 
     assert core.health_service._fetch_sessions is fetch_opencode_sessions
-
-
-def test_composition_module_is_ptb_free() -> None:
-    """Importing the composition root in a clean interpreter must not pull in
-    ``telegram``. Uses a subprocess because this test session already imports
-    PTB (other test modules), which would otherwise pollute ``sys.modules``.
-    """
-    script = (
-        "import services.composition, sys; print('PTB_FREE=' + str('telegram' not in sys.modules))"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        cwd=_PROJECT_ROOT,
-    )
-
-    assert result.returncode == 0, result.stderr
-    assert "PTB_FREE=True" in result.stdout

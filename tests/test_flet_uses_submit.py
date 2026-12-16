@@ -42,29 +42,18 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     ]
 
 
-def test_flet_on_send_calls_gateway_submit() -> None:
+def test_flet_on_send_contract() -> None:
     on_send = _on_send()
     submit_calls = _attribute_calls(on_send, "submit")
     assert submit_calls, "on_send must call gateway.submit()"
-
-
-def test_flet_on_send_passes_session_and_client_msg_id() -> None:
-    submit_calls = _attribute_calls(_on_send(), "submit")
-    assert submit_calls
     keywords = {kw.arg for call in submit_calls for kw in call.keywords}
     assert "session" in keywords, "submit must target the origin session"
     assert "client_msg_id" in keywords, "submit must carry the idempotency key"
 
-
-def test_flet_on_send_does_not_build_the_core_or_run_inline() -> None:
-    on_send = _on_send()
     assert not _attribute_calls(on_send, "execute"), "on_send must not execute a turn inline"
     assert not _name_calls(on_send, "authorize_request")
     assert not _name_calls(on_send, "build_prompt_stack")
     source = ast.unparse(on_send)
     assert "AllowAllGate" not in source
 
-
-def test_flet_on_send_uses_the_reason_based_conflict_copy() -> None:
-    on_send = _on_send()
     assert _name_calls(on_send, "reason_notice"), "409 copy must be chosen by reason"

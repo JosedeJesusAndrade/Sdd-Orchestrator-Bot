@@ -46,24 +46,20 @@ def _attribute_calls(node: ast.AST, attr: str) -> list[ast.Call]:
     ]
 
 
-def test_on_page_disconnect_does_not_abort_or_run_task() -> None:
-    handler = _function("on_page_disconnect")
-    source = ast.unparse(handler)
-    assert "DisconnectGuard" not in source
-    assert "abort" not in source
-    assert not _attribute_calls(handler, "run_task")
+def test_main_disconnect_handlers_and_permissions_policy() -> None:
+    disconnect = _function("on_page_disconnect")
+    disconnect_source = ast.unparse(disconnect)
+    assert "DisconnectGuard" not in disconnect_source
+    assert "abort" not in disconnect_source
+    assert not _attribute_calls(disconnect, "run_task")
 
-
-def test_on_page_close_stops_the_pump_without_aborting() -> None:
-    handler = _function("on_page_close")
-    source = ast.unparse(handler)
-    assert "DisconnectGuard" not in source
-    assert "abort" not in source
+    close = _function("on_page_close")
+    close_source = ast.unparse(close)
+    assert "DisconnectGuard" not in close_source
+    assert "abort" not in close_source
     # The local SSE transport is cancelled on close.
-    assert _attribute_calls(handler, "cancel")
+    assert _attribute_calls(close, "cancel")
 
-
-def test_main_never_registers_a_core_permission_presenter() -> None:
-    source = ast.unparse(_tree())
-    assert "permission_router" not in source
-    assert "add_presenter" not in source
+    main_source = ast.unparse(_tree())
+    assert "permission_router" not in main_source
+    assert "add_presenter" not in main_source

@@ -10,8 +10,6 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-import pytest
-
 ROUTERS_DIR = Path(__file__).resolve().parents[2] / "api" / "routers"
 
 #: Per-router allowlist of ``core.<service>`` collaborators (design §2).
@@ -89,26 +87,26 @@ def _imported_modules(tree: ast.AST) -> set[str]:
     return modules
 
 
-@pytest.mark.parametrize("path", _router_files(), ids=lambda path: path.name)
-def test_router_only_uses_its_service_allowlist(path: Path) -> None:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    allowed = ALLOWED_SERVICES[path.name]
+def test_router_only_uses_its_service_allowlist() -> None:
+    for path in _router_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        allowed = ALLOWED_SERVICES[path.name]
 
-    endpoints = _decorated_functions(tree)
-    assert endpoints, f"{path.name} declares no endpoints"
+        endpoints = _decorated_functions(tree)
+        assert endpoints, f"{path.name} declares no endpoints"
 
-    for endpoint in endpoints:
-        used = _core_services(endpoint)
-        assert used <= allowed, (
-            f"{path.name}::{endpoint.name} reaches undeclared services: "
-            f"{sorted(used - allowed)}"
-        )
+        for endpoint in endpoints:
+            used = _core_services(endpoint)
+            assert used <= allowed, (
+                f"{path.name}::{endpoint.name} reaches undeclared services: "
+                f"{sorted(used - allowed)}"
+            )
 
 
-@pytest.mark.parametrize("path", _router_files(), ids=lambda path: path.name)
-def test_router_does_not_import_frontends_or_engine(path: Path) -> None:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    for module in _imported_modules(tree):
-        assert not module.startswith(FORBIDDEN_IMPORT_PREFIXES), (
-            f"{path.name} imports forbidden module {module!r}"
-        )
+def test_router_does_not_import_frontends_or_engine() -> None:
+    for path in _router_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for module in _imported_modules(tree):
+            assert not module.startswith(FORBIDDEN_IMPORT_PREFIXES), (
+                f"{path.name} imports forbidden module {module!r}"
+            )

@@ -20,8 +20,12 @@ _BLOCKER = (
 )
 
 
-def test_import_api_without_flet_available() -> None:
-    """With ``flet`` blocked, importing ``api`` still resolves and builds an app."""
+def test_import_api_is_headless_and_flet_free() -> None:
+    """With ``flet`` blocked, importing ``api`` still resolves and builds an app.
+
+    Even where flet is installed, ``import api`` must not pull it (or telegram)
+    into ``sys.modules``.
+    """
     script = (
         _BLOCKER
         + "import api\n"
@@ -38,11 +42,8 @@ def test_import_api_without_flet_available() -> None:
     assert lines[0] == "FastAPI"
     assert lines[1] == "False"
 
-
-def test_import_api_in_this_environment_does_not_load_flet() -> None:
-    """Even where flet is installed, ``import api`` must not pull it in."""
-    result = run_python(
+    normal = run_python(
         "import sys\nimport api\nprint('flet' in sys.modules)\nprint('telegram' in sys.modules)\n"
     )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines() == ["False", "False"]
+    assert normal.returncode == 0, normal.stderr
+    assert normal.stdout.strip().splitlines() == ["False", "False"]

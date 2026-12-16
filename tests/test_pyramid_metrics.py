@@ -18,8 +18,6 @@ import pytest
 from tests.pyramid_classification import SNAPSHOT_COUNTS, category_for_nodeid
 from tests.pyramid_metrics_core import (
     CATEGORY_MARKERS,
-    KNOWN_GAP_GUARDRAILS_CEILING,
-    KNOWN_GAP_GUARDRAILS_DEDUPE_TASK,
     ORTHOGONAL_MARKERS,
     PYRAMID_COUNTS_KEY,
     evaluate_metrics,
@@ -353,19 +351,5 @@ def test_band_checks_and_hard_gate(request: pytest.FixtureRequest) -> None:
             )
             continue
         if not (rule.blocking and rule.status == "FAIL"):
-            continue
-        if rule.name == "guardrails":
-            assert rule.ratio <= KNOWN_GAP_GUARDRAILS_CEILING, (
-                f"Guardrails exceeded pre-dedupe KNOWN_GAP ceiling "
-                f"({KNOWN_GAP_GUARDRAILS_CEILING:.3%}): {ratio_text}. "
-                f"Dedupe task {KNOWN_GAP_GUARDRAILS_DEDUPE_TASK} must reduce it."
-            )
-            warnings.warn(
-                f"KNOWN_GAP: guardrails G/T {ratio_text} exceeds the blocking 8% "
-                f"threshold. Markers are not fudged; dedupe task "
-                f"{KNOWN_GAP_GUARDRAILS_DEDUPE_TASK} must bring it <=8% "
-                f"(target <=5%).",
-                stacklevel=1,
-            )
             continue
         pytest.fail(f"Hard pyramid gate failed: {rule.name} {ratio_text} ({rule.detail})")

@@ -11,15 +11,16 @@ from pathlib import Path
 from tests.import_scan import find_import_offenders, imported_modules
 
 
-def _write(tmp_path: Path, source: str) -> Path:
-    path = tmp_path / "sample.py"
+def _write(directory: Path, source: str) -> Path:
+    directory.mkdir()
+    path = directory / "sample.py"
     path.write_text(source, encoding="utf-8")
     return path
 
 
-def test_reports_plain_and_from_imports(tmp_path: Path) -> None:
+def test_import_scan_contract(tmp_path: Path) -> None:
     path = _write(
-        tmp_path,
+        tmp_path / "plain",
         "import os\n"
         "import a.b.c\n"
         "from pathlib import Path\n"
@@ -28,10 +29,8 @@ def test_reports_plain_and_from_imports(tmp_path: Path) -> None:
 
     assert imported_modules(path) == {"os", "a", "pathlib", "json"}
 
-
-def test_ignores_comments_strings_and_docstrings(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path,
+    noisy = _write(
+        tmp_path / "noisy",
         '"""Module docstring mentioning `import evil` and `from evil import x`."""\n'
         "# import pwned\n"
         "value = 'from pwned import y'\n"
@@ -39,21 +38,17 @@ def test_ignores_comments_strings_and_docstrings(tmp_path: Path) -> None:
         "import os\n",
     )
 
-    assert imported_modules(path) == {"os"}
+    assert imported_modules(noisy) == {"os"}
 
-
-def test_ignores_relative_imports(tmp_path: Path) -> None:
-    path = _write(
-        tmp_path,
+    relative = _write(
+        tmp_path / "relative",
         "from . import sibling\n"
         "from .pkg import thing\n"
         "from ..other import thing2\n",
     )
 
-    assert imported_modules(path) == set()
+    assert imported_modules(relative) == set()
 
-
-def test_find_import_offenders_flags_only_real_imports(tmp_path: Path) -> None:
     pkg = tmp_path / "pkg"
     pkg.mkdir()
     (pkg / "clean.py").write_text("import os\n# import banned\n", encoding="utf-8")

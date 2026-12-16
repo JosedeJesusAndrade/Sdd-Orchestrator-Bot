@@ -28,7 +28,6 @@ from services.workdir_service import (
     WorkdirRootNotFoundError,
     WorkdirService,
 )
-from tests.seam_support import probe_import
 
 KEY = make_conversation_key("telegram", "1")
 
@@ -249,11 +248,8 @@ async def test_current_reads_the_setting(root: Path, store: SessionStore) -> Non
 # ── Boundary ────────────────────────────────────────────────────────────
 
 
-def test_workdir_service_is_ptb_free() -> None:
-    returncode, loaded = probe_import("services.workdir_service")
-
-    assert returncode == 0
-    assert loaded == set()
+# ``services.workdir_service`` is part of the frontend-free core probe in
+# ``tests/test_core_isolation_boundary.py::test_core_modules_are_ptb_free``.
 
 
 # ── v2: browse + CRUD + security (flet-data-layer P3) ──────────────────

@@ -157,3 +157,86 @@ Matriz heurística → comportamiento (actualizada):
 3. **Phase 5 (e2e):** E=0 actual; al añadir tests opt-in `e2e`, actualizar `SNAPSHOT_COUNTS`/inventario y re-evaluar G/T.
 4. **Política de cobertura:** sin umbral en PR; nightly report-only (task 2.2/7.3).
 5. **Checkpoint obligatorio tras Phase 4:** re-evaluar bandas con datos reales de `real_service_stack` (nuevos tests `integration`) y actualizar snapshot/mapa.
+
+## Dedupe de guardrails y teardown de integración (tareas 3.8 y 3.9, 2026-12-16)
+
+### Tarea 3.8 — Dedupe/merge de guardrails
+
+Inventario 1:1 completo: `docs/pyramid-audit/dedupe-inventory.md` (99 nodos
+antiguos → 20 nodos nuevos + 5 comportamientos cubiertos por nodos existentes;
+todas las aserciones preservadas, sin manipular marcadores).
+
+- Duplicados exactos eliminados (4): scan estático de `services/` en
+  `api/test_api_boundary.py` (cubierto por `test_core_isolation_boundary.py`),
+  scan de `gateway/http.py` en `test_frontend_boundary.py` (cubierto por
+  `gateway/test_adapter_boundary.py`), `test_composition_module_is_ptb_free` y
+  `test_workdir_service_is_ptb_free` (ambos cubiertos por
+  `test_core_isolation_boundary.py::test_core_modules_are_ptb_free`).
+- Fusión de casos similares/parametrizados preservando todas las aserciones:
+  `test_router_service_map` (26→2), `test_flet_gateway_sources_drift` (9→1),
+  `test_flet_data_boundary` headless (9→1), `test_config_server_guard` (5→1 y
+  4→1), `test_api_import_headless` (2→1), `test_config_failfast` (5→2; el caso
+  de carga válida queda cubierto por `test_config_split::test_load_telegram_config_returns_typed_config`),
+  y consolidación de guards estáticos sobre el mismo fuente/AST:
+  `test_flet_disconnect_wiring` (3→1), `test_flet_disconnect_ast` (3→1),
+  `test_flet_uses_submit` (4→1), `test_flet_workdir_wiring` (6→2),
+  `test_closeout` (3→1), `test_component_tokens` (3→1),
+  `gateway/test_adapter_boundary` (3→1), `gateway/test_ocp` (2→1),
+  `test_env_example` (4→1), `test_import_scan` (4→1).
+
+Conteos G before → after (incluye los 3 tests static del guard y los 2 tests
+nuevos de 3.9):
+
+| Métrica | Antes | Después | Diff |
+|---|---:|---:|---:|
+| `unit` | 884 | 884 | 0 |
+| `component` | 468 | 468 | 0 |
+| `integration` | 387 | 389 | +2 (3.9) |
+| `architecture` | 64 | 43 | -21 |
+| `static` | 95 | 37 | -58 |
+| `e2e` | 0 | 0 | 0 |
+| `B` | 1739 | 1741 | +2 |
+| `G` | 159 | 80 | -79 |
+| `T` | 1898 | 1821 | -77 |
+| `G/T` | 8.38% (bloqueante KNOWN_GAP) | **4.39% PASS (≤5%)** | -3.99 pp |
+
+Gate duro `(unit+component)/B`: `1352/1741 = 77.66%` PASS; `component`
+`468/1741 = 26.88%` WARN guía (no bloqueante); `unit` 50.78% PASS;
+`integration` 22.34% PASS; `E/T` 0% PASS. `scripts/test_metrics.py --check`
+sale **0**. Se eliminó el KNOWN_GAP/techo 8.5% de `pyramid_metrics_core.py` y
+`test_pyramid_metrics.py`; las bandas estándar (5–8% warning, >8% bloqueante)
+se conservan. `SNAPSHOT_COUNTS` actualizado en `tests/pyramid_classification.py`
+y overrides de nodos borrados eliminados.
+
+### Tarea 3.9 — Teardown/hermeticidad de integración
+
+- `api/main.py`: `install_api_on_loop` envuelve `server.serve()` con
+  `_serve_with_graceful_cancel`, que al recibir `CancelledError` ejecuta el
+  `shutdown()` real de uvicorn (cierre de sockets/lifespan) antes de re-lanzar
+  la cancelación. Antes, cancelar la task dejaba el puerto escuchando.
+- `tests/api/server_helpers.py`: `_teardown_api_task` cancela/espera la task con
+  timeout acotado (`API_TEARDOWN_TIMEOUT_SECONDS=5.0`), consume excepciones y
+  falla si la task no termina; `assert_port_is_closed` verifica conexión
+  rechazada y bind posible; `running_api` mantiene el `finally` que siempre
+  ejecuta el teardown.
+- `tests/integration/test_server_teardown.py` (2 tests integration): verifican
+  cierre/rebind del puerto, ausencia de task `api_server` pendiente, cero hijos
+  de `multiprocessing` y cero hilos nuevos tras el teardown, tanto en salida
+  normal como cuando el cuerpo del test lanza excepción.
+- Suite integration local corrida dos veces seguidas: **388 passed, 1 skipped,
+  1432 deselected** en 55.50s / 58.84s de test time (wall 57.52s / 61.15s),
+  exit 0; sin puertos ocupados entre corridas. Presupuesto ≤120s OK.
+- Nota de hermetismo: el servidor loopback corre como task en el mismo loop (no
+  hay hilo de servidor ni proceso hijo que unir); la verificación de "0
+  procesos huérfanos" a nivel SO del suite completo no es viable in-process sin
+  una dependencia de inspección de procesos (p. ej. psutil); se cubre con
+  verificación de task/puerto/hilo/multiprocessing y doble corrida consecutiva.
+
+### Fixes menores
+
+- `.github/workflows/nightly.yml`: mensaje de skip explícito
+  `tests/e2e absent, skipping E2E (explicit skip, not a pass)`.
+- `pytest-cov==6.0.0` permanece únicamente en el extra `nightly` de
+  `pyproject.toml`; `dev` solo contiene `ruff`, `mypy`, `pytest`,
+  `pytest-asyncio` (no hay referencias a `pytest-cov` en `dependencies` ni en
+  `dev`/`gui`).

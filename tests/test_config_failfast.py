@@ -61,31 +61,17 @@ _IMPORT = "import telegram_config"
 _LOAD = "from telegram_config import load_telegram_config; load_telegram_config()"
 
 
-def test_import_telegram_config_with_invalid_value_is_deferred() -> None:
+def test_import_telegram_config_defers_invalid_and_empty_values() -> None:
     """Importing the view must NEVER fail fast (no import-time SystemExit)."""
-    result = _run_with("not-a-number", _IMPORT)
-    assert result.returncode == 0, result.stderr
+    for raw in ("not-a-number", ""):
+        result = _run_with(raw, _IMPORT)
+        assert result.returncode == 0, result.stderr
 
 
-def test_import_telegram_config_with_empty_value_is_deferred() -> None:
-    result = _run_with("", _IMPORT)
-    assert result.returncode == 0, result.stderr
-
-
-def test_non_numeric_env_value_exits_with_code_1() -> None:
-    result = _run_with("not-a-number", _LOAD)
-    assert result.returncode == 1
-    # Fail-fast must stay visible even though setup_logger() was never called
-    # (import has no logging side effects): the message goes to stderr.
-    assert "ALLOWED_CHAT_IDS inválido" in result.stderr
-
-
-def test_empty_env_value_exits_with_code_1() -> None:
-    result = _run_with("", _LOAD)
-    assert result.returncode == 1
-    assert "ALLOWED_CHAT_IDS inválido" in result.stderr
-
-
-def test_valid_env_value_loads_cleanly() -> None:
-    result = _run_with("111,222", _LOAD)
-    assert result.returncode == 0, result.stderr
+def test_invalid_allow_list_exits_with_code_1_on_load() -> None:
+    for raw in ("not-a-number", ""):
+        result = _run_with(raw, _LOAD)
+        assert result.returncode == 1
+        # Fail-fast must stay visible even though setup_logger() was never called
+        # (import has no logging side effects): the message goes to stderr.
+        assert "ALLOWED_CHAT_IDS inválido" in result.stderr

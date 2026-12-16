@@ -17,19 +17,16 @@ _EXTRAS = _ROOT / "gateway" / "extras.py"
 _IN_PROCESS = _ROOT / "gateway" / "in_process.py"
 
 
-def test_http_gateway_is_core_api_and_engine_free() -> None:
+def test_gateway_adapter_boundaries() -> None:
     forbidden = {"services", "api", "opencode"}
     hits = imported_modules(_HTTP) & forbidden
     assert hits == set(), f"gateway/http.py imports forbidden roots: {sorted(hits)}"
 
+    # The extras Protocol is importable by a handler without pulling api/services.
+    extras_hits = imported_modules(_EXTRAS) & forbidden
+    assert extras_hits == set(), (
+        f"gateway/extras.py imports forbidden roots: {sorted(extras_hits)}"
+    )
 
-def test_extras_protocol_is_dependency_light() -> None:
-    """The extras Protocol is importable by a handler without pulling api/services."""
-    forbidden = {"services", "api", "opencode"}
-    hits = imported_modules(_EXTRAS) & forbidden
-    assert hits == set(), f"gateway/extras.py imports forbidden roots: {sorted(hits)}"
-
-
-def test_in_process_adapter_is_the_services_allowlist() -> None:
     modules = imported_modules(_IN_PROCESS)
     assert "services" in modules

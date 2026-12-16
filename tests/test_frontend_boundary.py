@@ -19,7 +19,6 @@ _FLET_DIR = _ROOT / "flet_app"
 _MAIN = _FLET_DIR / "main.py"
 _HANDLERS_DIR = _ROOT / "handlers"
 _GATEWAY_DIR = _ROOT / "gateway"
-_HTTP_ADAPTER = _ROOT / "gateway" / "http.py"
 
 #: Roots a frontend must never pull in directly.
 _FORBIDDEN_ROOTS = {"fastapi", "starlette", "uvicorn", "api", "telegram", "frontends"}
@@ -104,13 +103,6 @@ def test_main_uses_the_gateway_seam() -> None:
     assert "HttpGateway" in source
     assert "FletEventPump" in source
     assert "GatewayClient" in source
-
-
-def test_http_adapter_is_core_and_engine_free() -> None:
-    """``gateway/http.py`` (D1) imports no ``services.*``, ``api`` or engine."""
-    forbidden = {"services", "api", "opencode"}
-    hits = _roots(_imported_modules(_HTTP_ADAPTER)) & forbidden
-    assert hits == set(), f"gateway/http.py imports forbidden roots: {sorted(hits)}"
 
 
 def test_handlers_do_not_import_domain_services() -> None:

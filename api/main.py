@@ -4,7 +4,9 @@ The core graph is loop-bound: ``SessionStore``, ``PromptService`` and the SSE
 broker all live on one asyncio loop. The API therefore never creates a loop of
 its own — it schedules ``uvicorn.Server.serve()`` as an ``asyncio.Task`` on the
 loop that is already running (the PTB loop in ``bot.py`` or the loop owned by
-``api_main.py``). Shutting it down is simply cancelling and awaiting that task.
+``api_main.py``). Shutting it down is cancelling and awaiting that task; a real
+uvicorn server still closes its listening sockets via graceful shutdown before
+the cancellation propagates.
 
 Importing this module pulls in ``uvicorn``/``fastapi`` but never ``telegram`` or
 ``flet`` (G7), so it is safe for the headless entry point.
@@ -56,6 +58,24 @@ def build_config(core: CoreStack, settings: ApiSettings) -> uvicorn.Config:
     )
 
 
+async def _serve_with_graceful_cancel(server: ServerLike) -> None:
+    """Run ``server.serve()`` and close its sockets when the task is cancelled.
+
+    Uvicorn's ``serve()`` skips ``shutdown()`` when ``main_loop()`` receives a
+    ``CancelledError``, leaving the listening socket bound. Intercepting the
+    cancellation here runs the server's shutdown first and then re-raises so
+    the task still ends cancelled.
+    """
+    try:
+        await server.serve()
+    except asyncio.CancelledError:
+        shutdown = getattr(server, "shutdown", None)
+        if callable(shutdown):
+            with contextlib.suppress(Exception):
+                await shutdown()
+        raise
+
+
 def install_api_on_loop(
     core: CoreStack,
     settings: ApiSettings | None = None,
@@ -70,7 +90,7 @@ def install_api_on_loop(
     """
     resolved = settings if settings is not None else ApiSettings.from_config()
     server = server_factory(build_config(core, resolved))
-    return asyncio.create_task(server.serve(), name=API_TASK_NAME)
+    return asyncio.create_task(_serve_with_graceful_cancel(server), name=API_TASK_NAME)
 
 
 async def run_api(core: CoreStack, settings: ApiSettings | None = None) -> None:

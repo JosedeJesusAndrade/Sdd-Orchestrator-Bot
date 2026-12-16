@@ -14,8 +14,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import pytest
-
 from tests.seam_support import probe_import
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -68,12 +66,12 @@ def test_data_package_has_zero_frontend_imports() -> None:
     assert offenders == [], "flet_app/data must stay UI-free:\n" + "\n".join(offenders)
 
 
-@pytest.mark.parametrize("module", _DATA_MODULES)
-def test_data_modules_import_headless(module: str) -> None:
-    returncode, loaded = probe_import(module)
+def test_data_modules_import_headless() -> None:
+    for module in _DATA_MODULES:
+        returncode, loaded = probe_import(module)
 
-    assert returncode == 0, f"{module} failed to import headless"
-    assert loaded == set(), f"{module} imported {sorted(loaded)}"
+        assert returncode == 0, f"{module} failed to import headless"
+        assert loaded == set(), f"{module} imported {sorted(loaded)}"
 
 
 def test_main_does_not_write_the_workdir_at_startup() -> None:

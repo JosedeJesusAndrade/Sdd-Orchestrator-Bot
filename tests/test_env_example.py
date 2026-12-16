@@ -62,13 +62,10 @@ def content() -> str:
     return ENV_EXAMPLE.read_text(encoding="utf-8")
 
 
-def test_lists_every_variable_the_app_reads(content: str) -> None:
+def test_env_example_contract(content: str) -> None:
     keys = set(_KEY_RE.findall(content))
-
     assert keys == EXPECTED_KEYS
 
-
-def test_has_no_real_looking_secret(content: str) -> None:
     # The three secret-bearing variables must use empty placeholders.
     for key in ("TELEGRAM_BOT_TOKEN", "OPENCODE_SERVER_PASSWORD", "OPENAI_API_KEY"):
         assert re.search(rf"^{key}=$", content, re.MULTILINE), (
@@ -79,12 +76,8 @@ def test_has_no_real_looking_secret(content: str) -> None:
     assert not re.search(r"\bsk-[A-Za-z0-9]{16,}", content)
     assert not re.search(r"\bntn_[A-Za-z0-9]{20,}", content)
 
-
-def test_permission_timeout_defaults_to_infinite(content: str) -> None:
     assert "OPENCODE_PERMISSION_TIMEOUT=0" in content
 
-
-def test_required_defaults_are_documented(content: str) -> None:
     assert "OPENCODE_BACKEND=server" in content
     assert "OPENCODE_SERVER_HOST=127.0.0.1" in content
     assert "OPENCODE_SERVER_PORT=4096" in content

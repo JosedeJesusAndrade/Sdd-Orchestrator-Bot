@@ -14,12 +14,14 @@ from __future__ import annotations
 # Post-audit snapshot (inventory 1895 + 3 static guard tests = 1898):
 # unit=884, component=468, integration=387, architecture=64, static=95, e2e=0
 # (B=1739, G=159, E=0, T=1898) over 184 audited test files + guard file.
+# Updated after task 3.8 dedupe/merge of duplicated guardrail probes (see
+# docs/pyramid-audit/dedupe-inventory.md) and the task 3.9 teardown tests.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
     'component': 468,
-    'integration': 387,
-    'architecture': 64,
-    'static': 95,
+    'integration': 389,
+    'architecture': 43,
+    'static': 37,
     'e2e': 0,
 }
 
@@ -212,7 +214,6 @@ FILE_DEFAULT: dict[str, str] = {
 
 # Per-test overrides (base nodeid without parametrization).
 OVERRIDES: dict[str, str] = {
-    'tests/api/test_api_boundary.py::test_services_source_has_no_transport_or_frontend_imports': 'static',
     'tests/api/test_api_main.py::test_importing_api_main_does_not_load_telegram_or_flet': 'architecture',
     'tests/api/test_auth.py::test_pairing_router_mounted_under_v1': 'component',
     'tests/api/test_config.py::test_import_with_invalid_env_never_exits': 'architecture',
@@ -240,7 +241,6 @@ OVERRIDES: dict[str, str] = {
     'tests/test_characterization_pr.py::test_pr_stage_failures_map_to_typed_messages': 'component',
     'tests/test_characterization_voice.py::test_transcribe_without_api_key_skips': 'unit',
     'tests/test_chat_view.py::test_string_conversation_id_end_to_end': 'integration',
-    'tests/test_composition.py::test_composition_module_is_ptb_free': 'architecture',
     'tests/test_concurrency_config.py::test_all_concurrency_limit_paths_agree': 'integration',
     'tests/test_concurrency_config.py::test_composition_defaults_the_sub_cap_off': 'integration',
     'tests/test_concurrency_config.py::test_composition_wires_the_sub_cap_decorator': 'integration',
@@ -347,7 +347,6 @@ OVERRIDES: dict[str, str] = {
     'tests/test_workdir_paths.py::test_resolve_within_rejects_the_parent_of_home': 'component',
     'tests/test_workdir_paths.py::test_resolve_within_rejects_traversal_even_when_missing': 'component',
     'tests/test_workdir_service.py::test_env_tokens_only_in_effective_workdir': 'static',
-    'tests/test_workdir_service.py::test_workdir_service_is_ptb_free': 'architecture',
 }
 
 

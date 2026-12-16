@@ -45,14 +45,12 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     ]
 
 
-def test_workdir_peers_is_queried_from_the_gateway() -> None:
+def test_workdir_notice_wiring() -> None:
     refresh = _function(_tree(), "refresh_workdir_notice")
     assert _attribute_calls(refresh, "workdir_peers"), (
         "refresh_workdir_notice must ask the gateway for workdir_peers"
     )
 
-
-def test_on_send_evaluates_the_workdir_notice_before_submit() -> None:
     on_send = _function(_tree(), "on_send")
     # The banner must be evaluated AT SEND: before submit so it appears
     # immediately, not only after the turn completes.
@@ -67,8 +65,6 @@ def test_on_send_evaluates_the_workdir_notice_before_submit() -> None:
     assert not _attribute_calls(on_send, "workdir_peers")
     assert not _attribute_calls(on_send, "evaluate")
 
-
-def test_workdir_notice_uses_the_first_occurrence_state_machine() -> None:
     tree = _tree()
     assert _attribute_calls(_function(tree, "apply_workdir_notice"), "evaluate")
     state_calls = [
@@ -81,7 +77,7 @@ def test_workdir_notice_uses_the_first_occurrence_state_machine() -> None:
     assert state_calls, "main must create a WorkdirPeerNoticeState"
 
 
-def test_cli_badge_follows_the_backend() -> None:
+def test_send_and_explorer_ui_wiring() -> None:
     calls = [
         call
         for call in ast.walk(_tree())
@@ -94,16 +90,12 @@ def test_cli_badge_follows_the_backend() -> None:
     assert isinstance(cli_mode.value, ast.Compare)
     assert "cli" in ast.unparse(cli_mode.value)
 
-
-def test_busy_copy_is_chosen_by_reason_with_retry_after() -> None:
-    calls = _name_calls(_function(_tree(), "on_send"), "reason_notice")
-    assert calls
-    keywords = {kw.arg for call in calls for kw in call.keywords}
+    reason_calls = _name_calls(_function(_tree(), "on_send"), "reason_notice")
+    assert reason_calls
+    keywords = {kw.arg for call in reason_calls for kw in call.keywords}
     assert "retry_after" in keywords
     assert "limit" in keywords
 
-
-def test_after_explorer_select_loads_the_last_session_or_a_new_chat() -> None:
     after = _function(_tree(), "after_explorer_select")
     # The new workdir's LAST session (server list order) must be mounted, with a
     # fresh draft as the empty-workdir fallback.

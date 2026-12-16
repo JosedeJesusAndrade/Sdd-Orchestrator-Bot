@@ -46,19 +46,11 @@ def _runtime_import_modules(tree: ast.Module) -> list[str]:
     return modules
 
 
-def test_components_have_no_hardcoded_hex_colors() -> None:
+def test_components_are_token_only_and_service_free() -> None:
     for name in _COMPONENTS:
-        assert not _HEX_COLOR.search(_source(name)), name
-
-
-def test_components_import_no_services_at_runtime() -> None:
-    for name in _COMPONENTS:
-        modules = _runtime_import_modules(ast.parse(_source(name)))
+        source = _source(name)
+        assert not _HEX_COLOR.search(source), name
+        modules = _runtime_import_modules(ast.parse(source))
         offending = [m for m in modules if m == "services" or m.startswith("services.")]
         assert not offending, (name, offending)
-
-
-def test_components_use_the_design_system() -> None:
-    for name in _COMPONENTS:
-        modules = _runtime_import_modules(ast.parse(_source(name)))
         assert "flet_app.core.design_system" in modules, name
