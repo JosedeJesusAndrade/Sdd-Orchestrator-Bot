@@ -30,7 +30,7 @@ jobs:
           if [ -d tests/e2e ]; then
             pytest tests/e2e -m e2e -v --tb=short
           else
-            echo "no tests/e2e yet"
+            echo "tests/e2e absent, skipping E2E (explicit skip, not a pass)"
           fi
 
   coverage:
