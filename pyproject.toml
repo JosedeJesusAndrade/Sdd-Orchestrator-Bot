@@ -72,6 +72,8 @@ ignore = ["E501"]
 "get_chat_id.py" = ["T201"]
 # Opt-in validation harness: prints a human report to stdout on purpose.
 "scripts/engine_validation.py" = ["T201"]
+# Metrics tool: prints a human-readable table to stdout on purpose.
+"scripts/test_metrics.py" = ["T201"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -107,3 +109,12 @@ check_untyped_defs = true
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = ["-v", "--tb=short", "--strict-markers"]
+markers = [
+    "unit: isolated fast test of one unit with hand-faked collaborators and no real I/O",
+    "component: UI/screen/widget/controller/handler or in-process surface with fakes",
+    "integration: >=2 real collaborators crossing a seam (store/DB/API/gateway/loopback)",
+    "architecture: import/boundary guardrail requiring a fresh Python interpreter",
+    "static: AST/source/import-scan check without process or runtime",
+    "e2e: opt-in end-to-end engine harness test (RUN_ENGINE_HARNESS=1)",
+    "slow: orthogonal slow test (>1s) excluded from the fast subset",
+]

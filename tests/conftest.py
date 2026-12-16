@@ -44,6 +44,44 @@ from core_config import DEFAULT_SESSION_NAME, setup_logger  # noqa: E402
 
 setup_logger()
 
+from tests.pyramid_classification import category_for_nodeid  # noqa: E402
+from tests.pyramid_metrics_core import (  # noqa: E402
+    CATEGORY_MARKERS,
+    PYRAMID_COUNTS_KEY,
+)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(
+    session: pytest.Session,
+    config: pytest.Config,
+    items: list[pytest.Item],
+) -> None:
+    for item in items:
+        categories = [m for m in item.iter_markers() if m.name in CATEGORY_MARKERS]
+        if len(categories) > 1:
+            names = ", ".join(sorted(m.name for m in categories))
+            raise pytest.UsageError(
+                f"{item.nodeid} has multiple category markers ({names}); "
+                "exactly one category marker is required"
+            )
+        if not categories:
+            category = category_for_nodeid(item.nodeid)
+            item.add_marker(getattr(pytest.mark, category)())
+        if item.get_closest_marker("e2e") is not None:
+            harness = os.environ.get("RUN_ENGINE_HARNESS", "").strip().lower()
+            if harness not in {"1", "true", "yes", "on"}:
+                item.add_marker(pytest.mark.skip(reason="RUN_ENGINE_HARNESS=1 required"))
+
+    counts = dict.fromkeys(CATEGORY_MARKERS, 0)
+    for item in items:
+        category_names = [
+            m.name for m in item.iter_markers() if m.name in CATEGORY_MARKERS
+        ]
+        if len(category_names) == 1:
+            counts[category_names[0]] += 1
+    config.stash[PYRAMID_COUNTS_KEY] = counts
+
 
 @pytest.fixture
 def tmp_sessions_json():
