@@ -13,15 +13,15 @@ import pytest
 
 import api_main
 from services.process_guard import SessionStoreLockedError
-from tests.seam_support import run_python
+from tests.seam_support import ImportProbeCache, loaded_modules
 
 
-def test_importing_api_main_does_not_load_telegram_or_flet() -> None:
-    result = run_python(
-        "import sys\nimport api_main\nprint('telegram' in sys.modules, 'flet' in sys.modules)\n"
-    )
+def test_importing_api_main_does_not_load_telegram_or_flet(
+    import_probes: ImportProbeCache,
+) -> None:
+    result = import_probes.probe("api_main", watch=("telegram", "flet"))
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False False"
+    assert loaded_modules(result) == set()
 
 
 def test_main_acquires_guard_builds_core_and_runs_api(

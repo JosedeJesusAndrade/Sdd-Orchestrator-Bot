@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tests.seam_support import probe_import
+from tests.seam_support import ImportProbeCache, loaded_modules
 
 _ROOT = Path(__file__).resolve().parent.parent
 _DATA_DIR = _ROOT / "flet_app" / "data"
@@ -66,12 +66,14 @@ def test_data_package_has_zero_frontend_imports() -> None:
     assert offenders == [], "flet_app/data must stay UI-free:\n" + "\n".join(offenders)
 
 
-def test_data_modules_import_headless() -> None:
-    for module in _DATA_MODULES:
-        returncode, loaded = probe_import(module)
+def test_data_modules_import_headless(import_probes: ImportProbeCache) -> None:
+    result = import_probes.probe(_DATA_MODULES)
 
-        assert returncode == 0, f"{module} failed to import headless"
-        assert loaded == set(), f"{module} imported {sorted(loaded)}"
+    assert result.returncode == 0, (
+        f"{_DATA_MODULES} failed to import headless: {result.stderr or result.error}"
+    )
+    loaded = loaded_modules(result)
+    assert loaded == set(), f"{_DATA_MODULES} imported {sorted(loaded)}"
 
 
 def test_main_does_not_write_the_workdir_at_startup() -> None:

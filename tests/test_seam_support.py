@@ -11,21 +11,57 @@ frontend-agnostic half — and the fail-fast is triggered explicitly via
 
 from __future__ import annotations
 
-from tests.seam_support import probe_import, run_python
+import pytest
+
+from tests.seam_support import (
+    ImportProbeCache,
+    ProbeResult,
+    loaded_modules,
+    run_python,
+)
+
+_PROBE_CASES: dict[str, tuple[str, ...]] = {
+    "core_config": ("core_config",),
+    "telegram": ("telegram",),
+    "group": ("core_config", "formatting.markdown"),
+}
 
 
-def test_probe_reports_core_config_as_frontend_free() -> None:
-    returncode, loaded = probe_import("core_config")
-
-    assert returncode == 0
-    assert loaded == set()
+@pytest.fixture(scope="module")
+def seam_probes(import_probes: ImportProbeCache) -> dict[str, ProbeResult]:
+    return import_probes.probe_batch(_PROBE_CASES)
 
 
-def test_probe_detects_telegram_when_it_is_imported() -> None:
-    returncode, loaded = probe_import("telegram")
+def test_probe_reports_core_config_as_frontend_free(
+    seam_probes: dict[str, ProbeResult],
+) -> None:
+    result = seam_probes["core_config"]
+    assert result.returncode == 0, result.stderr
+    assert loaded_modules(result) == set()
 
-    assert returncode == 0
-    assert "telegram" in loaded
+
+def test_probe_detects_telegram_when_it_is_imported(
+    seam_probes: dict[str, ProbeResult],
+) -> None:
+    result = seam_probes["telegram"]
+    assert result.returncode == 0, result.stderr
+    assert "telegram" in loaded_modules(result)
+
+
+def test_probe_batches_groups_and_watch_is_part_of_the_cache_key(
+    seam_probes: dict[str, ProbeResult],
+    import_probes: ImportProbeCache,
+) -> None:
+    group = seam_probes["group"]
+    assert group.returncode == 0, group.stderr
+    assert loaded_modules(group) == set()
+
+    default = import_probes.probe("telegram")
+    watched = import_probes.probe("telegram", watch=("flet",))
+    assert default.returncode == 0, default.stderr
+    assert "telegram" in loaded_modules(default)
+    assert watched.returncode == 0, watched.stderr
+    assert loaded_modules(watched) == set()
 
 
 def test_run_python_injects_a_valid_allow_list_by_default() -> None:

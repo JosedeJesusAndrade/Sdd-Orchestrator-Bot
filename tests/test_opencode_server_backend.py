@@ -649,6 +649,7 @@ async def test_fallback_reads_last_assistant_message() -> None:
 # ── Timeout semantics ─────────────────────────────────────────────────────
 
 
+@pytest.mark.slow
 async def test_timeout_is_reset_by_every_event() -> None:
     client = FakeClient(streams=[[_delta("a"), 0.6, _delta("b"), 0.6, _idle()]])
 
@@ -663,6 +664,7 @@ async def test_timeout_is_reset_by_every_event() -> None:
     assert result.stdout == "ab"
 
 
+@pytest.mark.slow
 async def test_idle_timeout_without_terminal_event_raises_and_aborts() -> None:
     """A silent turn must raise a typed error, never look frozen forever."""
     client = FakeClient(streams=[[_delta("a"), _Hang()]])
@@ -1157,6 +1159,7 @@ async def test_backend_cancel_notifies_the_router_presenters() -> None:
     assert decision.timed_out is False
 
 
+@pytest.mark.slow
 async def test_backend_permission_budget_expiry_is_reported_as_expired(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1315,6 +1318,7 @@ async def test_fallback_and_permission_reply_use_the_same_workdir() -> None:
     assert client.directories["messages"] == [WORKDIR]
 
 
+@pytest.mark.slow
 async def test_abort_uses_the_workdir() -> None:
     client = FakeClient(streams=[[_delta("a"), _Hang()]])
 

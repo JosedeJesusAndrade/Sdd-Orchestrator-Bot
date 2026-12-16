@@ -27,6 +27,7 @@ def _expected(value: object) -> int:
     return core_config.DEFAULT_MAX_CONCURRENT_TURNS
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("value", [0, 9, "x", 3, 1, 8])
 def test_all_concurrency_limit_paths_agree(
     value: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

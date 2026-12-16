@@ -14,35 +14,45 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from tests.seam_support import run_python
+from tests.seam_support import (
+    BatchCase,
+    ImportProbeCache,
+    loaded_modules,
+    run_script_batch,
+)
 
 _BOT_PATH = Path(__file__).resolve().parent.parent / "bot.py"
 
 _API_TRANSPORT_MODULES = ("api", "fastapi", "uvicorn")
 
 
-def test_import_bot_with_api_off_skips_http_stack() -> None:
+def test_import_bot_with_api_off_skips_http_stack(
+    import_probes: ImportProbeCache,
+) -> None:
     """Importing ``bot`` with the API off must not load the transport stack."""
-    modules = tuple(_API_TRANSPORT_MODULES)
-    script = (
-        "import sys\n"
-        "import bot\n"
-        f"hits = [m for m in {modules!r} if m in sys.modules]\n"
-        "print(','.join(sorted(hits)))\n"
+    result = import_probes.probe(
+        "bot",
+        env={"API_ENABLED": "off"},
+        watch=_API_TRANSPORT_MODULES,
     )
 
-    result = run_python(script, env={"API_ENABLED": "off"})
-
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "", f"import bot loaded: {result.stdout.strip()}"
+    loaded = loaded_modules(result)
+    assert loaded == set(), f"import bot loaded: {sorted(loaded)}"
 
 
 def test_import_bot_reports_api_disabled_by_default() -> None:
     """The shipped default keeps the embedded API off after a bare import."""
-    result = run_python(
-        "import bot\nprint(bot.API_ENABLED)\n",
-        env={"API_ENABLED": "off"},
+    results = run_script_batch(
+        [
+            BatchCase(
+                id="bot_default",
+                script="import bot\nprint(bot.API_ENABLED)\n",
+                env={"API_ENABLED": "off"},
+            )
+        ]
     )
+    result = results["bot_default"]
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "False"

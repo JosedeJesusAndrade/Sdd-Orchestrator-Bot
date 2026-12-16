@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from tests.api.server_helpers import live_settings, running_api
 from tests.api.support import fake_core
 
@@ -26,6 +28,7 @@ def test_bot_entrypoint_no_longer_needs_nest_asyncio() -> None:
     assert "asyncio.run(run_bot())" in source
 
 
+@pytest.mark.slow
 async def test_uvicorn_covives_with_a_telegram_like_task(tmp_path: Path) -> None:
     core = fake_core()
     settings = live_settings(tmp_path)

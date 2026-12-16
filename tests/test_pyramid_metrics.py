@@ -3,6 +3,11 @@
 The guard is classified ``static`` (source/AST + in-process collection data;
 no subprocess) and accounts for itself: its three tests are part of the
 calibrated ``SNAPSHOT_COUNTS`` and of the collected marker counts.
+
+Contract exception: the fast subset rule "no test >1s" applies to behavioral
+tests (``unit``/``component``/``integration``). This static pyramid guard is
+exempt (target <=2s) because it must scan the whole suite/AST to prove the
+classification invariants.
 """
 
 from __future__ import annotations

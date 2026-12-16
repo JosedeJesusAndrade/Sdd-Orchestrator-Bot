@@ -22,6 +22,7 @@ from tests.api.server_helpers import live_settings, running_api
 from tests.api.support import fake_core
 
 
+@pytest.mark.slow
 async def test_installed_task_serves_a_request(tmp_path: Path) -> None:
     core = fake_core()
     settings = live_settings(tmp_path)

@@ -11,16 +11,15 @@ static guard tests in tests/test_pyramid_metrics.py (accounted for by the guard)
 
 from __future__ import annotations
 
-# Post-audit snapshot (inventory 1895 + 3 static guard tests = 1898):
-# unit=884, component=468, integration=387, architecture=64, static=95, e2e=0
-# (B=1739, G=159, E=0, T=1898) over 184 audited test files + guard file.
-# Updated after task 3.8 dedupe/merge of duplicated guardrail probes (see
-# docs/pyramid-audit/dedupe-inventory.md) and the task 3.9 teardown tests.
+# Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests) and
+# 3.3 (batched import-boundary probes + seam_support helper test):
+# unit=884, component=468, integration=389, architecture=44, static=37, e2e=0
+# (B=1741, G=81, E=0, T=1822) over 184 audited test files + guard file.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
     'component': 468,
     'integration': 389,
-    'architecture': 43,
+    'architecture': 44,
     'static': 37,
     'e2e': 0,
 }

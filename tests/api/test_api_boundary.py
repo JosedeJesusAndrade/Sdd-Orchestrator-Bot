@@ -9,18 +9,17 @@ after importing the composition root.
 
 from __future__ import annotations
 
-from tests.seam_support import run_python
+from tests.seam_support import ImportProbeCache, loaded_modules
 
 _FORBIDDEN_MODULES = {"fastapi", "uvicorn", "api", "telegram", "flet", "frontends"}
 
 
-def test_importing_composition_loads_no_transport_modules() -> None:
-    script = (
-        "import sys\n"
-        "import services.composition\n"
-        f"hits = [m for m in {tuple(sorted(_FORBIDDEN_MODULES))!r} if m in sys.modules]\n"
-        "print(','.join(sorted(hits)))\n"
+def test_importing_composition_loads_no_transport_modules(
+    import_probes: ImportProbeCache,
+) -> None:
+    result = import_probes.probe(
+        "services.composition",
+        watch=tuple(sorted(_FORBIDDEN_MODULES)),
     )
-    result = run_python(script)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ""
+    assert loaded_modules(result) == set()

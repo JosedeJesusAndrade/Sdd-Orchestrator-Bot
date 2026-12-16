@@ -22,7 +22,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -347,29 +347,48 @@ def run_script_batch(cases: list[BatchCase]) -> dict[str, ProbeResult]:
     return results
 
 
-def _import_probe_script(modules: tuple[str, ...]) -> str:
+def _import_probe_script(
+    modules: tuple[str, ...],
+    *,
+    watch: tuple[str, ...] = FRONTEND_MODULES,
+) -> str:
     lines = ["import sys"]
     for module in modules:
         lines.append(f"import {module}")
-    lines.append(f"hits = [m for m in {FRONTEND_MODULES!r} if m in sys.modules]")
+    lines.append(f"hits = [m for m in {watch!r} if m in sys.modules]")
     lines.append("print(','.join(sorted(hits)))")
     return "\n".join(lines) + "\n"
+
+
+def loaded_modules(result: ProbeResult) -> set[str]:
+    """Parse the comma-joined module names reported by an import probe."""
+    return {name for name in result.stdout.strip().split(",") if name}
 
 
 def probe_import_batch(
     cases: Mapping[str, tuple[str, ...]],
     *,
     env: Mapping[str, str | None] | None = None,
+    watch: Sequence[str] = FRONTEND_MODULES,
 ) -> dict[str, ProbeResult]:
-    """Import each scenario's modules and report loaded frontend modules.
+    """Import each scenario's modules and report loaded watched modules.
 
     All scenarios run in one hermetic child with module purge between cases.
-    Each ``ProbeResult.stdout`` contains the comma-joined frontend modules
-    found in ``sys.modules`` (same contract as :func:`probe_import`).
+    Within one scenario the modules are imported sequentially WITHOUT purging
+    between them, so a group of modules can be checked as one boundary proof
+    (the reported set is the union of modules loaded by the whole group).
+    Each ``ProbeResult.stdout`` contains the comma-joined modules from
+    ``watch`` (default :data:`FRONTEND_MODULES`) found in ``sys.modules``
+    (same contract as :func:`probe_import`).
     """
+    watch_tuple = tuple(watch)
     case_env = dict(env) if env is not None else {}
     batch = [
-        BatchCase(id=case_id, script=_import_probe_script(tuple(modules)), env=case_env)
+        BatchCase(
+            id=case_id,
+            script=_import_probe_script(tuple(modules), watch=watch_tuple),
+            env=case_env,
+        )
         for case_id, modules in cases.items()
     ]
     return run_script_batch(batch)
@@ -402,7 +421,11 @@ class ImportProbeCache:
 
     def __init__(self) -> None:
         self._results: dict[
-            tuple[tuple[str, ...], tuple[tuple[str, str | None], ...]],
+            tuple[
+                tuple[str, ...],
+                tuple[tuple[str, str | None], ...],
+                tuple[str, ...],
+            ],
             ProbeResult,
         ] = {}
 
@@ -423,13 +446,19 @@ class ImportProbeCache:
         modules: tuple[str, ...] | str,
         *,
         env: Mapping[str, str | None] | None = None,
+        watch: Sequence[str] | None = None,
     ) -> ProbeResult:
         module_tuple = (modules,) if isinstance(modules, str) else tuple(modules)
-        key = (module_tuple, self._env_key(env))
+        watch_tuple = FRONTEND_MODULES if watch is None else tuple(watch)
+        key = (module_tuple, self._env_key(env), watch_tuple)
         cached = self._results.get(key)
         if cached is None:
             case_id = self._case_id(module_tuple)
-            cached = probe_import_batch({case_id: module_tuple}, env=env)[case_id]
+            cached = probe_import_batch(
+                {case_id: module_tuple},
+                env=env,
+                watch=watch_tuple,
+            )[case_id]
             self._results[key] = cached
         return cached
 
@@ -438,13 +467,22 @@ class ImportProbeCache:
         cases: Mapping[str, tuple[str, ...]],
         *,
         env: Mapping[str, str | None] | None = None,
+        watch: Sequence[str] | None = None,
     ) -> dict[str, ProbeResult]:
+        watch_tuple = FRONTEND_MODULES if watch is None else tuple(watch)
         results: dict[str, ProbeResult] = {}
         pending: dict[str, tuple[str, ...]] = {}
-        keys: dict[str, tuple[tuple[str, ...], tuple[tuple[str, str | None], ...]]] = {}
+        keys: dict[
+            str,
+            tuple[
+                tuple[str, ...],
+                tuple[tuple[str, str | None], ...],
+                tuple[str, ...],
+            ],
+        ] = {}
         for case_id, modules in cases.items():
             module_tuple = tuple(modules)
-            key = (module_tuple, self._env_key(env))
+            key = (module_tuple, self._env_key(env), watch_tuple)
             keys[case_id] = key
             cached = self._results.get(key)
             if cached is not None:
@@ -452,7 +490,7 @@ class ImportProbeCache:
             else:
                 pending[case_id] = module_tuple
         if pending:
-            fresh = probe_import_batch(pending, env=env)
+            fresh = probe_import_batch(pending, env=env, watch=watch_tuple)
             for case_id, result in fresh.items():
                 self._results[keys[case_id]] = result
                 results[case_id] = result
