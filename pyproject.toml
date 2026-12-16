@@ -24,6 +24,9 @@ dev = [
 gui = [
     "flet==1.0.3",
 ]
+nightly = [
+    "pytest-cov==6.0.0",
+]
 
 [tool.setuptools]
 packages = [

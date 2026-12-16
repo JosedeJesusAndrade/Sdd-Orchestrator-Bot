@@ -1,0 +1,60 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,gui,nightly]"
+
+      - name: Run E2E tests
+        env:
+          RUN_ENGINE_HARNESS: "1"
+          API_ENGINE_CAPACITY_PATH: ${{ runner.temp }}/engine_capacity.json
+        run: |
+          if [ -d tests/e2e ]; then
+            pytest tests/e2e -m e2e -v --tb=short
+          else
+            echo "no tests/e2e yet"
+          fi
+
+  coverage:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,gui,nightly]"
+
+      - name: Run coverage (report-only, no threshold)
+        run: pytest tests/ --cov --cov-report=xml --cov-report=term
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
