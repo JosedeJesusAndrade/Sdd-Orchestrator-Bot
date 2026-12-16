@@ -49,6 +49,7 @@ from tests.pyramid_metrics_core import (  # noqa: E402
     CATEGORY_MARKERS,
     PYRAMID_COUNTS_KEY,
 )
+from tests.seam_support import ImportProbeCache  # noqa: E402
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -81,6 +82,12 @@ def pytest_collection_modifyitems(
         if len(category_names) == 1:
             counts[category_names[0]] += 1
     config.stash[PYRAMID_COUNTS_KEY] = counts
+
+
+@pytest.fixture(scope="session")
+def import_probes() -> ImportProbeCache:
+    """Session-scoped cache of batched import-boundary probe results."""
+    return ImportProbeCache()
 
 
 @pytest.fixture

@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -19,9 +16,7 @@ from services.agent_sessions import (
     SessionCatalog,
     is_valid_real_id,
 )
-
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
+from tests.seam_support import run_python
 
 # ── Dataclasses ────────────────────────────────────────────────────────
 
@@ -152,12 +147,7 @@ def test_agent_sessions_module_is_ptb_free() -> None:
         "import services.agent_sessions, sys; "
         "print('PTB_FREE=' + str('telegram' not in sys.modules))"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        cwd=_PROJECT_ROOT,
-    )
+    result = run_python(script)
 
     assert result.returncode == 0, result.stderr
     assert "PTB_FREE=True" in result.stdout

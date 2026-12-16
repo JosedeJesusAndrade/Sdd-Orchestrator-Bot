@@ -12,7 +12,7 @@ import pytest
 
 import core_config
 from api import config as api_config
-from tests.seam_support import run_python
+from tests.seam_support import BatchCase, run_script_batch
 
 
 def _warn_events(caplog: pytest.LogCaptureFixture) -> list[object]:
@@ -117,14 +117,18 @@ def test_api_config_reexports_match_core() -> None:
 
 def test_import_with_invalid_env_never_exits() -> None:
     """A bogus API_* value must degrade to the default, not crash the import."""
-    env = {"API_PORT": "not-a-port", "API_ENABLED": "maybe", "API_SSE_HEARTBEAT": "x"}
-    result = run_python(
+    env: dict[str, str | None] = {
+        "API_PORT": "not-a-port",
+        "API_ENABLED": "maybe",
+        "API_SSE_HEARTBEAT": "x",
+    }
+    script = (
         "import core_config\n"
         "print(core_config.API_PORT)\n"
         "print(core_config.API_ENABLED)\n"
-        "print(core_config.API_SSE_HEARTBEAT)\n",
-        env=env,
+        "print(core_config.API_SSE_HEARTBEAT)\n"
     )
+    result = run_script_batch([BatchCase(id="probe", script=script, env=env)])["probe"]
     assert result.returncode == 0, result.stderr
     lines = result.stdout.strip().splitlines()
     assert lines == ["8000", "False", "20.0"]

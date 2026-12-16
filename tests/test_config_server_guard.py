@@ -8,9 +8,6 @@ explicitly enabled. The validation lives on the startup path
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -18,9 +15,7 @@ import pytest
 from services.composition import build_prompt_stack
 from services.opencode_server.errors import OpenCodeServerConfigError
 from services.opencode_server.manager import ServerConfig
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
+from tests.seam_support import BatchCase, ProbeResult, run_script_batch
 
 # ── Startup guard ─────────────────────────────────────────────────────
 
@@ -90,46 +85,44 @@ def test_cli_mode_ignores_the_host_guard(tmp_path: Path) -> None:
 # ── No import-time side effects ───────────────────────────────────────
 
 
-def _import_config(extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "ALLOWED_CHAT_IDS": "111",
-        "PYTHONUTF8": "1",
-        "PYTHONIOENCODING": "utf-8",
-        **extra_env,
-    }
-    return subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import core_config; print(core_config.OPENCODE_SERVER_ALLOW_REMOTE)",
-        ],
-        cwd=PROJECT_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+_IMPORT_ALLOW_REMOTE = "import core_config; print(core_config.OPENCODE_SERVER_ALLOW_REMOTE)"
+
+
+def _import_configs(
+    values: tuple[str, ...], extra_env: dict[str, str] | None = None
+) -> list[tuple[str, ProbeResult]]:
+    base_extra = dict(extra_env or {})
+    cases = [
+        BatchCase(
+            id=f"raw-{index}",
+            script=_IMPORT_ALLOW_REMOTE,
+            env={
+                "OPENCODE_SERVER_ALLOW_REMOTE": raw,
+                **base_extra,
+            },
+        )
+        for index, raw in enumerate(values)
+    ]
+    results = run_script_batch(cases)
+    return [(raw, results[f"raw-{index}"]) for index, raw in enumerate(values)]
 
 
 def test_allow_remote_env_values_enable_the_opt_in() -> None:
-    for raw in ("1", "true", "yes", "TRUE", " Yes "):
-        result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
-
+    for _raw, result in _import_configs(("1", "true", "yes", "TRUE", " Yes ")):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "True"
 
 
 def test_other_allow_remote_env_values_disable_the_opt_in() -> None:
-    for raw in ("", "0", "false", "no"):
-        result = _import_config({"OPENCODE_SERVER_ALLOW_REMOTE": raw})
-
+    for _raw, result in _import_configs(("", "0", "false", "no")):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "False"
 
 
 def test_importing_config_with_a_non_loopback_host_does_not_fail() -> None:
     """The guard must run at startup, not at import (no config side effects)."""
-    result = _import_config({"OPENCODE_SERVER_HOST": "0.0.0.0", "OPENCODE_SERVER_ALLOW_REMOTE": ""})
-
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+    for _raw, result in _import_configs(
+        ("",), {"OPENCODE_SERVER_HOST": "0.0.0.0"}
+    ):
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "False"

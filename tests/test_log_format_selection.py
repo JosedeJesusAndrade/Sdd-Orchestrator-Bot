@@ -1,13 +1,15 @@
 """Tests for formatter selection: make_formatter + BOT_LOG_FORMAT end-to-end."""
 
-import os
-import subprocess
-import sys
+import json
 from pathlib import Path
 
+from tests.seam_support import BatchCase, ProbeResult, run_script_batch
 from utils.logging import JsonFormatter, KeyValueFormatter, make_formatter
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+_PROBE_SCRIPT = (
+    "import core_config; core_config.setup_logger(); "
+    "print(type(core_config.logger.handlers[0].formatter).__name__)"
+)
 
 
 def test_make_formatter_json_returns_json_formatter() -> None:
@@ -23,28 +25,15 @@ def test_make_formatter_unknown_falls_back_to_text() -> None:
     assert isinstance(make_formatter("", "%(message)s"), KeyValueFormatter)
 
 
-def _run_config_probe(
-    *, log_format: str | None, log_file: Path
-) -> subprocess.CompletedProcess[str]:
-    """Configure logging in a clean subprocess and report handler[0] formatter."""
-    env = {**os.environ, "ALLOWED_CHAT_IDS": "111", "BOT_LOG_FILE": str(log_file)}
-    env.pop("BOT_LOG_FORMAT", None)
-    if log_format is not None:
-        env["BOT_LOG_FORMAT"] = log_format
-    return subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import core_config; core_config.setup_logger(); "
-                "print(type(core_config.logger.handlers[0].formatter).__name__)"
-            ),
-        ],
-        cwd=PROJECT_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+def _run_config_probe(*, log_format: str | None, log_file: Path) -> ProbeResult:
+    """Configure logging in a clean child and report handler[0] formatter."""
+    env: dict[str, str | None] = {
+        "ALLOWED_CHAT_IDS": "111",
+        "BOT_LOG_FILE": str(log_file),
+        "BOT_LOG_FORMAT": log_format,
+    }
+    results = run_script_batch([BatchCase(id="probe", script=_PROBE_SCRIPT, env=env)])
+    return results["probe"]
 
 
 def test_env_json_selects_json_formatter(tmp_path: Path) -> None:
@@ -74,8 +63,7 @@ def test_env_typo_falls_back_to_text_and_warns(tmp_path: Path) -> None:
 def test_env_json_handler_emits_json_lines(tmp_path: Path) -> None:
     """Real app handlers, JSON mode: an emitted record is one JSON object."""
     log_file = tmp_path / "emit.log"
-    env = {
-        **os.environ,
+    env: dict[str, str | None] = {
         "ALLOWED_CHAT_IDS": "111",
         "BOT_LOG_FILE": str(log_file),
         "BOT_LOG_FORMAT": "json",
@@ -84,16 +72,9 @@ def test_env_json_handler_emits_json_lines(tmp_path: Path) -> None:
         "import core_config; core_config.setup_logger(); "
         "core_config.logger.info('hola', extra={'event': 'probe_json', 'n': 7})"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        cwd=PROJECT_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-    )
+    results = run_script_batch([BatchCase(id="probe", script=script, env=env)])
+    result = results["probe"]
     assert result.returncode == 0, result.stderr
-
-    import json
 
     lines = [line for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert lines, "file handler emitted nothing"

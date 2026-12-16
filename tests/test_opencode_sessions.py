@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -35,8 +34,7 @@ from services.agent_sessions import (
     Message,
     MessagePart,
 )
-
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from tests.seam_support import run_python
 
 _SCHEMA = """
 CREATE TABLE session (
@@ -646,12 +644,7 @@ def test_opencode_sessions_module_is_ptb_free() -> None:
     script = (
         "import opencode.sessions, sys; print('PTB_FREE=' + str('telegram' not in sys.modules))"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        cwd=_PROJECT_ROOT,
-    )
+    result = run_python(script)
 
     assert result.returncode == 0, result.stderr
     assert "PTB_FREE=True" in result.stdout

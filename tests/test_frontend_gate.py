@@ -11,10 +11,7 @@ Covers:
 from __future__ import annotations
 
 import logging
-import subprocess
-import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -26,10 +23,8 @@ from services.frontend_gate import (
     authorize_request,
     finish_request,
 )
+from tests.seam_support import run_python
 from utils.logging import request_id_var
-
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 
 # ── v1 policy ─────────────────────────────────────────────────────────
 
@@ -160,12 +155,7 @@ def test_frontend_gate_module_is_ptb_free() -> None:
         "import services.frontend_gate, sys; "
         "print('PTB_FREE=' + str('telegram' not in sys.modules))"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        cwd=_PROJECT_ROOT,
-    )
+    result = run_python(script)
 
     assert result.returncode == 0, result.stderr
     assert "PTB_FREE=True" in result.stdout
