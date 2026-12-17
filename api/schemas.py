@@ -14,7 +14,13 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, PlainSerializer, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    PlainSerializer,
+    StringConstraints,
+    field_validator,
+)
 
 from services.agent_sessions import ConversationSummary as CoreConversationSummary
 from services.agent_sessions import Message as CoreMessage
@@ -671,6 +677,23 @@ class RevokeResponse(_ApiModel):
     """Result of revoking a device token (O11)."""
 
     revoked: bool
+
+
+class ChatTokenIssueRequest(_ApiModel):
+    chat_id: int
+
+    @field_validator("chat_id")
+    @classmethod
+    def _nonzero_chat_id(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("chat_id must be non-zero")
+        return value
+
+
+class ChatTokenIssueResponse(_ApiModel):
+    token: str
+    client_id: str
+    identity: str
 
 
 # ── Identity migration ─────────────────────────────────────────────────

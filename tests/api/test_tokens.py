@@ -5,7 +5,21 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from api.tokens import TokenStore, hash_token
+
+_LEGACY_SCHEMA = """
+CREATE TABLE clients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL UNIQUE,
+    label TEXT,
+    created_at TEXT NOT NULL,
+    revoked INTEGER NOT NULL DEFAULT 0,
+    last_seen TEXT
+)
+"""
 
 
 def _store(tmp_path: Path) -> TokenStore:
@@ -95,3 +109,97 @@ def test_parent_directory_is_created(tmp_path: Path) -> None:
     store = TokenStore(str(nested))
     store.issue()
     assert nested.exists()
+
+
+def test_legacy_database_without_identity_migrates_without_losing_tokens(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "tokens.db"
+    token = "legacy-plaintext-token"
+    client_id = "a1b2c3d4e5f6"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(_LEGACY_SCHEMA)
+        conn.execute(
+            "INSERT INTO clients "
+            "(client_id, token_hash, label, created_at, revoked, last_seen) "
+            "VALUES (?, ?, ?, ?, 0, NULL)",
+            (client_id, hash_token(token), "phone", "2026-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+
+    store = TokenStore(str(db_path))
+    record = store.lookup(token)
+    assert record is not None
+    assert record.client_id == client_id
+    assert record.label == "phone"
+    assert record.identity is None
+
+    with sqlite3.connect(db_path) as conn:
+        columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(clients)")]
+    assert columns.count("identity") == 1
+
+
+def test_migration_is_idempotent_across_reopens(tmp_path: Path) -> None:
+    db_path = tmp_path / "tokens.db"
+    token = "legacy-token"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(_LEGACY_SCHEMA)
+        conn.execute(
+            "INSERT INTO clients "
+            "(client_id, token_hash, label, created_at, revoked, last_seen) "
+            "VALUES (?, ?, ?, ?, 0, NULL)",
+            (
+                "abc123abc123",
+                hash_token(token),
+                None,
+                "2026-01-01T00:00:00+00:00",
+            ),
+        )
+        conn.commit()
+
+    first = TokenStore(str(db_path))
+    assert first.lookup(token) is not None
+    second = TokenStore(str(db_path))
+    assert second.lookup(token) is not None
+    new_token, _client_id = second.issue(identity="telegram:12345")
+    assert second.lookup(new_token) is not None
+
+    with sqlite3.connect(db_path) as conn:
+        columns = [str(row[1]) for row in conn.execute("PRAGMA table_info(clients)")]
+    assert columns.count("identity") == 1
+
+
+def test_issue_with_identity_round_trips(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    token, client_id = store.issue(label="chat", identity="telegram:12345")
+    record = store.lookup(token)
+    assert record is not None
+    assert record.client_id == client_id
+    assert record.identity == "telegram:12345"
+
+    records = store.list()
+    assert [item.identity for item in records] == ["telegram:12345"]
+
+
+def test_issue_accepts_negative_chat_identity(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    token, _client_id = store.issue(identity="telegram:-100123")
+    record = store.lookup(token)
+    assert record is not None
+    assert record.identity == "telegram:-100123"
+
+
+def test_issue_without_identity_stores_null(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    token, _client_id = store.issue()
+    record = store.lookup(token)
+    assert record is not None
+    assert record.identity is None
+
+
+def test_invalid_identity_is_rejected(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    for invalid in ("", "telegram:", "telegram:abc", "api:123", "flet:local", "12345"):
+        with pytest.raises(ValueError):
+            store.issue(identity=invalid)
+    assert store.list() == []

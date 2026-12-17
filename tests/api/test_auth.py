@@ -142,3 +142,65 @@ def test_pairing_router_mounted_under_v1() -> None:
     assert "/v1/pairing/code" in paths
     assert "/v1/pairing/exchange" in paths
     assert "/v1/pairing/revoke" in paths
+
+
+def test_pinned_identity_token_resolves_telegram_key(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token, client_id = store.issue(identity="telegram:12345")
+    with client:
+        response = client.get("/probe/whoami", headers=_bearer(token))
+    assert response.status_code == 200
+    body = response.json()
+    assert body["client_id"] == client_id
+    assert body["cid"] == "telegram:12345"
+    assert body["ctx"] == client_id
+
+
+def test_delegation_headers_are_ignored(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token, _client_id = store.issue(identity="telegram:111")
+    headers = {
+        **_bearer(token),
+        "X-Conversation-Key": "telegram:222",
+        "X-Telegram-Chat-Id": "222",
+    }
+    with client:
+        response = client.get("/probe/whoami", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["cid"] == "telegram:111"
+
+
+def test_delegation_headers_are_ignored_for_legacy_tokens(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token, client_id = store.issue()
+    headers = {
+        **_bearer(token),
+        "X-Conversation-Key": "telegram:222",
+        "X-Telegram-Chat-Id": "222",
+    }
+    with client:
+        response = client.get("/probe/whoami", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["cid"] == f"api:{client_id}"
+
+
+def test_revoked_chat_token_is_401(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token, client_id = store.issue(identity="telegram:12345")
+    store.revoke(client_id)
+    with client:
+        response = client.get("/probe/whoami", headers=_bearer(token))
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_two_chat_tokens_are_isolated(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token_a, _id_a = store.issue(identity="telegram:111")
+    token_b, _id_b = store.issue(identity="telegram:222")
+    with client:
+        body_a = client.get("/probe/whoami", headers=_bearer(token_a)).json()
+        body_b = client.get("/probe/whoami", headers=_bearer(token_b)).json()
+    assert body_a["cid"] == "telegram:111"
+    assert body_b["cid"] == "telegram:222"
+    assert body_a["cid"] != body_b["cid"]

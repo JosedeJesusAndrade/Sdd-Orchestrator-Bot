@@ -17,6 +17,7 @@ ALLOWED_SERVICES: dict[str, set[str]] = {
     # Phase 2/3 routers (transport-only; no core service access).
     "events.py": set(),
     "pairing.py": set(),
+    "admin_tokens.py": set(),
     "conversations.py": {
         # Sidebar fused in the service (O2); open/new/rename stay 1:1.
         "conversations_service",
@@ -45,7 +46,11 @@ FORBIDDEN_IMPORT_PREFIXES = ("telegram", "flet", "flet_app", "opencode")
 
 
 def _router_files() -> list[Path]:
-    return sorted(path for path in ROUTERS_DIR.glob("*.py") if path.name != "__init__.py")
+    return sorted(
+        path
+        for path in ROUTERS_DIR.glob("*.py")
+        if path.name != "__init__.py" and not path.name.startswith("_")
+    )
 
 
 def _decorated_functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:

@@ -29,7 +29,7 @@ from api.metrics import MetricsRegistry
 from api.pairing import PairingStore
 from api.permission_presenter import SessionConvIndex
 from api.sse import EventBroker
-from api.tokens import TokenStore
+from api.tokens import TokenStore, is_valid_identity
 from services.composition import CoreStack
 from services.conversation import ConversationKey
 from utils.logging import client_id_var
@@ -112,10 +112,12 @@ async def _resolve_identity(request: Request, *, allow_query_token: bool) -> Cli
     if record is None:
         raise ApiError(401, "unauthorized", "auth", _UNAUTHORIZED_DETAIL)
 
-    identity = ClientIdentity(
-        client_id=record.client_id,
-        cid=mint_conversation_key(record.client_id),
+    cid = (
+        ConversationKey(record.identity)
+        if record.identity is not None and is_valid_identity(record.identity)
+        else mint_conversation_key(record.client_id)
     )
+    identity = ClientIdentity(client_id=record.client_id, cid=cid)
     client_id_var.set(record.client_id)
     await run_in_threadpool(store.touch, record.client_id)
     return identity

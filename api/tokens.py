@@ -13,6 +13,7 @@ side-effect free. Every operation opens its own connection, applies the schema
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import sqlite3
 from dataclasses import dataclass
@@ -28,12 +29,16 @@ logger = get_module_logger(__name__)
 _CLIENT_ID_BYTES = 6
 _TOKEN_BYTES = 32
 
+#: Allowed pinned identity format for chat tokens.
+_IDENTITY_PATTERN = re.compile(r"^telegram:-?\d+$", re.ASCII)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     client_id TEXT NOT NULL UNIQUE,
     token_hash TEXT NOT NULL UNIQUE,
     label TEXT,
+    identity TEXT,
     created_at TEXT NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0,
     last_seen TEXT
@@ -46,10 +51,16 @@ class ClientRecord:
     """A persisted client row. Never carries the token hash or plaintext token."""
 
     client_id: str
+    identity: str | None
     label: str | None
     created_at: str
     revoked: bool
     last_seen: str | None
+
+
+def is_valid_identity(identity: str | None) -> bool:
+    """Return whether ``identity`` is a supported pinned chat identity."""
+    return identity is not None and _IDENTITY_PATTERN.fullmatch(identity) is not None
 
 
 def hash_token(token: str) -> str:
@@ -78,13 +89,17 @@ class TokenStore:
     def db_path(self) -> str:
         return self._db_path
 
-    def issue(self, label: str | None = None) -> tuple[str, str]:
+    def issue(
+        self, label: str | None = None, identity: str | None = None
+    ) -> tuple[str, str]:
         """Mint a token and client_id, persist only the hash, return both.
 
         Returns:
             ``(token, client_id)`` — ``token`` is the plaintext bearer value
             (returned exactly once); ``client_id`` is the opaque device id.
         """
+        if identity is not None and not is_valid_identity(identity):
+            raise ValueError(f"invalid token identity: {identity!r}")
         token = secrets.token_urlsafe(_TOKEN_BYTES)
         client_id = secrets.token_hex(_CLIENT_ID_BYTES)
         now = _utc_now()
@@ -92,9 +107,9 @@ class TokenStore:
         try:
             conn.execute(
                 "INSERT INTO clients "
-                "(client_id, token_hash, label, created_at, revoked, last_seen) "
-                "VALUES (?, ?, ?, ?, 0, NULL)",
-                (client_id, hash_token(token), label, now),
+                "(client_id, token_hash, label, identity, created_at, revoked, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, 0, NULL)",
+                (client_id, hash_token(token), label, identity, now),
             )
             conn.commit()
         finally:
@@ -113,7 +128,7 @@ class TokenStore:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT client_id, label, created_at, revoked, last_seen "
+                "SELECT client_id, identity, label, created_at, revoked, last_seen "
                 "FROM clients WHERE token_hash = ? AND revoked = 0",
                 (hash_token(token),),
             ).fetchone()
@@ -148,7 +163,7 @@ class TokenStore:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT client_id, label, created_at, revoked, last_seen "
+                "SELECT client_id, identity, label, created_at, revoked, last_seen "
                 "FROM clients ORDER BY id"
             ).fetchall()
         finally:
@@ -175,8 +190,15 @@ class TokenStore:
             path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
         conn.execute(_SCHEMA)
+        _migrate_identity(conn)
         conn.commit()
         return conn
+
+
+def _migrate_identity(conn: sqlite3.Connection) -> None:
+    columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(clients)")}
+    if "identity" not in columns:
+        conn.execute("ALTER TABLE clients ADD COLUMN identity TEXT")
 
 
 def _row_to_record(row: Any) -> ClientRecord | None:
@@ -184,8 +206,9 @@ def _row_to_record(row: Any) -> ClientRecord | None:
         return None
     return ClientRecord(
         client_id=str(row[0]),
-        label=str(row[1]) if row[1] is not None else None,
-        created_at=str(row[2]),
-        revoked=bool(row[3]),
-        last_seen=str(row[4]) if row[4] is not None else None,
+        identity=str(row[1]) if row[1] is not None else None,
+        label=str(row[2]) if row[2] is not None else None,
+        created_at=str(row[3]),
+        revoked=bool(row[4]),
+        last_seen=str(row[5]) if row[5] is not None else None,
     )

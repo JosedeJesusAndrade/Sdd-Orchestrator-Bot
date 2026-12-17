@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Request
 from api.deps import get_pairing, get_token_store
 from api.errors import ApiError
 from api.pairing import PairingError, PairingStore
+from api.routers._admin import require_admin
 from api.schemas import (
     PairingCodeResponse,
     PairingExchangeRequest,
@@ -27,21 +28,11 @@ from api.tokens import TokenStore
 
 router = APIRouter()
 
-#: Hosts treated as the local operator console. ``testclient`` is included so the
-#: admin endpoints are exercisable under ``TestClient`` without network exposure.
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
-
 #: A pairing code is 6 hex chars (``secrets.token_hex(3)``). A malformed code is
 #: answered exactly like an unknown one so nothing is leaked and no token issued.
 _PAIRING_CODE_PATTERN = re.compile(r"^[0-9a-fA-F]{6}$")
 
-
-def _require_admin(request: Request) -> None:
-    """Reject pairing admin calls that did not originate on the loopback host."""
-    host = request.client.host if request.client is not None else None
-    if host in _LOOPBACK_HOSTS:
-        return
-    raise ApiError(403, "forbidden", "auth", "pairing admin endpoints require loopback")
+_require_admin = require_admin
 
 
 @router.post("/pairing/code", response_model=PairingCodeResponse)
@@ -50,7 +41,7 @@ async def create_pairing_code(
     pairing: Annotated[PairingStore, Depends(get_pairing)],
 ) -> PairingCodeResponse:
     """Issue a single-use pairing code (delivered to the caller / bot log)."""
-    _require_admin(request)
+    require_admin(request)
     code = pairing.issue()
     return PairingCodeResponse(code=code, expires_in=pairing.ttl)
 
@@ -78,6 +69,6 @@ async def revoke_client(
     store: Annotated[TokenStore, Depends(get_token_store)],
 ) -> RevokeResponse:
     """Revoke a device token; subsequent requests with it return ``401``."""
-    _require_admin(request)
+    require_admin(request)
     revoked = store.revoke(body.client_id)
     return RevokeResponse(revoked=revoked)

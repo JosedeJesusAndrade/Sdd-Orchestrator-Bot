@@ -14,21 +14,23 @@ from __future__ import annotations
 # Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests), 3.3
 # (batched import-boundary probes + seam_support helper test), Phase 1c
 # tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows),
-# Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests) and Phase 2 task 6.1
+# Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests), Phase 2 task 6.1
 # (characterization dedupe: 4 component tests removed from session_routing,
-# covered by test_session_service/test_session_commands):
-# unit=884, component=464, integration=394, architecture=45, static=39, e2e=4
-# (B=1742, G=84, E=4, T=1830) over 186 audited test files + guard + 2 e2e files.
+# covered by test_session_service/test_session_commands) and telegram-as-api-client
+# Phase 1 tasks 1.1-1.4 (chat token identity, admin endpoints, CLI + ChatTokenStore):
+# unit=902, component=464, integration=415, architecture=45, static=39, e2e=4
+# (B=1781, G=84, E=4, T=1869).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 884,
+    'unit': 902,
     'component': 464,
-    'integration': 394,
+    'integration': 415,
     'architecture': 45,
     'static': 39,
     'e2e': 4,
 }
 
 FILE_DEFAULT: dict[str, str] = {
+    'tests/api/test_admin_chat_tokens.py': 'integration',
     'tests/api/test_api_boundary.py': 'architecture',
     'tests/api/test_api_main.py': 'component',
     'tests/api/test_app.py': 'component',
@@ -126,6 +128,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_characterization_voice.py': 'component',
     'tests/test_characterization_wdir.py': 'component',
     'tests/test_chat_shell.py': 'component',
+    'tests/test_chat_token_store.py': 'unit',
     'tests/test_chat_view.py': 'component',
     'tests/test_closeout.py': 'static',
     'tests/test_commands_cancel_open.py': 'component',
@@ -186,6 +189,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_permission_router.py': 'unit',
     'tests/test_persistence.py': 'integration',
     'tests/test_prompt_service_live_progress.py': 'unit',
+    'tests/test_provision_chat_token.py': 'unit',
     'tests/test_pull_request_service.py': 'unit',
     'tests/test_resilience.py': 'unit',
     'tests/test_seam_support.py': 'architecture',

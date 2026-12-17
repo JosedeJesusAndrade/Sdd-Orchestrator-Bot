@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fastapi.testclient import TestClient
 
+from api.app import create_app
+from api.config import ApiSettings
 from api.pairing import PairingError, PairingStore
 from api.tokens import TokenStore
+from tests.api.support import fake_core
 
 _HEX6 = re.compile(r"^[0-9a-f]{6}$")
 
@@ -46,6 +51,7 @@ def test_exchange_returns_token_and_client_id(tmp_path: Path) -> None:
     record = store.lookup(token)
     assert record is not None
     assert record.client_id == client_id
+    assert record.identity is None
 
 
 def test_code_is_single_use(tmp_path: Path) -> None:
@@ -86,3 +92,15 @@ def test_issue_logs_masked_code_only(
     assert record.code_masked == f"{code[:2]}{'*' * (len(code) - 4)}{code[-2:]}"
     assert code not in record.getMessage()
     assert code not in str(record.code_masked)
+
+
+def test_pairing_admin_routes_reject_non_loopback(tmp_path: Path) -> None:
+    settings = replace(
+        ApiSettings.from_config(),
+        tokens_path=str(tmp_path / "tokens.db"),
+    )
+    app = create_app(fake_core(), settings)  # type: ignore[arg-type]
+    with TestClient(app, client=("203.0.113.7", 50000)) as client:
+        response = client.post("/v1/pairing/code")
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
