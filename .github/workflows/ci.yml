@@ -39,7 +39,7 @@ jobs:
         run: mypy . --strict
 
       - name: Fast subset tests
-        run: pytest tests/ -m "not slow and not integration and not architecture and not e2e" -v --tb=short --durations=25
+        run: pytest tests/ -m "not slow and not integration and not architecture and not e2e" -v --tb=short --durations=25 --timeout=120
 
   integration:
     runs-on: ubuntu-latest
@@ -59,7 +59,7 @@ jobs:
           pip install -e ".[dev,gui]"
 
       - name: Integration tests
-        run: pytest tests/ -m integration -v --tb=short --durations=25
+        run: pytest tests/ -m integration -v --tb=short --durations=25 --timeout=120
 
   architecture:
     runs-on: ubuntu-latest
@@ -79,7 +79,7 @@ jobs:
           pip install -e ".[dev,gui]"
 
       - name: Architecture guardrail tests
-        run: pytest tests/ -m architecture -v --tb=short --durations=25
+        run: pytest tests/ -m architecture -v --tb=short --durations=25 --timeout=120
 
   test:
     runs-on: ubuntu-latest
@@ -102,4 +102,4 @@ jobs:
           pip install -e ".[dev,gui]"
 
       - name: Test with pytest
-        run: pytest tests/ -v --tb=short
+        run: pytest tests/ -v --tb=short --timeout=120

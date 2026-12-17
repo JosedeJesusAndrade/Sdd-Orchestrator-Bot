@@ -29,7 +29,7 @@ jobs:
           API_ENGINE_CAPACITY_PATH: ${{ runner.temp }}/engine_capacity.json
         run: |
           if [ -d tests/e2e ]; then
-            pytest tests/e2e -m e2e -v --tb=short
+            pytest tests/e2e -m e2e -v --tb=short --timeout=0
           else
             echo "tests/e2e absent, skipping E2E (explicit skip, not a pass)"
           fi
@@ -52,7 +52,7 @@ jobs:
           pip install -e ".[dev,gui,nightly]"
 
       - name: Run coverage (report-only, no threshold)
-        run: pytest tests/ --cov --cov-report=xml --cov-report=term
+        run: pytest tests/ --cov --cov-report=xml --cov-report=term --timeout=120
 
       - name: Upload coverage report
         if: always()
