@@ -31,10 +31,6 @@ _PRODUCTION_SCAN_FILES = (
 )
 
 _IN_PROCESS_ALLOWED = {(_ROOT / "gateway" / "in_process.py").resolve()}
-_LEGACY_PRESENTER_ALLOWED = {
-    (_ROOT / "frontends" / "telegram" / "permission_presenter.py").resolve(),
-    (_ROOT / "frontends" / "telegram" / "__init__.py").resolve(),
-}
 
 _BOT_FORBIDDEN_RUNTIME = (
     "api",
@@ -152,6 +148,7 @@ def test_api_main_source_has_no_telegram_or_flet_imports() -> None:
 
 
 def test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter() -> None:
+    """No production module references the in-process adapter or legacy presenter."""
     in_process_offenders: list[str] = []
     presenter_offenders: list[str] = []
     for path in _PRODUCTION_SCAN_FILES:
@@ -162,10 +159,7 @@ def test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter() 
             "InProcessGateway" in names or "gateway.in_process" in modules
         ) and path.resolve() not in _IN_PROCESS_ALLOWED:
             in_process_offenders.append(str(path.relative_to(_ROOT)))
-        if (
-            "TelegramPermissionPresenter" in names
-            and path.resolve() not in _LEGACY_PRESENTER_ALLOWED
-        ):
+        if "TelegramPermissionPresenter" in names:
             presenter_offenders.append(str(path.relative_to(_ROOT)))
     assert in_process_offenders == [], (
         "production modules reference InProcessGateway:\n"

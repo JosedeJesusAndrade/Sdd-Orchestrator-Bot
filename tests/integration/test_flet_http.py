@@ -312,7 +312,45 @@ async def test_events_parses_frames_and_sends_last_event_id() -> None:
     events = [event async for event in gateway.events(session="chat-1", last_event_id=5)]
     await http.aclose()
 
-    assert [event.type for event in events] == ["hello", "turn.text"]
+    assert [event.type for event in events] == ["hello", "turn.text", "heartbeat"]
     assert events[1].payload["text"] == "hola"
+    assert events[2].event_id == 0
+    assert events[2].payload == {"comment": "hb 2"}
     assert seen["last_event_id"] == "5"
     assert seen["session"] == "chat-1"
+
+
+async def test_events_propagates_heartbeat_frames_between_payload_events() -> None:
+    body = (
+        ": hb 0\n\n"
+        ": hb 7\n\n"
+        f"id: 8\nevent: turn.text\ndata: {_envelope('turn.text', 8, text='hola')}\n\n"
+        ": hb 8\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
+        )
+
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://test"
+    )
+    gateway = HttpGateway(http, static_token_provider("tok"))
+
+    events = [event async for event in gateway.events()]
+    await http.aclose()
+
+    assert [event.type for event in events] == [
+        "heartbeat",
+        "heartbeat",
+        "turn.text",
+        "heartbeat",
+    ]
+    assert [event.payload for event in events] == [
+        {"comment": "hb 0"},
+        {"comment": "hb 7"},
+        {"text": "hola"},
+        {"comment": "hb 8"},
+    ]
+    assert [event.event_id for event in events] == [0, 0, 8, 0]

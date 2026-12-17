@@ -349,40 +349,6 @@ class TelegramPermissionConsumer:
         )
 
 
-class TelegramPermissionPresenter:
-    """Deprecated compatibility shim for legacy in-process wiring.
-
-    Broadcast to every allowed chat was removed (R-TG-CLI-04). The HTTP client
-    uses one :class:`TelegramPermissionConsumer` per chat. This shim only
-    forwards when constructed with a single chat id so existing imports keep
-    working until Phase 4 removes the core presenter registration.
-    """
-
-    def __init__(self, bot: Bot, chat_ids: Sequence[int] | int) -> None:
-        ids = [chat_ids] if isinstance(chat_ids, int) else list(chat_ids)
-        if len(ids) == 1:
-            self._consumer: TelegramPermissionConsumer | None = TelegramPermissionConsumer(
-                bot, ids[0]
-            )
-        else:
-            self._consumer = None
-            logger.warning(
-                "Legacy broadcast permission presenter disabled; configure per-chat consumers",
-                extra={
-                    "event": "permission_presenter_broadcast_disabled",
-                    "configured_chats": len(ids),
-                },
-            )
-
-    async def show(self, request: object) -> None:
-        if self._consumer is not None:
-            await self._consumer.show(request)
-
-    async def resolve(self, request_id: str, decision: object) -> None:
-        if self._consumer is not None:
-            await self._consumer.resolve(request_id, decision)
-
-
 __all__ = [
     "CALLBACK_PATTERN",
     "CALLBACK_PREFIX",
@@ -393,7 +359,6 @@ __all__ = [
     "RESULT_TIMED_OUT",
     "RESULT_TURN_ENDED",
     "TelegramPermissionConsumer",
-    "TelegramPermissionPresenter",
     "build_keyboard",
     "format_permission_request",
     "result_text",

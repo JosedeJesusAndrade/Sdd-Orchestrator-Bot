@@ -22,7 +22,7 @@ from tests.api.support import fake_core
 def _build(
     tmp_path: Path,
     *,
-    client_host: str = "testclient",
+    client_host: str = "127.0.0.1",
 ) -> tuple[TestClient, TokenStore]:
     settings = replace(
         ApiSettings.from_config(),
@@ -120,6 +120,17 @@ def test_admin_chat_tokens_reject_non_loopback(tmp_path: Path) -> None:
     assert issue.status_code == 403
     assert issue.json()["error"]["code"] == "forbidden"
     assert issue.json()["error"]["kind"] == "auth"
+    assert revoke.status_code == 403
+    assert store.list() == []
+
+
+def test_admin_chat_tokens_reject_testclient_host(tmp_path: Path) -> None:
+    client, store = _build(tmp_path, client_host="testclient")
+    with client:
+        issue = client.post("/v1/admin/chat-tokens", json={"chat_id": 12345})
+        revoke = client.delete("/v1/admin/chat-tokens/some-client")
+    assert issue.status_code == 403
+    assert issue.json()["error"]["code"] == "forbidden"
     assert revoke.status_code == 403
     assert store.list() == []
 

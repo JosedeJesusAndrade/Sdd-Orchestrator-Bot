@@ -77,6 +77,7 @@ async def test_dispatches_each_event_kind_to_its_handler() -> None:
             [
                 _event("hello", 1),
                 _event("turn.started", 2),
+                _event("heartbeat", 0, payload={"comment": "hb 2"}),
                 _event("turn.text", 3, payload={"text": "hola"}),
                 _event("permission.asked", 4, payload={"id": "p1"}),
                 _event("permission.resolved", 5, payload={"id": "p1", "reply": "once"}),
@@ -115,8 +116,9 @@ async def test_dispatches_each_event_kind_to_its_handler() -> None:
     assert asked == [{"id": "p1"}]
     assert resolved == [{"id": "p1", "reply": "once"}]
     assert [event.payload for event in resyncs] == [{"reason": "overflow"}]
-    # ``hello`` is a handshake and must NOT be dispatched as a turn.
-    assert all(event.type != "hello" for event in turns)
+    # ``hello`` is a handshake and heartbeat frames are keepalives; neither is
+    # dispatched as a turn nor advances the resume cursor.
+    assert all(event.type not in {"hello", "heartbeat"} for event in turns)
     assert pump.last_event_id == 7
     assert pump.reconnects == 0
 

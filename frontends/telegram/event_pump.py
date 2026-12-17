@@ -2,19 +2,22 @@
 
 The pump consumes ``GatewayClient.events`` for one chat, keeps the
 ``Last-Event-ID`` cursor in memory, reconnects with capped exponential backoff
-and reconciles server state on startup and on ``resync``. It is transport-only
-and UI-free: turn/permission handling is injected through callbacks.
+and reconciles server state on startup and on ``resync``. Comment heartbeat
+frames are observed as liveness keepalives without advancing the cursor. It is
+transport-only and UI-free: turn/permission handling is injected through
+callbacks.
 """
 
 from __future__ import annotations
 
 import asyncio
 import random
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from gateway.sse import RESYNC_EVENT, backoff_delay
+from gateway.sse import HEARTBEAT_EVENT, RESYNC_EVENT, backoff_delay
 from utils.logging import get_module_logger
 
 if TYPE_CHECKING:
@@ -84,12 +87,14 @@ class TelegramEventPump:
         on_permission_asked: PayloadHandler | None = None,
         on_permission_resolved: PayloadHandler | None = None,
         on_reconcile: ReconcileHandler | None = None,
+        on_heartbeat: PayloadHandler | None = None,
         session: str | None = None,
         base_delay: float = 0.5,
         max_delay: float = 30.0,
         jitter: float = 0.5,
         sleep: Sleeper = asyncio.sleep,
         rand: Callable[[], float] = random.random,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._gateway = gateway
         self._chat_id = chat_id
@@ -97,14 +102,18 @@ class TelegramEventPump:
         self._on_permission_asked = on_permission_asked
         self._on_permission_resolved = on_permission_resolved
         self._on_reconcile = on_reconcile
+        self._on_heartbeat = on_heartbeat
         self._session = session
         self._base_delay = base_delay
         self._max_delay = max_delay
         self._jitter = jitter
         self._sleep = sleep
         self._rand = rand
+        self._clock = clock
         self._last_event_id: int | None = None
         self._reconnects = 0
+        self._heartbeats = 0
+        self._last_liveness: float | None = None
         self._startup_reconciled = False
         self._stopped = asyncio.Event()
 
@@ -122,6 +131,16 @@ class TelegramEventPump:
     def stopped(self) -> bool:
         """Whether clean shutdown has been requested."""
         return self._stopped.is_set()
+
+    @property
+    def heartbeats(self) -> int:
+        """Number of comment heartbeat frames observed on the stream."""
+        return self._heartbeats
+
+    @property
+    def last_liveness(self) -> float | None:
+        """Clock reading of the last event/heartbeat observed."""
+        return self._last_liveness
 
     def stop(self) -> None:
         """Request a clean shutdown; the run loop exits after the current step."""
@@ -141,6 +160,7 @@ class TelegramEventPump:
                 ):
                     if self._stopped.is_set():
                         break
+                    self._last_liveness = self._clock()
                     if not self._track(event):
                         continue
                     await self._dispatch(event)
@@ -244,6 +264,11 @@ class TelegramEventPump:
     async def _dispatch(self, event: Event) -> None:
         event_type = event.type
         if event_type == _HELLO_EVENT:
+            return
+        if event_type == HEARTBEAT_EVENT:
+            self._heartbeats += 1
+            if self._on_heartbeat is not None:
+                await self._on_heartbeat(event.payload)
             return
         if event_type.startswith("turn."):
             if self._on_turn is not None:

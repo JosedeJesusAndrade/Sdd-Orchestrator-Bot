@@ -1,10 +1,10 @@
 """Telegram callback handler for permission buttons.
 
-The inline keyboard built by ``TelegramPermissionPresenter`` sends
+The inline keyboard built by ``TelegramPermissionConsumer`` sends
 ``callback_data="perm:<request_id>:<once|always|reject>"``. This handler parses
 and validates the payload, delegates the decision to the gateway
 (``GatewayClient.reply_permission``) and answers the callback. It deliberately
-does NOT edit the message: the presenter owns the edit and a second one would
+does NOT edit the message: the consumer owns the edit and a second one would
 race it.
 
 P2: the decision travels through the per-chat ``GatewayClient``; the handler no

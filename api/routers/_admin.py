@@ -6,9 +6,8 @@ from fastapi import Request
 
 from api.errors import ApiError
 
-#: Hosts treated as the local operator console. ``testclient`` is included so the
-#: admin endpoints are exercisable under ``TestClient`` without network exposure.
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+#: Hosts treated as the local operator console (real loopback only).
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
 def require_admin(request: Request) -> None:

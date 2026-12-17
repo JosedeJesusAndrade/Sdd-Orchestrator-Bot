@@ -203,7 +203,9 @@ En el proceso bot, `TelegramEventPump` consume `GET /v1/events` con cursor
 `Last-Event-ID` en memoria, `TelegramTurnRenderer` edita/entrega el mensaje y
 `TelegramPermissionConsumer` atiende permisos. Ante reconexión, `resync` o
 reinicio del bot se reconcilian estado, historial y permisos pendientes sin
-reenviar el prompt.
+reenviar el prompt. Los frames de heartbeat SSE (`: hb N`) se propagan como
+evento `heartbeat` con `event_id=0`: actualizan la señal de vida del pump y no
+mueven `Last-Event-ID`; el pump de Flet también los ignora sin romper el turno.
 
 Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 `opencode run --format json` y un ticker de progreso cada 5 segundos.
@@ -514,8 +516,11 @@ conversación de Telegram.
   `scripts/provision_chat_token.py revoke <client_id>`. Usa `API_BASE_URL` o el
   bind loopback (`API_HOST`/`API_PORT`).
 - El bot guarda los tokens por chat en `data/telegram_tokens.json`
-  (`ChatTokenStore`, escritura atómica tmp→replace, permisos `0600`
-  best-effort). Ese archivo no se commitea.
+  (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo se
+  restringe a `0600`; en Windows `chmod` solo alterna el atributo de solo
+  lectura y no programa ACL, así que el endurecimiento es best-effort y el
+  acceso depende de los ACL del sistema de archivos (por ejemplo, el perfil del
+  usuario). Ese archivo no se commitea.
 - La identidad se deriva únicamente del bearer token (`telegram:{chat_id}`); los
   headers `X-Conversation-Key`/`X-Telegram-Chat-Id` se ignoran. Los tokens de
   pairing de Flet/APK conservan la identidad `api:{client_id}`.
@@ -1035,9 +1040,9 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **2,007 tests** con `pytest --collect-only -q --strict-markers`.
-En Windows, `pytest -q` (default) ejecuta **2,000 aprobadas y 7 omitidas**: incluye
-4 pruebas `e2e` que se omiten sin `RUN_ENGINE_HARNESS=1` y pruebas exclusivas de
+En `main` la suite recolecta **2,010 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **2,004 aprobadas y 6 omitidas**: incluye
+4 pruebas `e2e` que se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de
 POSIX preexistentes.
 
 ```bash
@@ -1079,24 +1084,24 @@ comportamiento viven en `tests/pyramid_classification.py`.
 
 | Capa | Definición | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 956 |
-| `component` | UI/API/controlador con fakes; sin store/DB/red real | 488 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 465 |
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 959 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 487 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 466 |
 | `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
 | `static` | Chequeo AST/fuente/import-scan sin proceso | 50 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Denominadores y reglas (compartidos con `docs/governance.md`):
 
-- `B = unit + component + integration = 1,909`; `G = architecture + static = 94`;
-  `E = e2e = 4`; `T = B + G + E = 2,007`.
-- `unit`: 956 / 1,909 = **50.08 %** (PASS, guía 50–65 %, warning no bloqueante).
-- `component`: 488 / 1,909 = **25.56 %** (WARN de guía >25 %, no bloqueante).
-- `integration`: 465 / 1,909 = **24.36 %** (PASS, guía 15–25 %).
-- Gate duro `unit + component`: 1,444 / 1,909 = **75.64 %** (PASS, ≥75 %).
-- Guardrails `G/T`: 94 / 2,007 = **4.68 %** (PASS; objetivo ≤5 %, warning 5–8 %,
+- `B = unit + component + integration = 1,912`; `G = architecture + static = 94`;
+  `E = e2e = 4`; `T = B + G + E = 2,010`.
+- `unit`: 959 / 1,912 = **50.16 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 487 / 1,912 = **25.47 %** (WARN de guía >25 %, no bloqueante).
+- `integration`: 466 / 1,912 = **24.37 %** (PASS, guía 15–25 %).
+- Gate duro `unit + component`: 1,446 / 1,912 = **75.63 %** (PASS, ≥75 %).
+- Guardrails `G/T`: 94 / 2,010 = **4.68 %** (PASS; objetivo ≤5 %, warning 5–8 %,
   bloqueante >8 %).
-- E2E `E/T`: 4 / 2,007 = **0.20 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+- E2E `E/T`: 4 / 2,010 = **0.20 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
 
 Presupuestos de ejecución (local Windows):
 
@@ -1468,7 +1473,7 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 2,007 tests (pirámide por marcadores)
+├── tests/                          # 2,010 tests (pirámide por marcadores)
 ├── docs/adr/                       # ADR 0001, 0002
 ├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
 ├── docs/screenshots/               # capturas de la GUI (.jpg)

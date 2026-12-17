@@ -27,7 +27,7 @@ from gateway.errors import (
     GatewayUnsupportedError,
     from_http,
 )
-from gateway.sse import SSEFrame, SSEParser
+from gateway.sse import HEARTBEAT_EVENT, SSEFrame, SSEParser
 
 #: Attribute names of ``TurnStrings`` forwarded as the additive ``strings`` map.
 _TURN_STRING_FIELDS: tuple[str, ...] = (
@@ -124,6 +124,20 @@ def _frame_to_event(frame: SSEFrame) -> Event | None:
         ts=str(data.get("ts") or ""),
         payload=dict(event_payload),
         session_name=_as_opt_str(data.get("session_name")),
+    )
+
+
+def _heartbeat_event(comment: str | None) -> Event:
+    """Build the sentinel event for a comment-only SSE heartbeat frame."""
+    return Event(
+        v=1,
+        type=HEARTBEAT_EVENT,
+        event_id=0,
+        conversation="",
+        turn_id=None,
+        session_id=None,
+        ts="",
+        payload={"comment": comment or ""},
     )
 
 
@@ -361,7 +375,12 @@ class HttpGateway:
                 parser = SSEParser()
                 async for line in response.aiter_lines():
                     frame = parser.feed_line(line)
-                    if frame is None or not frame.has_payload:
+                    if frame is None:
+                        continue
+                    if frame.is_heartbeat:
+                        yield _heartbeat_event(frame.comment)
+                        continue
+                    if not frame.has_payload:
                         continue
                     event = _frame_to_event(frame)
                     if event is not None:

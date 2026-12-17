@@ -28,13 +28,16 @@ from __future__ import annotations
 # reconnect/resync/restart behavioral tests, extras parity and protocol guards,
 # migration/identity regression, InProcessGateway production-exclusion scans),
 # and Phase 6 tasks 6.1-6.3 (docs copy guards for split/chat tokens/extras and
-# stale in-process/embedded-API claims):
-# unit=956, component=488, integration=465, architecture=44, static=50, e2e=4
-# (B=1909, G=94, E=4, T=2007).
+# stale in-process/embedded-API claims), plus the post-archive fix batch
+# (S-01 SSE heartbeat propagation + pump liveness, S-02 loopback allowlist
+# without testclient, S-03 legacy presenter shim removal, W-02 cross-platform
+# ChatTokenStore hardening coverage):
+# unit=959, component=487, integration=466, architecture=44, static=50, e2e=4
+# (B=1912, G=94, E=4, T=2010).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 956,
-    'component': 488,
-    'integration': 465,
+    'unit': 959,
+    'component': 487,
+    'integration': 466,
     'architecture': 44,
     'static': 50,
     'e2e': 4,
@@ -258,6 +261,7 @@ OVERRIDES: dict[str, str] = {
     'tests/api/test_routes_auth.py::test_admin_gate_allows_loopback_and_rejects_remote': 'unit',
     'tests/api/test_single_loop_covives.py::test_bot_entrypoint_no_longer_needs_nest_asyncio': 'static',
     'tests/integration/test_flet_http.py::test_events_parses_frames_and_sends_last_event_id': 'component',
+    'tests/integration/test_flet_http.py::test_events_propagates_heartbeat_frames_between_payload_events': 'component',
     'tests/services/test_concurrency_guard.py::test_telegram_is_rejected_when_the_global_slot_is_full': 'component',
     'tests/services/test_concurrency_guard.py::test_telegram_turn_occupies_a_global_slot': 'component',
     'tests/services/test_submit_active.py::test_submit_active_blank_bootstraps_the_default_session': 'integration',

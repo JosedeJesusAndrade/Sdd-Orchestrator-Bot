@@ -2,8 +2,11 @@
 
 The bot stores one provisioned token per allowed Telegram chat in a small JSON
 file (``data/telegram_tokens.json`` by default). Writes are atomic
-(tmp -> replace) with a best-effort ``0o600`` mode; on Windows the mode is
-advisory. No token is ever logged.
+(tmp -> replace). On POSIX the file is hardened to ``0o600``; on Windows
+Python's ``chmod`` only toggles the read-only attribute and does not change
+ACLs, so owner-only access relies on the file system ACLs (for example the
+user profile directory) and hardening is advisory/best-effort. No token is
+ever logged.
 """
 
 from __future__ import annotations
@@ -119,7 +122,7 @@ class ChatTokenStore:
 
     @staticmethod
     def _harden(path: Path) -> None:
-        """Apply an owner-only mode where the platform honors it (best effort)."""
+        """Apply ``0o600`` where honored; advisory no-op on Windows (best effort)."""
         try:
             path.chmod(_OWNER_ONLY_MODE)
         except OSError:

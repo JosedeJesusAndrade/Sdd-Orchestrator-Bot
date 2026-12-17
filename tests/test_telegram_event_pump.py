@@ -8,6 +8,7 @@ from typing import Any, cast
 from frontends.telegram.event_pump import ResyncSnapshot, TelegramEventPump
 from gateway.client import Event, GatewayClient
 from gateway.errors import GatewayAuthError
+from gateway.sse import HEARTBEAT_EVENT
 
 
 def _event(
@@ -386,6 +387,106 @@ async def test_terminal_survives_reconnect_without_loss_or_duplication() -> None
     assert pump.last_event_id == 3
     assert pump.reconnects == 1
     assert len(sleeps) == 1
+
+
+async def test_heartbeat_observes_and_resets_liveness_without_moving_cursor() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event(
+                    HEARTBEAT_EVENT,
+                    0,
+                    payload={"comment": "hb 1"},
+                    turn_id=None,
+                    session_id=None,
+                ),
+                _event(
+                    HEARTBEAT_EVENT,
+                    0,
+                    payload={"comment": "hb 2"},
+                    turn_id=None,
+                    session_id=None,
+                ),
+            ]
+        ]
+    )
+    ticks = iter([42.0, 99.0])
+    heartbeats: list[dict[str, Any]] = []
+    turns: list[Event] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+
+    async def on_heartbeat(payload: Mapping[str, Any]) -> None:
+        heartbeats.append(dict(payload))
+
+    pump = TelegramEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_heartbeat=on_heartbeat,
+        clock=lambda: next(ticks),
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert pump.heartbeats == 2
+    assert pump.last_liveness == 99.0
+    assert pump.last_event_id is None
+    assert turns == []
+    assert heartbeats == [{"comment": "hb 1"}, {"comment": "hb 2"}]
+    assert pump.reconnects == 0
+
+
+async def test_heartbeat_stream_drop_still_reconnects_from_last_event_id() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("turn.started", 1),
+                _event(
+                    HEARTBEAT_EVENT,
+                    0,
+                    payload={"comment": "hb 1"},
+                    turn_id=None,
+                    session_id=None,
+                ),
+                RuntimeError("connection dropped"),
+            ],
+            [_event("turn.completed", 2)],
+        ]
+    )
+    turns: list[Event] = []
+    sleeps: list[float] = []
+    heartbeats: list[dict[str, Any]] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+
+    async def on_heartbeat(payload: Mapping[str, Any]) -> None:
+        heartbeats.append(dict(payload))
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    pump = TelegramEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_heartbeat=on_heartbeat,
+        base_delay=0.5,
+        jitter=0.0,
+        sleep=sleep,
+        rand=lambda: 0.0,
+    )
+
+    await pump.run(max_cycles=2)
+
+    assert gateway.events_calls == [(None, None), (None, 1)]
+    assert [event.type for event in turns] == ["turn.started", "turn.completed"]
+    assert heartbeats == [{"comment": "hb 1"}]
+    assert pump.heartbeats == 1
+    assert pump.last_liveness is not None
+    assert pump.last_event_id == 2
+    assert pump.reconnects == 1
+    assert sleeps == [0.5]
 
 
 async def test_stop_prevents_further_cycles() -> None:

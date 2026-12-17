@@ -27,6 +27,9 @@ RESYNC_EVENT = "resync"
 #: The event type carrying the initial handshake / heartbeat cadence.
 HELLO_EVENT = "hello"
 
+#: The client-side event type surfaced for comment-only heartbeat frames.
+HEARTBEAT_EVENT = "heartbeat"
+
 #: Default reconnect backoff knobs (seconds): exponential base, hard cap, jitter.
 DEFAULT_BASE_DELAY = 0.5
 DEFAULT_MAX_DELAY = 30.0
@@ -157,6 +160,7 @@ def backoff_delay(
 
 
 __all__ = [
+    "HEARTBEAT_EVENT",
     "HELLO_EVENT",
     "RESYNC_EVENT",
     "SSEFrame",

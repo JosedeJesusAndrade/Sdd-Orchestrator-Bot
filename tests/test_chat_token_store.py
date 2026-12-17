@@ -125,8 +125,34 @@ def test_store_does_not_log_secrets(
     assert "very-secret" not in caplog.text
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
-def test_saved_file_uses_owner_only_mode(tmp_path: Path) -> None:
+def test_saved_file_hardening_matches_platform_contract(tmp_path: Path) -> None:
     path = tmp_path / "telegram_tokens.json"
-    ChatTokenStore(path).save({123: _creds(123)})
-    assert os.stat(path).st_mode & 0o777 == 0o600
+    store = ChatTokenStore(path)
+    tokens = {123: _creds(123)}
+    store.save(tokens)
+
+    if sys.platform == "win32":
+        # Windows ``chmod`` does not program ACLs (only the read-only flag);
+        # hardening is best-effort and must not raise, and the owner can read it.
+        assert path.is_file()
+        assert os.access(path, os.R_OK)
+        assert store.load() == tokens
+    else:
+        assert os.stat(path).st_mode & 0o777 == 0o600
+        assert store.load() == tokens
+
+
+def test_harden_tolerates_chmod_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_chmod(self: Path, mode: int, *args: object, **kwargs: object) -> None:
+        raise PermissionError(f"chmod denied: {mode}")
+
+    monkeypatch.setattr(Path, "chmod", failing_chmod)
+    path = tmp_path / "telegram_tokens.json"
+    store = ChatTokenStore(path)
+    tokens = {123: _creds(123)}
+    store.save(tokens)
+
+    assert store.load() == tokens
+    assert not path.with_name(f"{path.name}.tmp").exists()

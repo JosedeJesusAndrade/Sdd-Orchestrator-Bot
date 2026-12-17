@@ -25,7 +25,7 @@ def _build(tmp_path: Path) -> tuple[TestClient, TokenStore]:
     )
     store = TokenStore(settings.tokens_path)
     app = create_app(fake_core(), settings, token_store=store)  # type: ignore[arg-type]
-    return TestClient(app), store
+    return TestClient(app, client=("127.0.0.1", 50000)), store
 
 
 def test_code_then_exchange_then_revoke(tmp_path: Path) -> None:
@@ -70,10 +70,12 @@ def test_exchange_rejects_unknown_code(tmp_path: Path) -> None:
 
 def test_admin_gate_allows_loopback_and_rejects_remote() -> None:
     _require_admin(SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")))  # type: ignore[arg-type]
-    _require_admin(SimpleNamespace(client=SimpleNamespace(host="testclient")))  # type: ignore[arg-type]
-    with pytest.raises(ApiError) as excinfo:
-        _require_admin(SimpleNamespace(client=SimpleNamespace(host="203.0.113.7")))  # type: ignore[arg-type]
-    assert excinfo.value.status_code == 403
+    _require_admin(SimpleNamespace(client=SimpleNamespace(host="::1")))  # type: ignore[arg-type]
+    _require_admin(SimpleNamespace(client=SimpleNamespace(host="localhost")))  # type: ignore[arg-type]
+    for host in ("testclient", "203.0.113.7"):
+        with pytest.raises(ApiError) as excinfo:
+            _require_admin(SimpleNamespace(client=SimpleNamespace(host=host)))  # type: ignore[arg-type]
+        assert excinfo.value.status_code == 403
 
 
 @pytest.mark.parametrize(

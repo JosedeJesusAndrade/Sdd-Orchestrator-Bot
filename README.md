@@ -3,7 +3,7 @@
 Una **puerta de entrada personal al desarrollo con IA** con la **API HTTP/SSE `/v1` como producto** y un **split físico de dos procesos**: `api_main.py` es el dueño único del núcleo, del guard de `sessions.json` y del ciclo de vida del motor OpenCode; la interfaz Flet, el bot de Telegram y un futuro APK son clientes HTTP/SSE del mismo contrato `GatewayClient`. Telegram usa un token por chat fijado a la identidad `telegram:{chat_id}`. **Telegram es un frontend secundario opcional y gratuito**: no requiere un servidor dedicado, y la API puede ejecutarse sola con `api_main.py`.
 
 ![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-2000%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-2004%20passing-brightgreen)
 ![mypy](https://img.shields.io/badge/mypy-strict-2A6DB2)
 ![ruff](https://img.shields.io/badge/ruff-clean-261230?logo=ruff&logoColor=white)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue)
@@ -119,17 +119,17 @@ comportamiento en `tests/pyramid_classification.py`.
 
 | Capa | Qué cubre | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked | 956 |
-| `component` | UI/API/controlador con fakes | 488 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 465 |
+| `unit` | Unidad aislada con colaboradores hand-faked | 959 |
+| `component` | UI/API/controlador con fakes | 487 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 466 |
 | `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 44 |
 | `static` | Chequeos AST/fuente/import-scan sin proceso | 50 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
-Total recolectado: **2,007 tests** (conductuales `B = 1,909`; guardrails
-`G = 94`; e2e `E = 4`). Reparto conductual: `unit` 50.08 % (PASS, guía 50–65 %),
-`component` 25.56 % (WARN de guía, >25 %, no bloqueante), `integration`
-24.36 % (PASS, guía 15–25 %); gate duro `unit + component` 75.64 % (PASS,
+Total recolectado: **2,010 tests** (conductuales `B = 1,912`; guardrails
+`G = 94`; e2e `E = 4`). Reparto conductual: `unit` 50.16 % (PASS, guía 50–65 %),
+`component` 25.47 % (WARN de guía, >25 %, no bloqueante), `integration`
+24.37 % (PASS, guía 15–25 %); gate duro `unit + component` 75.63 % (PASS,
 ≥75 %); guardrails `G/T` 4.68 % (PASS, objetivo ≤5 %, warning 5–8 %, bloqueo
 >8 %); e2e `E/T` 0.20 % (PASS, objetivo ≤2 %, bloqueo >2 %).
 
@@ -344,7 +344,7 @@ El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despl
 
 - La API bindea **loopback** por defecto (`API_HOST=127.0.0.1`); el TLS termina en un reverse proxy o túnel.
 - `POST /v1/pairing/code`, `POST /v1/pairing/revoke`, `POST /v1/admin/chat-tokens` y `DELETE /v1/admin/chat-tokens/{client_id}` solo se permiten desde loopback/admin.
-- Los tokens se persisten solo como hash (`sha256`) en SQLite; el token plano se muestra una sola vez. Los tokens de chat viven en `data/telegram_tokens.json`; no commitees ese archivo.
+- Los tokens se persisten solo como hash (`sha256`) en SQLite; el token plano se muestra una sola vez. Los tokens de chat viven en `data/telegram_tokens.json` (escritura atómica; en POSIX modo `0600`, en Windows endurecimiento best-effort sujeto a ACL); no commitees ese archivo.
 - Mantén `.env` fuera de git (contiene secretos); rota el token y la password.
 - No publiques `/metrics` hacia Internet.
 
@@ -357,7 +357,7 @@ El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despl
 
 ## Estado del proyecto
 
-- ✅ **2,000 pruebas aprobadas** de **2,007 recolectadas** (7 omitidas por defecto: incluye 4 e2e opt-in y pruebas exclusivas de POSIX)
+- ✅ **2,004 pruebas aprobadas** de **2,010 recolectadas** (6 omitidas por defecto: incluye 4 e2e opt-in y 2 pruebas exclusivas de POSIX)
 - ✅ **mypy --strict:** 0 errores en 386 archivos
 - ✅ **ruff:** lint y formato limpios
 - ✅ **3 cambios SDD archivados:** `core-isolation` (núcleo agnóstico del frontend + ADR), `flet-data-layer` (servicios, DTO y controladores headless), `flet-ui` (shell móvil centrado en el chat, panel, explorador, modo de edición y selector de modelo)

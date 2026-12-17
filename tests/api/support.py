@@ -47,7 +47,12 @@ def build_client(
         token_store=store,
         idempotency=idempotency,
     )
-    return TestClient(app), store, token, mint_conversation_key(client_id)
+    return (
+        TestClient(app, client=("127.0.0.1", 50000)),
+        store,
+        token,
+        mint_conversation_key(client_id),
+    )
 
 
 def auth(token: str) -> dict[str, str]:
