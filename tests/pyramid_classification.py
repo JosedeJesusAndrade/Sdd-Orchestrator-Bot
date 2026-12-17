@@ -31,12 +31,16 @@ from __future__ import annotations
 # stale in-process/embedded-API claims), plus the post-archive fix batch
 # (S-01 SSE heartbeat propagation + pump liveness, S-02 loopback allowlist
 # without testclient, S-03 legacy presenter shim removal, W-02 cross-platform
-# ChatTokenStore hardening coverage):
-# unit=959, component=487, integration=466, architecture=44, static=50, e2e=4
+# ChatTokenStore hardening coverage), and the W-01 behavior re-audit moving
+# pure parser/state/helper tests out of component into unit (engine-capacity
+# JSON verdict parser, HealthService snapshot/version reads, FletEventPump
+# reconnect state machine, SessionConvIndex/resolved_via, format_uptime,
+# relative_time/message_count_label, _normalize_markdown):
+# unit=998, component=448, integration=466, architecture=44, static=50, e2e=4
 # (B=1912, G=94, E=4, T=2010).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 959,
-    'component': 487,
+    'unit': 998,
+    'component': 448,
     'integration': 466,
     'architecture': 44,
     'static': 50,
@@ -166,14 +170,14 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_drawer.py': 'component',
     'tests/test_edit_mode.py': 'component',
     'tests/test_effective_workdir.py': 'unit',
-    'tests/test_engine_capacity.py': 'component',
+    'tests/test_engine_capacity.py': 'unit',
     'tests/test_env_example.py': 'static',
     'tests/test_explorer_screen.py': 'component',
     'tests/test_flet_data_boundary.py': 'architecture',
     'tests/test_flet_data_controllers.py': 'component',
     'tests/test_flet_disconnect_ast.py': 'static',
     'tests/test_flet_disconnect_wiring.py': 'static',
-    'tests/test_flet_event_pump.py': 'component',
+    'tests/test_flet_event_pump.py': 'unit',
     'tests/test_flet_gateway_sources_drift.py': 'static',
     'tests/test_flet_lifecycle.py': 'integration',
     'tests/test_flet_permission_presenter.py': 'component',
@@ -255,6 +259,9 @@ OVERRIDES: dict[str, str] = {
     'tests/api/test_errors.py::test_unknown_route_returns_404_envelope': 'component',
     'tests/api/test_errors.py::test_validation_error_returns_422_envelope': 'component',
     'tests/api/test_loop_integration.py::test_installed_task_serves_a_request': 'integration',
+    'tests/api/test_permission_presenter.py::test_index_owns_follows_the_latest_registration': 'unit',
+    'tests/api/test_permission_presenter.py::test_index_register_get_forget': 'unit',
+    'tests/api/test_permission_presenter.py::test_resolved_via_labels': 'unit',
     'tests/api/test_metrics.py::test_active_turns_is_pulled_from_the_core_at_scrape_time': 'integration',
     'tests/api/test_metrics.py::test_api_chat_view_no_longer_owns_the_active_turns_gauge': 'component',
     'tests/api/test_process_guard.py::test_second_process_is_rejected': 'architecture',
@@ -296,15 +303,13 @@ OVERRIDES: dict[str, str] = {
     'tests/test_core_isolation_boundary.py::test_services_package_imports_no_frontends_or_transport': 'static',
     'tests/test_core_strings.py::test_permissions_module_owns_no_ui_notice': 'static',
     'tests/test_core_strings.py::test_prompt_service_has_no_ui_copy_literals': 'static',
-    'tests/test_engine_capacity.py::test_cap_limit_invalid_configured_uses_the_default': 'unit',
-    'tests/test_engine_capacity.py::test_cap_limit_lowers_only': 'unit',
-    'tests/test_engine_capacity.py::test_cap_limit_never_raises_above_configured': 'unit',
-    'tests/test_engine_capacity.py::test_cap_limit_without_verdict_keeps_configured': 'unit',
-    'tests/test_engine_capacity.py::test_clamp_turns_bounds': 'unit',
     'tests/test_engine_capacity.py::test_cli_ignores_the_verdict': 'integration',
     'tests/test_engine_capacity.py::test_composition_caps_limit_from_verdict': 'integration',
-    'tests/test_engine_capacity.py::test_relative_path_resolves_against_repo_root': 'unit',
     'tests/test_engine_capacity.py::test_write_then_load_round_trips': 'integration',
+    'tests/test_message_bubble.py::test_normalize_collapses_blank_lines_and_preserves_emojis': 'unit',
+    'tests/test_sidebar_tile.py::test_message_count_label': 'unit',
+    'tests/test_sidebar_tile.py::test_relative_time_labels': 'unit',
+    'tests/test_status_strip.py::test_format_uptime': 'unit',
     'tests/test_explorer_screen.py::test_screen_source_has_no_controller_dependency': 'static',
     'tests/test_flet_data_boundary.py::test_data_package_exists': 'static',
     'tests/test_flet_data_boundary.py::test_data_package_has_zero_frontend_imports': 'static',
@@ -328,10 +333,6 @@ OVERRIDES: dict[str, str] = {
     'tests/test_flet_data_controllers.py::test_toggle_is_synchronous': 'unit',
     'tests/test_flet_data_controllers.py::test_toggle_preserves_loaded_data': 'unit',
     'tests/test_frontend_gate.py::test_frontend_gate_module_is_ptb_free': 'architecture',
-    'tests/test_health_service.py::test_snapshot_without_probe_reports_unknown_connectivity': 'component',
-    'tests/test_health_service.py::test_version_falls_back_when_pyproject_has_no_version': 'component',
-    'tests/test_health_service.py::test_version_falls_back_when_pyproject_is_missing': 'component',
-    'tests/test_health_service.py::test_version_is_read_from_pyproject': 'component',
     'tests/test_log_format_selection.py::test_make_formatter_json_returns_json_formatter': 'unit',
     'tests/test_log_format_selection.py::test_make_formatter_text_returns_keyvalue_formatter': 'unit',
     'tests/test_log_format_selection.py::test_make_formatter_unknown_falls_back_to_text': 'unit',

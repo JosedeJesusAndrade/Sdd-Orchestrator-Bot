@@ -119,16 +119,16 @@ comportamiento en `tests/pyramid_classification.py`.
 
 | Capa | Qué cubre | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked | 959 |
-| `component` | UI/API/controlador con fakes | 487 |
+| `unit` | Unidad aislada con colaboradores hand-faked | 998 |
+| `component` | UI/API/controlador con fakes | 448 |
 | `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 466 |
 | `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 44 |
 | `static` | Chequeos AST/fuente/import-scan sin proceso | 50 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Total recolectado: **2,010 tests** (conductuales `B = 1,912`; guardrails
-`G = 94`; e2e `E = 4`). Reparto conductual: `unit` 50.16 % (PASS, guía 50–65 %),
-`component` 25.47 % (WARN de guía, >25 %, no bloqueante), `integration`
+`G = 94`; e2e `E = 4`). Reparto conductual: `unit` 52.20 % (PASS, guía 50–65 %),
+`component` 23.43 % (PASS, guía 15–25 %), `integration`
 24.37 % (PASS, guía 15–25 %); gate duro `unit + component` 75.63 % (PASS,
 ≥75 %); guardrails `G/T` 4.68 % (PASS, objetivo ≤5 %, warning 5–8 %, bloqueo
 >8 %); e2e `E/T` 0.20 % (PASS, objetivo ≤2 %, bloqueo >2 %).

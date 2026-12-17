@@ -1084,8 +1084,8 @@ comportamiento viven en `tests/pyramid_classification.py`.
 
 | Capa | Definición | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 959 |
-| `component` | UI/API/controlador con fakes; sin store/DB/red real | 487 |
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 998 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 448 |
 | `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 466 |
 | `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
 | `static` | Chequeo AST/fuente/import-scan sin proceso | 50 |
@@ -1095,8 +1095,8 @@ Denominadores y reglas (compartidos con `docs/governance.md`):
 
 - `B = unit + component + integration = 1,912`; `G = architecture + static = 94`;
   `E = e2e = 4`; `T = B + G + E = 2,010`.
-- `unit`: 959 / 1,912 = **50.16 %** (PASS, guía 50–65 %, warning no bloqueante).
-- `component`: 487 / 1,912 = **25.47 %** (WARN de guía >25 %, no bloqueante).
+- `unit`: 998 / 1,912 = **52.20 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 448 / 1,912 = **23.43 %** (PASS, guía 15–25 %).
 - `integration`: 466 / 1,912 = **24.37 %** (PASS, guía 15–25 %).
 - Gate duro `unit + component`: 1,446 / 1,912 = **75.63 %** (PASS, ≥75 %).
 - Guardrails `G/T`: 94 / 2,010 = **4.68 %** (PASS; objetivo ≤5 %, warning 5–8 %,
