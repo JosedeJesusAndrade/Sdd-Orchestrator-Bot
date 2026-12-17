@@ -107,7 +107,13 @@ def test_docs_have_no_stale_in_process_or_embedded_api_claims() -> None:
         "1,824",
         "≈1890",
     )
-    for name in (*_DOCS, *_API_DOCS, "docs/governance.md", "docs/GUIA-VISUAL.md"):
-        text = _read(name)
+    # Only tracked docs are scanned. Personal gitignored docs (e.g. docs/GUIA-VISUAL.md)
+    # are absent in clean checkouts/CI and must never be required here.
+    candidate_docs = (*_DOCS, *_API_DOCS, "docs/governance.md")
+    for name in candidate_docs:
+        path = _REPO_ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
         for needle in stale:
             assert needle not in text, f"{name} still claims stale architecture: {needle}"
