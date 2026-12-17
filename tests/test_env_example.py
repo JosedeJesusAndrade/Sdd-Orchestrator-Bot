@@ -83,3 +83,15 @@ def test_env_example_contract(content: str) -> None:
     assert "OPENCODE_SERVER_PORT=4096" in content
     assert "OPENCODE_TIMEOUT=300" in content
     assert "BOT_LOG_FORMAT=text" in content
+
+
+def test_env_example_documents_two_process_split_and_chat_tokens(content: str) -> None:
+    for needle in (
+        "api_main.py",
+        "bot.py",
+        "provision_chat_token.py",
+        "data/telegram_tokens.json",
+        "API_ENABLED es flag de readiness",
+        "API_BASE_URL",
+    ):
+        assert needle in content, f".env.example missing guidance: {needle}"

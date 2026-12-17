@@ -1,12 +1,11 @@
-"""Lazy API proofs (P2 / R-LAZY-01..03).
+"""Lazy imports and split guards for ``bot.py`` (Phase 4).
 
-With ``API_ENABLED`` off, importing ``bot`` must NOT drag the HTTP stack
-(``api``/``fastapi``/``uvicorn``) into ``sys.modules``. The probe runs in a
-fresh subprocess (ADR-0001 pattern via :mod:`tests.seam_support`) so the test
-never starts the bot and never pollutes the parent interpreter's import cache.
-
-``run_bot`` stays under ``if __name__ == "__main__":``; a static AST guard
-asserts that importing the module cannot start polling on its own.
+The bot is a pure HTTP/SSE client: importing it must not drag the HTTP stack
+(``api``/``fastapi``/``uvicorn``), the core owner modules, or the concrete HTTP
+gateway into ``sys.modules``. Heavy runtime pieces are imported lazily inside
+``run_bot`` / ``build_bot_runtime``. A static AST guard proves the bot source
+has no core construction, single-process guard, embedded API or server lifecycle
+symbols, and ``run_bot`` stays under ``if __name__ == "__main__":``.
 """
 
 from __future__ import annotations
@@ -15,47 +14,110 @@ import ast
 from pathlib import Path
 
 from tests.seam_support import (
-    BatchCase,
     ImportProbeCache,
     loaded_modules,
-    run_script_batch,
 )
 
 _BOT_PATH = Path(__file__).resolve().parent.parent / "bot.py"
 
-_API_TRANSPORT_MODULES = ("api", "fastapi", "uvicorn")
+_BOT_FORBIDDEN_RUNTIME = (
+    "api",
+    "fastapi",
+    "uvicorn",
+    "services.composition",
+    "services.process_guard",
+    "services.server_lifecycle",
+    "gateway.in_process",
+    "gateway.http",
+    "frontends.telegram.token_store",
+)
+
+_FORBIDDEN_MODULES = {
+    "api",
+    "services.composition",
+    "services.process_guard",
+    "services.server_lifecycle",
+    "services.session_store",
+    "gateway.in_process",
+    "gateway.http",
+}
+
+_FORBIDDEN_SYMBOLS = {
+    "build_prompt_stack",
+    "SingleProcessGuard",
+    "run_api",
+    "start_server_lifecycle",
+    "stop_server_lifecycle",
+    "_start_api",
+    "_stop_api",
+    "InProcessGateway",
+    "TelegramPermissionPresenter",
+    "install_api_on_loop",
+}
+
+_REQUIRED_HTTP_CLIENT_SYMBOLS = {
+    "API_BASE_URL",
+    "http_gateway_factory",
+    "build_chat_pipeline",
+    "ChatTokenStore",
+    "wait_for_api",
+    "TelegramTurnView",
+}
 
 
-def test_import_bot_with_api_off_skips_http_stack(
+def test_import_bot_skips_http_stack_and_core_ownership(
     import_probes: ImportProbeCache,
 ) -> None:
-    """Importing ``bot`` with the API off must not load the transport stack."""
-    result = import_probes.probe(
-        "bot",
-        env={"API_ENABLED": "off"},
-        watch=_API_TRANSPORT_MODULES,
-    )
+    """Importing ``bot`` must stay lazy for the HTTP stack and core owners."""
+    result = import_probes.probe("bot", watch=_BOT_FORBIDDEN_RUNTIME)
 
     assert result.returncode == 0, result.stderr
     loaded = loaded_modules(result)
     assert loaded == set(), f"import bot loaded: {sorted(loaded)}"
 
 
-def test_import_bot_reports_api_disabled_by_default() -> None:
-    """The shipped default keeps the embedded API off after a bare import."""
-    results = run_script_batch(
-        [
-            BatchCase(
-                id="bot_default",
-                script="import bot\nprint(bot.API_ENABLED)\n",
-                env={"API_ENABLED": "off"},
-            )
-        ]
-    )
-    result = results["bot_default"]
+def _imported_module_names(tree: ast.Module) -> set[str]:
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            modules.add(node.module)
+    return modules
 
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "False"
+
+def _referenced_names(tree: ast.Module) -> set[str]:
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.add(alias.name.split(".")[-1])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                names.add(alias.name)
+    return names
+
+
+def test_bot_source_has_no_core_or_embedded_api_symbols() -> None:
+    tree = ast.parse(_BOT_PATH.read_text(encoding="utf-8"), filename=str(_BOT_PATH))
+    modules = _imported_module_names(tree)
+    forbidden_modules = sorted(
+        module
+        for module in modules
+        if module in _FORBIDDEN_MODULES or module.startswith("api.")
+    )
+    assert forbidden_modules == [], f"bot.py imports forbidden modules: {forbidden_modules}"
+
+    names = _referenced_names(tree)
+    offenders = sorted(_FORBIDDEN_SYMBOLS & names)
+    assert offenders == [], f"bot.py still references: {offenders}"
+
+    missing = sorted(_REQUIRED_HTTP_CLIENT_SYMBOLS - names)
+    assert missing == [], f"bot.py is missing HTTP client wiring symbols: {missing}"
 
 
 def test_run_bot_is_guarded_by_main() -> None:

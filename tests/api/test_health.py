@@ -118,6 +118,23 @@ def test_ready_degrades_to_503_when_engine_unhealthy(tmp_path: Path) -> None:
     assert body["engine_healthy"] is False
 
 
+def test_ready_reports_api_enabled_flag_false_but_api_still_serves(
+    tmp_path: Path,
+) -> None:
+    client, token = _build(tmp_path, _core(engine_healthy=True), enabled=False)
+    with client:
+        health = client.get("/v1/health")
+        ready = client.get("/v1/ready", headers=auth(token))
+
+    assert health.status_code == 200
+    assert ready.status_code == 503
+    body = ready.json()
+    assert body["ready"] is False
+    assert body["api_enabled"] is False
+    assert body["engine_healthy"] is True
+    assert body["store_readable"] is True
+
+
 def test_metrics_returns_prometheus_text(tmp_path: Path) -> None:
     client, token = _build(tmp_path, _core(engine_healthy=True))
     with client:

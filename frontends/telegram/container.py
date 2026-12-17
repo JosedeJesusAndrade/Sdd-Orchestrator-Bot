@@ -94,17 +94,24 @@ def http_gateway_factory(
     connectivity_probe: _ConnectivityProbe | None = None,
     update_trigger: Callable[[], None] | None = None,
 ) -> Callable[[int], GatewayClient]:
-    """Build a per-chat ``HttpGateway`` factory backed by a shared client."""
+    """Build a cached per-chat ``HttpGateway`` factory over a shared client."""
+
+    gateways: dict[int, GatewayClient] = {}
 
     def _factory(chat_id: int) -> GatewayClient:
+        existing = gateways.get(chat_id)
+        if existing is not None:
+            return existing
         from gateway.http import HttpGateway
 
-        return HttpGateway(
+        gateway: GatewayClient = HttpGateway(
             client,
             token_provider_for(chat_id),
             connectivity_probe=connectivity_probe,
             update_trigger=update_trigger,
         )
+        gateways[chat_id] = gateway
+        return gateway
 
     return _factory
 

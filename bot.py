@@ -1,19 +1,24 @@
+"""OpenCode Telegram Bot Bridge — pure HTTP/SSE client.
+
+Receives Telegram prompts over PTB and executes them against the ``/v1`` API
+(``api_main.py`` owns the core, the single-process guard and the OpenCode
+server lifecycle). Each authorized chat gets its own bearer token, HTTP gateway,
+SSE pump, turn renderer and permission consumer; ``/update`` restarts only this
+process with exit code 42.
 """
-OpenCode Telegram Bot Bridge
-Runs as a daemon on Windows, receives Telegram prompts and executes
-them via OpenCode CLI. All MCPs and SDD orchestrator are available.
-Supports model switching (/model), prompt cancellation (/cancel),
-and enhanced session status (/status).
-"""
+
+from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import random
 import signal
 import sys
 import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from telegram.error import NetworkError, TimedOut
 from telegram.ext import (
@@ -26,12 +31,8 @@ from telegram.ext import (
 )
 
 from core_config import (
-    API_ENABLED,
-    API_HOST,
-    API_LOCK_PATH,
-    API_PORT,
+    API_BASE_URL,
     DEFAULT_MODEL,
-    EXPLORE_DB,
     OPENAI_API_KEY,
     OPENCODE_BACKEND,
     OPENCODE_TIMEOUT,
@@ -58,7 +59,7 @@ from frontends.telegram.adapter import TelegramAdapter  # noqa: E402
 from frontends.telegram.container import AppContainer  # noqa: E402
 from frontends.telegram.gate import TelegramGate  # noqa: E402
 from frontends.telegram.message_sender import MessageSender  # noqa: E402
-from frontends.telegram.permission_presenter import TelegramPermissionPresenter  # noqa: E402
+from gateway.sse import backoff_delay  # noqa: E402
 from handlers.admin import session_preview_command, test_md_command  # noqa: E402
 from handlers.ci import pr_command, update_command, wdir_command  # noqa: E402
 from handlers.commands import (  # noqa: E402
@@ -75,21 +76,175 @@ from handlers.commands import (  # noqa: E402
 from handlers.messages import handle_message, handle_voice  # noqa: E402
 from handlers.permissions import permission_callback  # noqa: E402
 from handlers.sessions import session_command  # noqa: E402
-from services.composition import CoreStack, build_prompt_stack  # noqa: E402
-from services.process_guard import (  # noqa: E402
-    SessionStoreLockedError,
-    SingleProcessGuard,
-)
-from services.server_lifecycle import (  # noqa: E402
-    log_startup_failure,
-    start_server_or_exit,
-    stop_server_lifecycle,
-)
-from utils.logging import get_module_logger, log_exception  # noqa: E402
+from utils.logging import get_module_logger, log_exception, mask_chat_id  # noqa: E402
+
+if TYPE_CHECKING:
+    import httpx
+
+    from frontends.telegram.container import ChatPipeline
+    from frontends.telegram.token_store import ChatTokenStore
+    from gateway.client import GatewayClient, TurnView
 
 # Literal "bot" (not __name__): this module runs as "__main__", which would
 # produce the unhelpful logger name "opencode_bot.__main__".
 logger = get_module_logger("bot")
+
+#: Bounded startup readiness wait (fail-fast instead of an infinite hang).
+API_WAIT_MAX_ATTEMPTS = 12
+API_WAIT_BASE_DELAY = 0.5
+API_WAIT_MAX_DELAY = 5.0
+API_WAIT_JITTER = 0.5
+
+
+class ApiUnavailableError(RuntimeError):
+    """Raised when the API does not answer ``/v1/health`` within the wait budget."""
+
+
+def request_restart(bot_data: Mapping[str, Any]) -> None:
+    """Signal the bot shutdown loop to exit with code 42 (``/update``)."""
+    bot_data["exit_code"][0] = 42
+    bot_data["stop_event"].set()
+
+
+async def wait_for_api(
+    client: httpx.AsyncClient,
+    *,
+    max_attempts: int = API_WAIT_MAX_ATTEMPTS,
+    base_delay: float = API_WAIT_BASE_DELAY,
+    max_delay: float = API_WAIT_MAX_DELAY,
+    jitter: float = API_WAIT_JITTER,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    rand: Callable[[], float] = random.random,
+) -> None:
+    """Wait until ``GET /v1/health`` answers 200, retrying with capped backoff.
+
+    The wait is bounded (``max_attempts``) so a missing API fails clearly with
+    :class:`ApiUnavailableError` instead of hanging forever; the caller exits
+    non-zero. A recovered API within the window lets the bot start normally.
+    """
+    attempts = max(1, max_attempts)
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = await client.get("/v1/health")
+            if response.status_code == 200:
+                if attempt > 0:
+                    logger.info(
+                        "API disponible; continuando arranque del bot",
+                        extra={
+                            "event": "api_ready",
+                            "attempts": attempt + 1,
+                            "api_base_url": API_BASE_URL,
+                        },
+                    )
+                return
+            last_error = RuntimeError(f"HTTP {response.status_code}")
+        except Exception as exc:
+            last_error = exc
+        if attempt >= attempts - 1:
+            break
+        delay = backoff_delay(
+            attempt,
+            base=base_delay,
+            cap=max_delay,
+            jitter=jitter,
+            rand=rand,
+        )
+        logger.warning(
+            "API no disponible; reintentando",
+            extra={
+                "event": "api_unavailable",
+                "attempt": attempt + 1,
+                "max_attempts": attempts,
+                "retry_in": round(delay, 2),
+                "api_base_url": API_BASE_URL,
+                "error_type": type(last_error).__name__ if last_error else "unknown",
+            },
+        )
+        await sleep(delay)
+
+    logger.critical(
+        "No se pudo contactar la API (/v1/health). Inicia api_main.py o revisa "
+        "API_BASE_URL antes de iniciar el bot.",
+        extra={
+            "event": "api_startup_failed",
+            "attempts": attempts,
+            "api_base_url": API_BASE_URL,
+            "error_type": type(last_error).__name__ if last_error else "unknown",
+        },
+    )
+    raise ApiUnavailableError(
+        f"API unavailable at {API_BASE_URL} after {attempts} attempts"
+    )
+
+
+def build_bot_runtime(
+    *,
+    client: httpx.AsyncClient,
+    app: Application[Any, Any, Any, Any, Any, Any],
+    message_sender: MessageSender,
+    bot_port: TelegramAdapter,
+    token_store: ChatTokenStore,
+    request_restart: Callable[[], None],
+    allowed_chat_ids: Sequence[int],
+    start_time: float,
+) -> tuple[AppContainer, dict[int, ChatPipeline]]:
+    """Build the per-chat HTTP gateways and SSE/turn/permission pipelines."""
+    from frontends.telegram.container import build_chat_pipeline, http_gateway_factory
+    from frontends.telegram.turn_renderer import TelegramTurnView
+
+    gateway_factory = http_gateway_factory(
+        client,
+        token_store.token_provider,
+        connectivity_probe=bot_port,
+        update_trigger=request_restart,
+    )
+    gateways: dict[int, GatewayClient] = {}
+
+    def gateway_for(chat_id: int) -> GatewayClient:
+        existing = gateways.get(chat_id)
+        if existing is None:
+            existing = gateway_factory(chat_id)
+            gateways[chat_id] = existing
+        return existing
+
+    pipelines: dict[int, ChatPipeline] = {}
+    for chat_id in allowed_chat_ids:
+        if token_store.get(chat_id) is None:
+            logger.warning(
+                "No hay token provisionado para el chat; pipeline SSE omitido",
+                extra={
+                    "event": "telegram_token_missing",
+                    "chat_id_masked": mask_chat_id(chat_id),
+                },
+            )
+            continue
+        pipelines[chat_id] = build_chat_pipeline(
+            chat_id=chat_id,
+            gateway=gateway_for(chat_id),
+            message_sender=message_sender,
+            bot=app.bot,
+        )
+
+    turn_view = TelegramTurnView()
+
+    def turn_view_for(_chat_id: int) -> TurnView:
+        return cast("TurnView", turn_view)
+
+    container = AppContainer(
+        gateway_for=gateway_for,
+        message_sender=message_sender,
+        bot_port=bot_port,
+        start_time=start_time,
+        allowed_chat_ids=list(allowed_chat_ids),
+        default_model=DEFAULT_MODEL,
+        turn_view_for=turn_view_for,
+        token_provider_for=token_store.token_provider,
+        pump_for=lambda chat_id: pipelines[chat_id].pump,
+        renderer_for=lambda chat_id: pipelines[chat_id].renderer,
+        permission_consumer_for=lambda chat_id: pipelines[chat_id].permissions,
+    )
+    return container, pipelines
 
 
 # ── Connection state tracking ──────────────────────────────────────────
@@ -261,7 +416,7 @@ def _log_bot_start() -> None:
 
     The ``backend`` field makes the ``server``/``cli`` selection explicit so a
     silent revert to the rollback mode is visible without inferring it from
-    indirect events (e.g. ``permission_presenter_skipped``).
+    indirect events.
     """
     logger.info(
         "Bot starting",
@@ -272,6 +427,7 @@ def _log_bot_start() -> None:
             "timeout": OPENCODE_TIMEOUT,
             "allowed_chats": len(ALLOWED_CHAT_IDS),
             "default_model": DEFAULT_MODEL,
+            "api_base_url": API_BASE_URL,
         },
     )
 
@@ -309,8 +465,9 @@ def build_application() -> Application[Any, Any, Any, Any, Any, Any]:
     application.add_handler(CommandHandler("pr", pr_command))
     application.add_handler(CommandHandler("update", update_command))
     application.add_handler(CommandHandler("wdir", wdir_command))
-    # Permission buttons (built by TelegramPermissionPresenter). The pattern
-    # matches only our callback_data, so no other callback is intercepted.
+    # Permission buttons (built by the per-chat TelegramPermissionConsumer).
+    # The pattern matches only our callback_data, so no other callback is
+    # intercepted.
     application.add_handler(CallbackQueryHandler(permission_callback, pattern=r"^perm:"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     application.add_handler(MessageHandler(filters.VOICE, handle_voice))
@@ -324,50 +481,8 @@ def build_application() -> Application[Any, Any, Any, Any, Any, Any]:
     return application
 
 
-def _start_api(core: CoreStack) -> asyncio.Task[None] | None:
-    """Start the embedded HTTP/SSE API on the CURRENT loop iff enabled (7.2).
-
-    ``API_ENABLED`` is OFF by default, so with the default configuration this is
-    a no-op and PTB behaves exactly as before. When enabled, uvicorn runs as an
-    ``asyncio.Task`` on the same loop as the bot (O12, R-RES-01).
-
-    ``api.main`` (which pulls in ``fastapi``/``uvicorn``) is imported LAZILY
-    here, only after the enabled check, so importing ``bot`` with the API off
-    never loads the HTTP stack (R-LAZY-01/02).
-    """
-    if not API_ENABLED:
-        logger.info("Embedded API disabled", extra={"event": "api_disabled"})
-        return None
-    from api import main as api_main
-
-    logger.info(
-        "Starting embedded API on the bot loop",
-        extra={"event": "api_start", "host": API_HOST, "port": API_PORT},
-    )
-    return api_main.install_api_on_loop(core)
-
-
-async def _stop_api(api_task: asyncio.Task[None] | None) -> None:
-    """Cancel and await the embedded API task on shutdown (task 7.2).
-
-    The import is deferred to match ``_start_api``: a bot that never enabled the
-    API reaches here with ``api_task is None`` and never touches ``api.main``.
-    """
-    if api_task is None:
-        return
-    from api import main as api_main
-
-    await api_main.stop_api(api_task)
-    logger.info("Embedded API stopped", extra={"event": "api_stop"})
-
-
 async def run_bot() -> None:
-    """Run the bot with proper signal handling for clean shutdown.
-
-    Week 3 refactor: AIBackend + BotPort protocols introduced.
-    AppContainer injected via app.bot_data[CONTAINER_KEY] (DI).
-    Handlers access services via _get_container(context).
-    """
+    """Run the Telegram client against the ``/v1`` API with clean shutdown."""
     # Explicit fail-fast (moved out of the old import-time config): validate
     # TELEGRAM ALLOWED_CHAT_IDS before building/polling the app.
     load_telegram_config()
@@ -378,133 +493,64 @@ async def run_bot() -> None:
     # allow-list check has one source of truth (item 5).
     app.bot_data[GATE_KEY] = TelegramGate(ALLOWED_CHAT_IDS)
 
-    await app.initialize()
-    await app.start()
+    start_time = time.time()
+    exit_code = [0]
+    stop_event = asyncio.Event()
+    app.bot_data["stop_event"] = stop_event
+    app.bot_data["exit_code"] = exit_code
 
-    # ── Single-process guard (Phase 7 / G8, R-RES-02) ──
-    # Acquire BEFORE building the core, because constructing the SessionStore is
-    # the first touch of sessions.json. A second process (bot.py + api_main.py)
-    # gets a clean ``session_store_locked`` failure instead of corrupting state.
-    guard = SingleProcessGuard(API_LOCK_PATH)
-    try:
-        guard.acquire()
-    except SessionStoreLockedError as exc:
-        logger.critical(
-            str(exc),
-            extra={"event": "session_store_locked", "lock_path": API_LOCK_PATH},
-        )
-        await app.stop()
-        await app.shutdown()
-        raise SystemExit(1) from None
+    def _request_restart() -> None:
+        request_restart(app.bot_data)
 
-    # ── Build the shared, frontend-agnostic core graph ──
-    # Composition root extracted to services/composition.py (Fase A): a second
-    # frontend (Flet) reuses this EXACT wiring. start_time now lives in
-    # CoreStack so both frontends share uptime semantics.
-    core = build_prompt_stack()
-
-    # ── Embedded HTTP/SSE API on the SAME loop (Phase 7 / O12, R-RES-01) ──
-    # OFF by default; when enabled, uvicorn runs as a task next to PTB.
-    api_task = _start_api(core)
-
-    # ── Permission UI wiring (Phase 4) ──
-    # The router only exists in server mode. With OPENCODE_BACKEND=cli it is
-    # None, so no presenter is registered and a stale button click answers
-    # "Ya fue resuelto" (nothing can be pending).
-    if core.permission_router is not None:
-        core.permission_router.add_presenter(TelegramPermissionPresenter(app.bot, ALLOWED_CHAT_IDS))
-        logger.info(
-            "Telegram permission presenter registered",
-            extra={
-                "event": "permission_presenter_registered",
-                "backend": core.backend,
-                "chats": len(ALLOWED_CHAT_IDS),
-            },
-        )
-    else:
-        logger.info(
-            "Permission presenter skipped (backend=%s)",
-            core.backend,
-            extra={"event": "permission_presenter_skipped", "backend": core.backend},
-        )
-
-    # ── Telegram-specific adapters + DI payload ──
-    # Only the PTB transport pieces stay here; the provider registration and
-    # the SessionStore/PromptService wiring moved into build_prompt_stack().
     bot_port = TelegramAdapter(app.bot)
     message_sender = MessageSender(bot_port, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
 
-    # ── Per-chat gateway factory (P2) ───────────────────────────────
-    # The ONLY adapter that knows the core: handlers depend on the GatewayClient
-    # seam (DIP), so a second frontend reuses the contract without touching the
-    # handlers. Imported lazily so importing ``bot`` (API off) never pulls the
-    # DTO/api module chain into the boot path.
-    from frontends.telegram.keys import telegram_key
-    from gateway.in_process import InProcessGateway
+    import httpx
 
-    def _request_restart() -> None:
-        """Signal the shared shutdown loop to exit with code 42 (``/update``)."""
-        app.bot_data["exit_code"][0] = 42
-        app.bot_data["stop_event"].set()
+    from frontends.telegram.token_store import ChatTokenStore
 
-    def gateway_for(chat_id: int) -> InProcessGateway:
-        return InProcessGateway(
-            core,
-            telegram_key(chat_id),
-            connectivity_probe=bot_port,
-            update_trigger=_request_restart,
-        )
-
-    container = AppContainer(
-        gateway_for=gateway_for,
+    client = httpx.AsyncClient(
+        base_url=API_BASE_URL,
+        timeout=httpx.Timeout(30, read=None),
+    )
+    token_store = ChatTokenStore()
+    container, pipelines = build_bot_runtime(
+        client=client,
+        app=app,
         message_sender=message_sender,
         bot_port=bot_port,
-        start_time=core.start_time,
+        token_store=token_store,
+        request_restart=_request_restart,
         allowed_chat_ids=ALLOWED_CHAT_IDS,
-        default_model=DEFAULT_MODEL,
+        start_time=start_time,
     )
     app.bot_data[CONTAINER_KEY] = container
-    app.bot_data["gateway_for"] = gateway_for
-    logger.info(
-        "Service layer initialized (SessionStore + MessageSender + PromptService + AppContainer)"
-    )
+    app.bot_data["gateway_for"] = container.gateway_for
 
-    # ── Server lifecycle (Phase 6) ──────────────────────────────────
-    # Server mode: probe/adopt or spawn `opencode serve` and wait until it is
-    # healthy BEFORE polling. A missing password raises
-    # OpenCodeServerConfigError here, so the bot fails fast instead of
-    # accepting updates whose every prompt would fail. The supervisor task
-    # keeps the server alive for the whole bot lifetime.
-    #
-    # CLI mode (core.server_manager is None) skips straight to polling.
+    try:
+        await wait_for_api(client)
+    except ApiUnavailableError:
+        await client.aclose()
+        raise SystemExit(1) from None
+
+    await app.initialize()
+    await app.start()
+
     assert app.updater is not None
     updater = app.updater
 
-    async def start_polling() -> None:
-        await updater.start_polling()
-
-    async def _shutdown_after_startup_failure() -> None:
-        await app.stop()
-        await app.shutdown()
-
-    # Catches the BASE error (config + unavailable): a failed spawn/port must
-    # also release the Bot API resources and exit 1 without a raw traceback.
-    # The log-event mapping lives in ``server_lifecycle`` so it is unit-testable
-    # without importing this PTB entry point.
-    server_supervisor = await start_server_or_exit(
-        core.server_manager,
-        start_polling=start_polling,
-        shutdown=_shutdown_after_startup_failure,
-        on_error=log_startup_failure,
-    )
-
-    # ── Shared shutdown event + exit code ───────────────────────────
-    # exit_code is a list for mutability (handlers need to set it)
-    # exit_code=0 → normal shutdown, exit_code=42 → /update restart
-    stop_event = asyncio.Event()
-    exit_code = [0]
-    app.bot_data["stop_event"] = stop_event
-    app.bot_data["exit_code"] = exit_code
+    pump_tasks = {
+        chat_id: asyncio.create_task(
+            pipeline.pump.run(),
+            name=f"telegram_event_pump:{chat_id}",
+        )
+        for chat_id, pipeline in pipelines.items()
+    }
+    if pipelines:
+        logger.info(
+            "Telegram SSE pipelines started",
+            extra={"event": "telegram_pipelines_started", "chats": len(pipelines)},
+        )
 
     # ── Background connectivity monitor (asyncio task, no extra deps) ──
     connectivity_task = asyncio.create_task(
@@ -513,33 +559,7 @@ async def run_bot() -> None:
     )
     logger.info("Connectivity monitor started (check interval: 30s)")
 
-    logger.info("Discovering existing OpenCode sessions...")
-    discovered = await core.session_service.list_discovered()
-    logger.info("Found %d existing OpenCode sessions", len(discovered))
-    for session in discovered[:5]:
-        logger.info(
-            "  %s | %s | %s", session.id, session.title[:50], session.updated
-        )
-
-    if EXPLORE_DB:
-        logger.info("Exploring OpenCode DB schema...")
-        try:
-            schema = await core.session_service.explore_schema()
-            logger.info(f"OpenCode DB tables: {list(schema)}")
-            for table_name, columns in schema.items():
-                logger.info(f"  {table_name}: {', '.join(columns)}")
-        except Exception as e:
-            logger.warning(
-                "DB schema exploration failed",
-                extra={
-                    "event": "db_schema_explore_error",
-                    "error_type": type(e).__name__,
-                },
-                exc_info=True,
-            )
-    else:
-        logger.info("DB schema exploration skipped (set EXPLORE_DB=1 to enable)")
-
+    await updater.start_polling()
     logger.info("Bot is running. Press Ctrl+C to stop.")
 
     # ── Startup notification to all allowed chats ──────────────────────
@@ -580,24 +600,23 @@ async def run_bot() -> None:
     # correct, it is not an error.
     with contextlib.suppress(asyncio.CancelledError):
         await connectivity_task
-    assert app.updater is not None
-    await app.updater.stop()
-    # Stop the embedded API after PTB stops accepting updates and before the
-    # engine is torn down (Phase 7 / R-RES-01).
-    await _stop_api(api_task)
-    # Cancel the supervisor and stop only the server this bot spawned; an
-    # adopted instance is left running on purpose.
-    await stop_server_lifecycle(core.server_manager, server_supervisor)
+    for pipeline in pipelines.values():
+        pipeline.pump.stop()
+    for task in pump_tasks.values():
+        task.cancel()
+    for task in pump_tasks.values():
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    await updater.stop()
     await app.stop()
     await app.shutdown()
-    # Release the single-process guard on clean exit (Phase 7 / R-RES-02).
-    guard.release()
+    await client.aclose()
     logger.info(
         "Bot stopped",
         extra={
             "event": "bot_stop",
             "exit_code": exit_code[0],
-            "uptime_s": round(time.time() - core.start_time, 2),
+            "uptime_s": round(time.time() - start_time, 2),
         },
     )
     sys.exit(exit_code[0])
@@ -606,6 +625,6 @@ async def run_bot() -> None:
 if __name__ == "__main__":
     # G11: ``nest_asyncio`` is NOT required. This entry point drives PTB via
     # ``initialize``/``start``/``updater.start_polling`` (never PTB's
-    # ``run_polling`` convenience, the only place that nests loops), so a single
-    # clean loop shared with uvicorn is enough. See tests/api/test_single_loop_covives.py.
+    # ``run_polling`` convenience, the only place that nests loops), so one
+    # clean asyncio loop is enough.
     asyncio.run(run_bot())
