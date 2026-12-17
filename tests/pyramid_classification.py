@@ -16,14 +16,16 @@ from __future__ import annotations
 # tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows),
 # Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests), Phase 2 task 6.1
 # (characterization dedupe: 4 component tests removed from session_routing,
-# covered by test_session_service/test_session_commands) and telegram-as-api-client
-# Phase 1 tasks 1.1-1.4 (chat token identity, admin endpoints, CLI + ChatTokenStore):
-# unit=902, component=464, integration=415, architecture=45, static=39, e2e=4
-# (B=1781, G=84, E=4, T=1869).
+# covered by test_session_service/test_session_commands), telegram-as-api-client
+# Phase 1 tasks 1.1-1.4 (chat token identity, admin endpoints, CLI + ChatTokenStore)
+# and Phase 2 tasks 2.1-2.4 (extras DTOs/routes, additive prompt copy,
+# SessionConvIndex registration):
+# unit=908, component=469, integration=448, architecture=45, static=39, e2e=4
+# (B=1825, G=84, E=4, T=1913).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 902,
-    'component': 464,
-    'integration': 415,
+    'unit': 908,
+    'component': 469,
+    'integration': 448,
     'architecture': 45,
     'static': 39,
     'e2e': 4,
@@ -69,6 +71,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/api/test_router_service_map.py': 'static',
     'tests/api/test_routes_auth.py': 'integration',
     'tests/api/test_routes_conversations.py': 'integration',
+    'tests/api/test_routes_extras.py': 'integration',
     'tests/api/test_routes_models.py': 'integration',
     'tests/api/test_routes_permissions.py': 'integration',
     'tests/api/test_routes_prompts.py': 'integration',

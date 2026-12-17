@@ -79,12 +79,15 @@ async def create_session(
     body: SessionCreateRequest,
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
+    index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
 ) -> SessionInfoOut:
     """Create a named session and activate it."""
     if body.name is None:
         raise ApiError(422, "invalid_request", "validation", "session name is required")
     _require_valid_session_name(body.name)
     session = await core.session_service.create(identity.cid, body.name)
+    if session.real_id:
+        index.register(session.real_id, identity.cid)
     return SessionInfoOut.from_core(session)
 
 
@@ -104,9 +107,12 @@ async def switch_session(
     name: str,
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
+    index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
 ) -> SessionInfoOut:
     """Switch the active session to ``name``."""
     session = await core.session_service.switch(identity.cid, name)
+    if session.real_id:
+        index.register(session.real_id, identity.cid)
     return SessionInfoOut.from_core(session)
 
 

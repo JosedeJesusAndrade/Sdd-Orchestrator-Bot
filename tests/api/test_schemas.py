@@ -16,15 +16,36 @@ from api.schemas import (
     DirectoryListingOut,
     ErrorDetail,
     ErrorEnvelope,
+    HealthSnapshotOut,
     MessageOut,
     MessagePartOut,
+    ProjectEntryOut,
+    ProjectsSnapshotOut,
+    PromptSubmitRequest,
+    PullRequestBranchNameOut,
+    PullRequestOutcomeOut,
+    ResetActiveOut,
+    ResolveResultOut,
     StatusSnapshotOut,
+    TranscriptionOut,
+    WorkdirProjectErrorOut,
     epoch_to_dt,
     epoch_to_iso_utc,
 )
 from services.agent_sessions import ConversationSummary, Message, MessagePart
+from services.health_service import HealthSnapshot
 from services.status_service import StatusSnapshot
 from services.workdir_contract import DirectoryEntry, DirectoryListing
+from services.workdir_service import (
+    AmbiguousWorkdirError,
+    ProjectEntry,
+    ProjectsSnapshot,
+    ResolveResult,
+    WorkdirNoProjectsError,
+    WorkdirNotFoundError,
+    WorkdirPermissionDeniedError,
+    WorkdirRootNotFoundError,
+)
 
 
 def _is_iso_utc(value: str) -> bool:
@@ -207,3 +228,144 @@ def test_conversation_summary_millisecond_epochs_do_not_raise() -> None:
 def test_epoch_to_dt_bad_value_falls_back_instead_of_raising() -> None:
     assert epoch_to_dt(10**30) == datetime(1970, 1, 1, tzinfo=UTC)
     assert _is_iso_utc(epoch_to_iso_utc(10**30))
+
+
+# ── Extras DTOs + additive prompt copy fields ──────────────────────────
+
+
+def test_prompt_submit_request_copy_fields_default_to_none() -> None:
+    legacy = PromptSubmitRequest(text="hi")
+    assert legacy.source_label is None
+    assert legacy.strings is None
+
+    enriched = PromptSubmitRequest(
+        text="hi", source_label="Telegram", strings={"cancelled": "cancelado"}
+    )
+    assert enriched.source_label == "Telegram"
+    assert enriched.strings == {"cancelled": "cancelado"}
+
+
+def test_extras_scalar_dtos_serialize() -> None:
+    assert TranscriptionOut(text=None).model_dump() == {"text": None}
+    assert PullRequestBranchNameOut(branch_name="feature/x-1").model_dump() == {
+        "branch_name": "feature/x-1"
+    }
+    assert ResetActiveOut(name="default").model_dump() == {"name": "default"}
+
+    outcome = PullRequestOutcomeOut(
+        created=True,
+        title="T",
+        url="https://github.com/a/b/pull/1",
+        output="ok",
+        branch_name="feature/t-1234",
+    )
+    payload = outcome.model_dump()
+    assert payload["created"] is True
+    assert payload["nothing_to_commit"] is False
+    assert payload["error_stage"] is None
+    assert payload["error_detail"] == ""
+
+
+def test_projects_snapshot_out_maps_entries_and_paths() -> None:
+    entry = ProjectEntry(name="Alpha Project", alias="alpha", path=Path("/work/alpha"))
+    snapshot = ProjectsSnapshot(root=Path("/work"), current=Path("/work/alpha"), entries=(entry,))
+
+    out = ProjectsSnapshotOut.from_core(snapshot)
+
+    payload = out.model_dump()
+    assert payload == {
+        "root": str(Path("/work")),
+        "current": str(Path("/work/alpha")),
+        "entries": [
+            {
+                "name": "Alpha Project",
+                "alias": "alpha",
+                "path": str(Path("/work/alpha")),
+                "is_current": False,
+            }
+        ],
+        "error": None,
+    }
+
+
+def test_projects_snapshot_out_discriminates_error_kinds() -> None:
+    missing = ProjectsSnapshot(
+        root=Path("/missing"),
+        current=Path("/missing"),
+        entries=(),
+        error=WorkdirRootNotFoundError(Path("/missing")),
+    )
+    missing_payload = ProjectsSnapshotOut.from_core(missing).model_dump()
+    assert missing_payload["error"] == {
+        "kind": "root_not_found",
+        "root": str(Path("/missing")),
+        "query": None,
+        "candidates": [],
+    }
+
+    denied = ProjectsSnapshot(
+        root=Path("/work"), current=Path("/work"), entries=(), error=WorkdirPermissionDeniedError()
+    )
+    assert ProjectsSnapshotOut.from_core(denied).error == WorkdirProjectErrorOut(
+        kind="permission_denied"
+    )
+
+    empty = ProjectsSnapshot(
+        root=Path("/work"), current=Path("/work"), entries=(), error=WorkdirNoProjectsError()
+    )
+    assert ProjectsSnapshotOut.from_core(empty).error == WorkdirProjectErrorOut(
+        kind="no_projects"
+    )
+
+
+def test_resolve_result_out_maps_success_and_discriminated_errors() -> None:
+    entry = ProjectEntry(
+        name="beta", alias="beta", path=Path("/work/beta"), is_current=True
+    )
+    ok = ResolveResultOut.from_core(ResolveResult(query="beta", entry=entry))
+    assert ok.found is True
+    assert ok.entry == ProjectEntryOut(
+        name="beta", alias="beta", path=str(Path("/work/beta")), is_current=True
+    )
+    assert ok.error is None
+
+    ambiguous = ResolveResultOut.from_core(
+        ResolveResult(query="alpha-", error=AmbiguousWorkdirError(("alpha-one", "alpha-two")))
+    ).model_dump()
+    assert ambiguous["found"] is False
+    assert ambiguous["entry"] is None
+    assert ambiguous["candidates"] == ["alpha-one", "alpha-two"]
+    assert ambiguous["error"] == {
+        "kind": "ambiguous",
+        "root": None,
+        "query": None,
+        "candidates": ["alpha-one", "alpha-two"],
+    }
+
+    not_found = ResolveResultOut.from_core(
+        ResolveResult(query="zzz", error=WorkdirNotFoundError("zzz"))
+    )
+    assert not_found.error == WorkdirProjectErrorOut(kind="not_found", query="zzz")
+
+
+def test_health_snapshot_out_uses_existing_contract() -> None:
+    core = HealthSnapshot(
+        version="1.2.3",
+        uptime_seconds=10,
+        python="3.13",
+        connected=None,
+        bot_user="?",
+        oc_session_count=2,
+        workdir="/work",
+        model="deepseek/deepseek-flash",
+    )
+    assert HealthSnapshotOut.from_core(core).model_dump() == {
+        "version": "1.2.3",
+        "uptime_seconds": 10,
+        "python": "3.13",
+        "connected": None,
+        "bot_user": "?",
+        "oc_session_count": 2,
+        "workdir": "/work",
+        "model": "deepseek/deepseek-flash",
+    }

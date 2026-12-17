@@ -35,6 +35,14 @@ ALLOWED_SERVICES: dict[str, set[str]] = {
     "settings.py": {"settings_service"},
     # Identity migration: 1:1 transport of ``migrate_identity`` over the store.
     "identity.py": {"session_store"},
+    # Core-backed Telegram extras: one thin transport per existing service.
+    "extras.py": {
+        "transcription_service",
+        "pull_request_service",
+        "session_store",
+        "workdir_service",
+        "health_service",
+    },
     # Phase 8 observability routers (transport-only; helpers take the core).
     "health.py": set(),
     # /metrics pulls the active-turn gauge via the ActiveTurnsSource port.

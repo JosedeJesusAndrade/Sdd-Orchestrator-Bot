@@ -71,7 +71,10 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             temp_path = tmp.name
         await file.download_to_drive(temp_path)
 
-        text = await extras.transcribe(temp_path)
+        assert temp_path is not None
+        with open(temp_path, "rb") as audio_file:
+            audio_bytes = audio_file.read()
+        text = await extras.transcribe(audio_bytes, "audio.ogg")
 
         if not text:
             await progress_msg.edit_text(

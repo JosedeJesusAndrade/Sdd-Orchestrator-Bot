@@ -25,6 +25,7 @@ from api.permission_presenter import ApiPermissionPresenter, SessionConvIndex
 from api.routers.admin_tokens import router as admin_tokens_router
 from api.routers.conversations import router as conversations_router
 from api.routers.events import router as events_router
+from api.routers.extras import router as extras_router
 from api.routers.health import router as health_router
 from api.routers.identity import router as identity_router
 from api.routers.metrics import router as metrics_router
@@ -137,6 +138,7 @@ def create_app(
     app.add_middleware(RequestContextMiddleware, metrics=registry)
     app.include_router(pairing_router, prefix="/v1")
     app.include_router(admin_tokens_router, prefix="/v1")
+    app.include_router(extras_router, prefix="/v1")
     app.include_router(events_router, prefix="/v1")
     app.include_router(health_router, prefix="/v1")
     app.include_router(conversations_router, prefix="/v1")

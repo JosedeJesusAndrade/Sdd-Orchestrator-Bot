@@ -1,11 +1,10 @@
-"""Telegram-only extras served by the in-process adapter (R-TG-03).
+"""Telegram extras Protocol (R-TG-03).
 
-A handful of Telegram capabilities have NO ``/v1`` endpoint: voice
-transcription, ``/pr``, ``/update``, the ``/new`` session reset, the health
-connectivity probe and the project (``/wdir``) presets. Rather than inventing
-HTTP routes, they live here as a frontend-specific Protocol implemented ONLY by
-:class:`gateway.in_process.InProcessGateway`; ``HttpGateway`` answers
-``GatewayUnsupportedError``.
+Core-backed extras (voice transcription, ``/pr``, ``/new`` reset, health
+snapshot and ``/wdir`` presets) are exposed under ``/v1``; local-only operations
+(``/update``) stay in-process. Handlers depend on this Protocol, never on a
+concrete adapter. Audio travels as bytes (upload) rather than a shared local
+path; ``new_branch_name`` is async so an HTTP adapter can request it remotely.
 
 This module is intentionally dependency-light (stdlib + typing) so a handler may
 import it at runtime without dragging in ``api``/``services``: the ``dto`` hints
@@ -43,9 +42,11 @@ class PullRequestOutcome:
 class TelegramExtras(Protocol):
     """Capabilities exclusive to the Telegram in-process adapter."""
 
-    async def transcribe(self, audio_path: str) -> str | None: ...
+    async def transcribe(
+        self, audio: bytes, filename: str = "audio.ogg"
+    ) -> str | None: ...
 
-    def new_branch_name(self, title: str) -> str: ...
+    async def new_branch_name(self, title: str) -> str: ...
 
     async def create_pull_request(
         self, title: str, branch_name: str | None = None

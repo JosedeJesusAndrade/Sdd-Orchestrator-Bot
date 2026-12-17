@@ -17,8 +17,12 @@ imported for typing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
+import tempfile
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from core_config import DEFAULT_SESSION_NAME
@@ -548,15 +552,26 @@ class InProcessGateway:
         del client_id
         raise GatewayUnsupportedError("revoke", code="unsupported", kind="capability")
 
-    # -- TelegramExtras (NOT part of /v1) ----------------------------------
+    # -- TelegramExtras ----------------------------------------------------
 
-    async def transcribe(self, audio_path: str) -> str | None:
-        result = await self._core.transcription_service.transcribe(
-            audio_path, key=self._cid
-        )
-        return result
+    async def transcribe(
+        self, audio: bytes, filename: str = "audio.ogg"
+    ) -> str | None:
+        suffix = Path(filename).suffix
+        if not suffix or len(suffix) > 10 or not suffix[1:].isalnum():
+            suffix = ".ogg"
+        fd, temp_path = tempfile.mkstemp(prefix="inproc_audio_", suffix=suffix)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(audio)
+            return await self._core.transcription_service.transcribe(
+                temp_path, key=self._cid
+            )
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_path)
 
-    def new_branch_name(self, title: str) -> str:
+    async def new_branch_name(self, title: str) -> str:
         return str(self._core.pull_request_service.new_branch_name(title))
 
     async def create_pull_request(
@@ -581,7 +596,7 @@ class InProcessGateway:
             title=result.title,
             url=result.url,
             output=result.output,
-            branch_name=branch_name,
+            branch_name=result.branch,
         )
 
     async def trigger_update(self) -> None:

@@ -108,23 +108,57 @@ async def _resolve_session_name(
     return DEFAULT_SESSION_NAME
 
 
+async def _session_real_id(
+    core: CoreStack, conversation_id: ConversationKey, session_name: str
+) -> str | None:
+    """Look up the resolved session's ``real_id`` before submit (best effort)."""
+    store = getattr(core, "session_store", None)
+    if store is None:
+        return None
+    getter = getattr(store, "get_session", None)
+    if callable(getter):
+        try:
+            info = await getter(conversation_id, session_name)
+        except Exception:
+            info = None
+        real_id = getattr(info, "real_id", None)
+        if isinstance(real_id, str) and real_id:
+            return real_id
+    active_getter = getattr(store, "get_active_session", None)
+    if callable(active_getter):
+        try:
+            active = await active_getter(conversation_id)
+        except Exception:
+            return None
+        real_id = getattr(active, "real_id", None)
+        if isinstance(real_id, str) and real_id:
+            return real_id
+    return None
+
+
 async def _resolve_submit_target(
     core: CoreStack, conversation_id: ConversationKey, requested: str | None
-) -> str:
+) -> tuple[str, str | None]:
     """Resolve the SUBMIT target through the single-owner service policy (F-P1).
 
     ``SessionService.resolve_or_active`` is the only place that decides
     handle vs ``ses_`` vs active. An unknown provided target raises a 404 and a
     blank one a 422 instead of silently running the turn on the active session.
-    The returned name is the CANONICAL handle used for the view/202/SSE.
+    Returns the CANONICAL handle used for the view/202/SSE plus its known
+    ``real_id`` so the permission index can be seeded BEFORE submit starts.
     """
     service = getattr(core, "session_service", None)
     resolver = getattr(service, "resolve_or_active", None)
     if resolver is not None:
         session = await resolver(conversation_id, requested)
-        return str(session.name)
+        real_id = getattr(session, "real_id", None)
+        return (
+            str(session.name),
+            real_id if isinstance(real_id, str) and real_id else None,
+        )
     # Minimal fakes without a session service keep the compat behavior.
-    return await _resolve_session_name(core, conversation_id, requested)
+    name = await _resolve_session_name(core, conversation_id, requested)
+    return name, await _session_real_id(core, conversation_id, name)
 
 
 @router.post("/prompts", response_model=PromptSubmitResponse, status_code=202)
@@ -138,7 +172,11 @@ async def submit_prompt(
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
 ) -> PromptSubmitResponse:
     """Accept a prompt as a background turn (``202``) or report ``409 busy``."""
-    session_name = await _resolve_submit_target(core, identity.cid, body.session)
+    session_name, real_id = await _resolve_submit_target(core, identity.cid, body.session)
+    # Seed ownership BEFORE submit so a permission emitted from the background
+    # turn (execute starts inside submit) already routes to this conversation.
+    if real_id is not None:
+        index.register(real_id, identity.cid)
     if body.client_msg_id is not None:
         cached = idempotency.get(identity.cid, body.client_msg_id)
         if cached is not None:
@@ -153,7 +191,13 @@ async def submit_prompt(
     # ``create_app`` always installs the broker (O14); there is no orphan sink.
     sink = broker.sink_for(str(identity.cid))
     view = ApiChatView(
-        identity.cid, turn_id, sink, session_name=session_name, metrics=metrics
+        identity.cid,
+        turn_id,
+        sink,
+        session_name=session_name,
+        metrics=metrics,
+        source_label=body.source_label,
+        strings=body.strings,
     )
     result = await core.prompt_service.submit(
         identity.cid,

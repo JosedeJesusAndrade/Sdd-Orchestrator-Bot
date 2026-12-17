@@ -27,6 +27,7 @@ the core seam and the transport-only sink.
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 
 from api.metrics import MetricsRegistry
 from api.sse import ConversationEventSink
@@ -66,6 +67,44 @@ API_STRINGS = CoreStrings(
 )
 
 
+def _resolve_strings(
+    strings: CoreStrings | Mapping[str, str] | None,
+) -> CoreStrings:
+    """Build the active copy bundle from optional overrides (neutral defaults)."""
+    if strings is None:
+        return API_STRINGS
+    if isinstance(strings, CoreStrings):
+        return strings
+    overrides = dict(strings)
+    if not overrides:
+        return API_STRINGS
+    return CoreStrings(
+        processing=overrides.get("processing", API_STRINGS.processing),
+        processing_elapsed=overrides.get(
+            "processing_elapsed", API_STRINGS.processing_elapsed
+        ),
+        cancelled=overrides.get("cancelled", API_STRINGS.cancelled),
+        completed=overrides.get("completed", API_STRINGS.completed),
+        completed_no_output=overrides.get(
+            "completed_no_output", API_STRINGS.completed_no_output
+        ),
+        error=overrides.get("error", API_STRINGS.error),
+        error_code=overrides.get("error_code", API_STRINGS.error_code),
+        error_code_no_output=overrides.get(
+            "error_code_no_output", API_STRINGS.error_code_no_output
+        ),
+        delivery_failed=overrides.get("delivery_failed", API_STRINGS.delivery_failed),
+        permission_not_accepted=overrides.get(
+            "permission_not_accepted", API_STRINGS.permission_not_accepted
+        ),
+        permission_not_accepted_notice=overrides.get(
+            "permission_not_accepted_notice",
+            API_STRINGS.permission_not_accepted_notice,
+        ),
+        new_session=overrides.get("new_session", API_STRINGS.new_session),
+    )
+
+
 class ApiChatView:
     """A ``ChatView`` that writes turn events to the conversation sink."""
 
@@ -81,6 +120,8 @@ class ApiChatView:
         session_id: str | None = None,
         session_name: str | None = None,
         metrics: MetricsRegistry | None = None,
+        source_label: str | None = None,
+        strings: CoreStrings | Mapping[str, str] | None = None,
     ) -> None:
         self.conversation = conversation
         self.turn_id = turn_id
@@ -89,6 +130,9 @@ class ApiChatView:
         self._sink = sink
         self._metrics = metrics
         self._started_at: float | None = None
+        if source_label is not None:
+            self.source_label = source_label
+        self.strings = _resolve_strings(strings)
 
     async def send(self, text: str) -> bool:
         """Buffer ``text`` as a discrete ``turn.text`` event (G4)."""

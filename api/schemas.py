@@ -41,6 +41,17 @@ from services.settings_service import ChatSettings as CoreChatSettings
 from services.status_service import StatusSnapshot as CoreStatusSnapshot
 from services.workdir_contract import DirectoryEntry as CoreDirectoryEntry
 from services.workdir_contract import DirectoryListing as CoreDirectoryListing
+from services.workdir_service import AmbiguousWorkdirError as CoreAmbiguousWorkdirError
+from services.workdir_service import ProjectEntry as CoreProjectEntry
+from services.workdir_service import ProjectsSnapshot as CoreProjectsSnapshot
+from services.workdir_service import ResolveResult as CoreResolveResult
+from services.workdir_service import WorkdirError as CoreWorkdirError
+from services.workdir_service import WorkdirNoProjectsError as CoreWorkdirNoProjectsError
+from services.workdir_service import WorkdirNotFoundError as CoreWorkdirNotFoundError
+from services.workdir_service import (
+    WorkdirPermissionDeniedError as CoreWorkdirPermissionDeniedError,
+)
+from services.workdir_service import WorkdirRootNotFoundError as CoreWorkdirRootNotFoundError
 
 Reply = Literal["once", "always", "reject"]
 
@@ -538,6 +549,131 @@ class DirectoryListingOut(_ApiModel):
         )
 
 
+# ── Extras (core-backed Telegram capabilities) ─────────────────────────
+
+
+class TranscriptionOut(_ApiModel):
+    """Result of ``POST /v1/transcriptions`` (``None`` when unavailable)."""
+
+    text: str | None
+
+
+class PullRequestBranchNameRequest(_ApiModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class PullRequestBranchNameOut(_ApiModel):
+    branch_name: str
+
+
+class PullRequestCreateRequest(_ApiModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    branch_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+
+
+class PullRequestOutcomeOut(_ApiModel):
+    """A frontend-neutral ``/pr`` outcome (mirrors ``PullRequestOutcome``)."""
+
+    created: bool = False
+    nothing_to_commit: bool = False
+    title: str = ""
+    url: str | None = None
+    output: str = ""
+    branch_name: str | None = None
+    error_stage: str | None = None
+    error_detail: str = ""
+
+
+class ResetActiveOut(_ApiModel):
+    """Result of ``POST /v1/sessions/active/reset`` (active session name)."""
+
+    name: str
+
+
+class ProjectEntryOut(_ApiModel):
+    name: str
+    alias: str
+    path: str
+    is_current: bool
+
+    @classmethod
+    def from_core(cls, entry: CoreProjectEntry) -> ProjectEntryOut:
+        return cls(
+            name=entry.name,
+            alias=entry.alias,
+            path=str(entry.path),
+            is_current=entry.is_current,
+        )
+
+
+class WorkdirProjectErrorOut(_ApiModel):
+    """Discriminated project-preset error (``kind`` selects the copy)."""
+
+    kind: str
+    root: str | None = None
+    query: str | None = None
+    candidates: list[str] = []
+
+
+def _workdir_project_error_out(
+    error: CoreWorkdirError | None,
+) -> WorkdirProjectErrorOut | None:
+    if error is None:
+        return None
+    if isinstance(error, CoreWorkdirRootNotFoundError):
+        return WorkdirProjectErrorOut(kind="root_not_found", root=str(error.root))
+    if isinstance(error, CoreWorkdirPermissionDeniedError):
+        return WorkdirProjectErrorOut(kind="permission_denied")
+    if isinstance(error, CoreWorkdirNoProjectsError):
+        return WorkdirProjectErrorOut(kind="no_projects")
+    if isinstance(error, CoreAmbiguousWorkdirError):
+        return WorkdirProjectErrorOut(kind="ambiguous", candidates=list(error.candidates))
+    if isinstance(error, CoreWorkdirNotFoundError):
+        return WorkdirProjectErrorOut(kind="not_found", query=error.query)
+    return WorkdirProjectErrorOut(
+        kind="unknown",
+        query=str(error.args[0]) if error.args else None,
+    )
+
+
+class ProjectsSnapshotOut(_ApiModel):
+    root: str
+    current: str
+    entries: list[ProjectEntryOut]
+    error: WorkdirProjectErrorOut | None = None
+
+    @classmethod
+    def from_core(cls, snapshot: CoreProjectsSnapshot) -> ProjectsSnapshotOut:
+        return cls(
+            root=str(snapshot.root),
+            current=str(snapshot.current),
+            entries=[ProjectEntryOut.from_core(entry) for entry in snapshot.entries],
+            error=_workdir_project_error_out(snapshot.error),
+        )
+
+
+class WorkdirProjectsSwitchRequest(_ApiModel):
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class ResolveResultOut(_ApiModel):
+    query: str
+    found: bool = False
+    entry: ProjectEntryOut | None = None
+    candidates: list[str] = []
+    error: WorkdirProjectErrorOut | None = None
+
+    @classmethod
+    def from_core(cls, result: CoreResolveResult) -> ResolveResultOut:
+        return cls(
+            query=result.query,
+            found=result.found,
+            entry=ProjectEntryOut.from_core(result.entry) if result.entry is not None else None,
+            candidates=list(result.candidates),
+            error=_workdir_project_error_out(result.error),
+        )
+
+
 # ── Prompts / turn lifecycle ───────────────────────────────────────────
 
 
@@ -549,6 +685,9 @@ class PromptSubmitRequest(_ApiModel):
     #: Target bot session handle or ``ses_`` id. Omitted -> the active session
     #: (compat, R-API-01). Present but blank after stripping -> 422 (F-P1).
     session: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    #: Optional additive copy overrides (Telegram sends its label/strings).
+    source_label: str | None = None
+    strings: dict[str, str] | None = None
 
 
 class PromptSubmitResponse(_ApiModel):

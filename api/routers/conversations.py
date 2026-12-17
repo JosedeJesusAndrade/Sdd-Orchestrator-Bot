@@ -89,9 +89,12 @@ async def list_messages(
 async def new_conversation(
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
+    index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
 ) -> SessionInfoOut:
     """Create and activate the next ``chat-N`` session (R-CONV-03)."""
     session = await core.session_service.new_chat(identity.cid)
+    if session.real_id:
+        index.register(session.real_id, identity.cid)
     return SessionInfoOut.from_core(session)
 
 

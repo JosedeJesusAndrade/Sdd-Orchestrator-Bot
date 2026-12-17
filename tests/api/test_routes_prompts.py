@@ -9,8 +9,10 @@ from typing import Any, cast
 from fastapi.testclient import TestClient
 
 from api.app import create_app
+from api.chat_view import API_STRINGS
 from api.idempotency import IdempotencyStore
 from api.keys import mint_conversation_key
+from api.permission_presenter import SessionConvIndex
 from api.sse import EventBroker
 from api.tokens import TokenStore
 from services.conversation import ConversationKey
@@ -36,6 +38,7 @@ class FakePromptService:
         self.submit_calls: list[dict[str, Any]] = []
         self.reconcile_calls: list[str] = []
         self.cancel_calls: list[str] = []
+        self.submit_hook: Any = None
 
     async def submit(
         self,
@@ -59,6 +62,8 @@ class FakePromptService:
                 "background": background,
             }
         )
+        if self.submit_hook is not None:
+            self.submit_hook()
         return self.submit_result
 
     async def reconcile(
@@ -100,6 +105,25 @@ def test_submit_returns_202_and_uses_background_submit(tmp_path: Path) -> None:
     assert call["handler"] == "api_prompt"
     assert isinstance(call["gate"], AllowAllGate)
     assert call["view"].source_label == "API"
+    assert call["view"].strings is API_STRINGS
+
+
+def test_submit_passes_optional_copy_fields_to_view(tmp_path: Path) -> None:
+    service = FakePromptService()
+    client, _store, token, _cid = build_client(_core(service), tmp_path)
+    payload = {
+        "text": "hello",
+        "source_label": "\U0001f4f1 Telegram",
+        "strings": {"cancelled": "cancelado", "new_session": "nueva sesi\u00f3n {name}"},
+    }
+    with client:
+        response = client.post("/v1/prompts", json=payload, headers=auth(token))
+    assert response.status_code == 202
+    view = service.submit_calls[0]["view"]
+    assert view.source_label == "\U0001f4f1 Telegram"
+    assert view.strings.cancelled == "cancelado"
+    assert view.strings.new_session == "nueva sesi\u00f3n {name}"
+    assert view.strings.processing == API_STRINGS.processing
 
 
 def test_busy_returns_409_without_queueing(tmp_path: Path) -> None:
@@ -229,7 +253,10 @@ def test_reconcile_targets_the_requested_session(tmp_path: Path) -> None:
 
 
 def _client_with_sessions(
-    tmp_path: Path, service: FakePromptService
+    tmp_path: Path,
+    service: FakePromptService,
+    *,
+    index: SessionConvIndex | None = None,
 ) -> tuple[TestClient, str, ConversationKey, EventBroker]:
     """Build a client whose core exposes a REAL SessionService + SessionStore."""
     settings = make_settings(tmp_path)
@@ -258,7 +285,13 @@ def _client_with_sessions(
         session_store=store,
         session_service=SessionService(store),
     )
-    app = create_app(cast(Any, core), settings, broker=broker, token_store=token_store)
+    app = create_app(
+        cast(Any, core),
+        settings,
+        broker=broker,
+        token_store=token_store,
+        session_conv_index=index,
+    )
     return TestClient(app), token, cid, broker
 
 
@@ -330,3 +363,26 @@ def test_submit_blank_session_returns_422_and_starts_no_turn(tmp_path: Path) -> 
 
     assert response.status_code == 422
     assert service.submit_calls == []
+
+
+def test_submit_registers_resolved_real_id_before_submit(tmp_path: Path) -> None:
+    """Closes the race: permissions emitted inside submit already route home."""
+    service = FakePromptService()
+    index = SessionConvIndex()
+    observed: list[ConversationKey | None] = []
+    service.submit_hook = lambda: observed.append(index.get("ses_live"))
+    client, token, cid, _broker = _client_with_sessions(
+        tmp_path, service, index=index
+    )
+
+    with client:
+        response = client.post(
+            "/v1/prompts",
+            json={"text": "hola", "session": "chat-1"},
+            headers=auth(token),
+        )
+
+    assert response.status_code == 202
+    assert observed == [cid]
+    assert index.get("ses_live") == cid
+    assert service.submit_calls[0]["session"] == "chat-1"

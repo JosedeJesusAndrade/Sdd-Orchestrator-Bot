@@ -40,7 +40,7 @@ async def pr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     extras = cast(TelegramExtras, container.gateway_for(chat_id))
 
     title = " ".join(context.args) if context.args else "Update from Telegram"
-    branch_name = extras.new_branch_name(title)
+    branch_name = await extras.new_branch_name(title)
 
     await sender.send_plain(chat_id, f"📦 Creando PR: *{title[:80]}*...\nRama: `{branch_name}`")
 

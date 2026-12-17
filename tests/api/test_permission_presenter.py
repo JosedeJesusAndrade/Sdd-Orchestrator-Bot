@@ -51,6 +51,20 @@ def test_index_register_get_forget() -> None:
     assert len(index) == 0
 
 
+def test_index_owns_follows_the_latest_registration() -> None:
+    index = SessionConvIndex()
+    other = make_conversation_key("telegram", "222")
+    index.register("ses_tg", _CID)
+    assert index.owns("ses_tg", _CID) is True
+    assert index.owns("ses_tg", other) is False
+
+    index.register("ses_tg", other)
+    assert index.owns("ses_tg", other) is True
+    assert index.owns("ses_tg", _CID) is False
+    index.forget("ses_tg")
+    assert index.owns("ses_tg", other) is False
+
+
 async def test_show_emits_permission_asked_payload() -> None:
     broker = EventBroker()
     index = SessionConvIndex()

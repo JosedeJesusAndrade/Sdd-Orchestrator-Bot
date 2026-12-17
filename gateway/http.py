@@ -433,11 +433,13 @@ class HttpGateway:
     def _unsupported(self, name: str) -> GatewayUnsupportedError:
         return GatewayUnsupportedError(name, code="unsupported", kind="capability")
 
-    async def transcribe(self, audio_path: str) -> str | None:
-        del audio_path
+    async def transcribe(
+        self, audio: bytes, filename: str = "audio.ogg"
+    ) -> str | None:
+        del audio, filename
         raise self._unsupported("transcribe")
 
-    def new_branch_name(self, title: str) -> str:
+    async def new_branch_name(self, title: str) -> str:
         del title
         raise self._unsupported("new_branch_name")
 

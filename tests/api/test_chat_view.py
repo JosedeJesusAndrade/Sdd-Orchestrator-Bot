@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from api.chat_view import API_STRINGS, ApiChatView
 from api.sse import ConversationEventSink
+from services.chat_view import CoreStrings
 from services.conversation import make_conversation_key
 
 _CID = make_conversation_key("api", "dev1")
@@ -15,6 +18,8 @@ def _view(
     session_name: str | None = None,
     turn_id: str = "t-1",
     sink: ConversationEventSink | None = None,
+    source_label: str | None = None,
+    strings: CoreStrings | Mapping[str, str] | None = None,
 ) -> tuple[ConversationEventSink, ApiChatView]:
     resolved = sink if sink is not None else ConversationEventSink(str(_CID))
     return resolved, ApiChatView(
@@ -23,6 +28,8 @@ def _view(
         resolved,
         session_id=session_id,
         session_name=session_name,
+        source_label=source_label,
+        strings=strings,
     )
 
 
@@ -160,3 +167,49 @@ async def test_started_event_carries_turn_and_session() -> None:
     assert started.turn_id == "t-9"
     assert started.session_name == "chat-9"
     assert started.session_id == "ses_9"
+
+
+def test_source_label_and_strings_default_to_neutral_api_copy() -> None:
+    _sink, view = _view()
+    assert view.source_label == "API"
+    assert view.strings is API_STRINGS
+
+
+def test_optional_source_label_and_string_overrides_are_applied() -> None:
+    _sink, view = _view(
+        source_label="\U0001f4f1 Telegram",
+        strings={"cancelled": "cancelado", "new_session": "nueva sesi\u00f3n {name}"},
+    )
+    assert view.source_label == "\U0001f4f1 Telegram"
+    assert view.strings.cancelled == "cancelado"
+    assert view.strings.new_session == "nueva sesi\u00f3n {name}"
+    # Missing keys fall back to the neutral API copy.
+    assert view.strings.processing == API_STRINGS.processing
+    assert view.strings is not API_STRINGS
+
+
+async def test_overridden_cancelled_copy_still_maps_to_turn_cancelled() -> None:
+    sink, view = _view(strings={"cancelled": "cancelado"})
+    handle = await view.start_progress()
+    await handle.error("cancelado")
+    assert sink.terminal is not None
+    assert sink.terminal.type == "turn.cancelled"
+
+
+def test_explicit_core_strings_bundle_is_preserved() -> None:
+    custom = CoreStrings(
+        processing="p",
+        processing_elapsed="p {elapsed}",
+        cancelled="c",
+        completed="ok",
+        completed_no_output="ok",
+        error="e {error}",
+        error_code="ec {code}",
+        error_code_no_output="ec {code}",
+        delivery_failed="df",
+        permission_not_accepted="pna",
+        permission_not_accepted_notice="pnan",
+        new_session="ns {name}",
+    )
+    _sink, view = _view(strings=custom)
+    assert view.strings is custom

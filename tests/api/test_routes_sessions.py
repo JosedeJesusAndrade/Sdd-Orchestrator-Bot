@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from services.conversation import ConversationKey
 from services.session_service import (
@@ -132,7 +132,7 @@ def test_switch_and_delete(tmp_path: Path) -> None:
 
 def test_adopt(tmp_path: Path) -> None:
     core, service = _core()
-    client, _store, token, _cid = build_client(core, tmp_path)
+    client, _store, token, cid = build_client(core, tmp_path)
     with client:
         response = client.post(
             "/v1/sessions/adopt",
@@ -142,3 +142,19 @@ def test_adopt(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["adopted"] is True
     assert service.adopt_calls[0][1:] == ("ses_b", "beta")
+    assert cast(Any, client.app).state.session_conv_index.get("ses_b") == cid
+
+
+def test_create_and_switch_register_session_conversation_index(tmp_path: Path) -> None:
+    core, _service = _core()
+    client, _store, token, cid = build_client(core, tmp_path)
+    with client:
+        created = client.post(
+            "/v1/sessions", json={"name": "chat-3"}, headers=auth(token)
+        )
+        switched = client.post("/v1/sessions/chat-1/switch", headers=auth(token))
+    assert created.status_code == 201
+    assert switched.status_code == 200
+    index = cast(Any, client.app).state.session_conv_index
+    assert index.get("ses_a") == cid
+    assert index.owns("ses_a", cid)

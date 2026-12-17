@@ -74,3 +74,40 @@ def test_admin_gate_allows_loopback_and_rejects_remote() -> None:
     with pytest.raises(ApiError) as excinfo:
         _require_admin(SimpleNamespace(client=SimpleNamespace(host="203.0.113.7")))  # type: ignore[arg-type]
     assert excinfo.value.status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        ("POST", "/v1/transcriptions", None),
+        ("POST", "/v1/pull-requests/branch-name", {"title": "T"}),
+        ("POST", "/v1/pull-requests", {"title": "T"}),
+        ("POST", "/v1/sessions/active/reset", None),
+        ("GET", "/v1/workdir/projects", None),
+        ("POST", "/v1/workdir/projects/switch", {"query": "alpha"}),
+        ("GET", "/v1/health/snapshot", None),
+    ],
+)
+def test_extras_routes_require_bearer_auth(
+    method: str, path: str, payload: dict[str, object] | None, tmp_path: Path
+) -> None:
+    client, _store = _build(tmp_path)
+    with client:
+        response = (
+            client.request(method, path, json=payload)
+            if payload is not None
+            else client.request(method, path)
+        )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+    assert response.json()["error"]["kind"] == "auth"
+
+
+def test_revoked_chat_token_is_401_on_extras(tmp_path: Path) -> None:
+    client, store = _build(tmp_path)
+    token, client_id = store.issue(identity="telegram:12345")
+    store.revoke(client_id)
+    with client:
+        response = client.get("/v1/health/snapshot", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"

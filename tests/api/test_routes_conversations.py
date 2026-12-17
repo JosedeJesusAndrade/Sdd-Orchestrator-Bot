@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi.testclient import TestClient
 
@@ -102,12 +102,15 @@ class FakeConversations:
 
 
 class FakeSessionService:
-    def __init__(self, rename_result: SessionInfo | None = None) -> None:
+    def __init__(
+        self, rename_result: SessionInfo | None = None, *, new_chat_real_id: str | None = None
+    ) -> None:
         self._rename_result = rename_result
+        self._new_chat_real_id = new_chat_real_id
         self.rename_calls: list[tuple[Any, str, str]] = []
 
     async def new_chat(self, cid: ConversationKey) -> SessionInfo:
-        return _session("chat-2", real_id=None)
+        return _session("chat-2", real_id=self._new_chat_real_id)
 
     async def rename(
         self, cid: ConversationKey, real_id: str, title: str
@@ -289,9 +292,28 @@ def test_messages_unknown_handle_is_404(tmp_path: Path) -> None:
 
 def test_open_by_handle_activates(tmp_path: Path) -> None:
     conversations = FakeConversations([_summary()])
-    client, _store, token, _cid = build_client(_core(conversations), tmp_path)
+    client, _store, token, cid = build_client(_core(conversations), tmp_path)
     with client:
         response = client.post("/v1/conversations/chat-1/open", headers=auth(token))
     assert response.status_code == 200
     assert response.json() == {"name": "chat-9"}
     assert conversations.open_calls[0][1:] == ("chat-1", "chat-1")
+    assert cast(Any, client.app).state.session_conv_index.get("ses_a") == cid
+
+
+def test_open_by_real_id_registers_index(tmp_path: Path) -> None:
+    conversations = FakeConversations([_summary()])
+    client, _store, token, cid = build_client(_core(conversations), tmp_path)
+    with client:
+        response = client.post("/v1/conversations/ses_a/open", headers=auth(token))
+    assert response.status_code == 200
+    assert cast(Any, client.app).state.session_conv_index.get("ses_a") == cid
+
+
+def test_new_conversation_registers_returned_real_id(tmp_path: Path) -> None:
+    service = FakeSessionService(new_chat_real_id="ses_new")
+    client, _store, token, cid = build_client(_core(session_service=service), tmp_path)
+    with client:
+        response = client.post("/v1/conversations/new", headers=auth(token))
+    assert response.status_code == 201
+    assert cast(Any, client.app).state.session_conv_index.get("ses_new") == cid
