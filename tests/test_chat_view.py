@@ -9,10 +9,10 @@ formatting/fallback logic).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import weakref
-from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -122,6 +122,8 @@ class FakeProgress:
         self.updates: list[str] = []
         self.finished: list[str] = []
         self.errors: list[str] = []
+        self.finished_event = asyncio.Event()
+        self.errored_event = asyncio.Event()
 
     async def update(self, text: str) -> None:
         self.updates.append(text)
@@ -129,9 +131,11 @@ class FakeProgress:
 
     async def finish(self, text: str) -> None:
         self.finished.append(text)
+        self.finished_event.set()
 
     async def error(self, text: str) -> None:
         self.errors.append(text)
+        self.errored_event.set()
 
 
 class FakeChatView:
@@ -146,6 +150,7 @@ class FakeChatView:
         self.sent: list[str] = []
         self.handles: list[FakeProgress] = []
         self.first_update = asyncio.Event()
+        self.progress_started = asyncio.Event()
 
     async def send(self, text: str) -> bool:
         self.sent.append(text)
@@ -156,21 +161,29 @@ class FakeChatView:
         self.started.append(text)
         handle = FakeProgress(self, text)
         self.handles.append(handle)
+        self.progress_started.set()
         return handle
+
+
+_WAIT_TIMEOUT = 1.0
+_NO_TICK_TIMEOUT = 0.05
+
+
+async def _wait_event(event: asyncio.Event) -> None:
+    await asyncio.wait_for(event.wait(), timeout=_WAIT_TIMEOUT)
+
+
+async def _yield_to_loop() -> None:
+    loop = asyncio.get_running_loop()
+    tick = asyncio.Event()
+    loop.call_soon(tick.set)
+    await tick.wait()
 
 
 async def _execute(service: PromptService, cid: ConversationKey, text: str, view: Any) -> None:
     """Submit through the public active-session pipeline, then execute the turn."""
     submission = await service.submit_active(cid, text, view)
     assert submission.accepted is True
-
-
-async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 2000) -> None:
-    for _ in range(attempts):
-        if predicate():
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("condition was never met")
 
 
 # ── P1a tracer: Telegram text enters via submit_active -> submit ───────
@@ -273,13 +286,12 @@ async def test_cancel_before_execution_calls_error_cancelado() -> None:
     submission = await service.submit(conv(7), "default", "x", view, background=True)
     assert submission.accepted is True
     assert service.cancel(conv(7), "default") is True
-    await _spin_until(
-        lambda: bool(view.handles)
-        and bool(view.handles[0].errors)
-        and service.total_active_turns() == 0
-    )
-
+    await _wait_event(view.progress_started)
     handle = view.handles[0]
+    await _wait_event(handle.errored_event)
+    await _yield_to_loop()
+    assert service.total_active_turns() == 0
+
     assert handle.errors == ["\u23f9\ufe0f Cancelado."]
     assert view.sent == []
 
@@ -299,17 +311,19 @@ async def test_cancel_before_execution_stops_progress_task(monkeypatch) -> None:
     submission = await service.submit(conv(7), "default", "x", view, background=True)
     assert submission.accepted is True
     assert service.cancel(conv(7), "default") is True
-    await _spin_until(
-        lambda: bool(view.handles)
-        and bool(view.handles[0].errors)
-        and service.total_active_turns() == 0
-    )
+    await _wait_event(view.progress_started)
+    handle = view.handles[0]
+    await _wait_event(handle.errored_event)
+    await _yield_to_loop()
+    assert service.total_active_turns() == 0
 
     handle = view.handles[0]
     assert handle.errors == ["\u23f9\ufe0f Cancelado."]
 
-    # If the updater had leaked, it would tick during this window.
-    await asyncio.sleep(0.05)
+    # If the updater had leaked, it would set the update event in this window.
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(view.first_update.wait(), timeout=_NO_TICK_TIMEOUT)
+    assert not view.first_update.is_set(), "no phantom progress ticks after cancel"
     assert handle.updates == [], "no phantom progress ticks after cancel"
 
 
@@ -522,6 +536,8 @@ class _RecordingBackend:
 
     instances: list[_RecordingBackend] = []
     block: bool = False
+    expected: int = 0
+    all_started: asyncio.Event = asyncio.Event()
 
     def __init__(self, **_kwargs: object) -> None:
         self.cancelled = False
@@ -544,6 +560,12 @@ class _RecordingBackend:
     ) -> AIBackendResult:
         self.prompt = prompt
         self.started.set()
+        if (
+            _RecordingBackend.expected > 0
+            and len(_RecordingBackend.instances) == _RecordingBackend.expected
+            and all(b.started.is_set() for b in _RecordingBackend.instances)
+        ):
+            _RecordingBackend.all_started.set()
         await self.release.wait()
         return AIBackendResult(stdout=f"ok:{prompt}", returncode=0)
 
@@ -562,6 +584,8 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
 
     _RecordingBackend.instances = []
     _RecordingBackend.block = True
+    _RecordingBackend.expected = 2
+    _RecordingBackend.all_started = asyncio.Event()
     factory = AIProviderFactory(default_provider="opencode")
     factory.register("opencode", _RecordingBackend)
     service = PromptService(
@@ -580,10 +604,7 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
 
     try:
         # Wait until BOTH conversations have their own started backend in flight.
-        await _spin_until(
-            lambda: len(_RecordingBackend.instances) == 2
-            and all(b.started.is_set() for b in _RecordingBackend.instances)
-        )
+        await _wait_event(_RecordingBackend.all_started)
 
         backend_a = next(b for b in _RecordingBackend.instances if b.prompt == "alpha")
         backend_b = next(b for b in _RecordingBackend.instances if b.prompt == "beta")
@@ -602,9 +623,13 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
         # Let both finish; A is marked cancelled, B completes normally.
         backend_a.release.set()
         backend_b.release.set()
-        await _spin_until(lambda: service.total_active_turns() == 0)
+        await _wait_event(view_a.handles[0].errored_event)
+        await _wait_event(view_b.handles[0].finished_event)
+        await _yield_to_loop()
+        assert service.total_active_turns() == 0
     finally:
         _RecordingBackend.block = False
+        _RecordingBackend.expected = 0
 
     assert view_a.handles[0].errors == ["\u23f9\ufe0f Cancelado."]
     assert view_a.sent == []
@@ -613,7 +638,7 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
 
     _RecordingBackend.instances = []
     del backend_a, backend_b
-    await asyncio.sleep(0)
+    await _yield_to_loop()
     gc.collect()
     assert weak_a() is None, "per-conversation backends must be released"
     assert weak_b() is None, "per-conversation backends must be released"
@@ -635,7 +660,7 @@ async def test_f3_backend_released_after_execution() -> None:
     assert len(_RecordingBackend.instances) == 1
     backend_ref = weakref.ref(_RecordingBackend.instances[0])
     _RecordingBackend.instances = []
-    await asyncio.sleep(0)
+    await _yield_to_loop()
     gc.collect()
     assert backend_ref() is None, "the backend must be released after the prompt"
 

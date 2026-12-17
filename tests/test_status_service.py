@@ -23,6 +23,7 @@ from tests.conversation_keys import conv
 
 _CREATED = "2026-05-19T00:00:00+00:00"
 _LAST_USED = "2026-05-19T01:00:00+00:00"
+_WAIT_TIMEOUT = 1.0
 
 
 class FakeStore:
@@ -86,17 +87,21 @@ class FakeProcess:
         stdout: bytes = b"main\n",
         returncode: int = 0,
         *,
-        delay: float = 0.0,
+        started: asyncio.Event | None = None,
+        release: asyncio.Event | None = None,
     ) -> None:
         self._stdout = stdout
         self.returncode = returncode
-        self._delay = delay
+        self._started = started
+        self._release = release
         self.killed = False
         self.waited = False
 
     async def communicate(self) -> tuple[bytes, bytes]:
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._started is not None:
+            self._started.set()
+        if self._release is not None:
+            await self._release.wait()
         return self._stdout, b""
 
     def kill(self) -> None:
@@ -432,7 +437,7 @@ async def test_git_timeout_degrades_and_logs_without_raising(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("services.status_service.GIT_TIMEOUT_SECONDS", 0.01)
-    slow = FakeProcess(delay=10.0)
+    slow = FakeProcess(release=asyncio.Event())
     fake_spawn, _calls = _spawn(slow)
     monkeypatch.setattr("services.status_service.asyncio.create_subprocess_exec", fake_spawn)
     recording = RecordingLogger()
@@ -449,30 +454,32 @@ async def test_git_timeout_degrades_and_logs_without_raising(
 async def test_slow_git_does_not_block_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A git that takes 0.2 s: the loop must keep scheduling another task.
+    # A git call parked on an event: the loop must keep scheduling other tasks.
     monkeypatch.setattr("services.status_service.GIT_TIMEOUT_SECONDS", 10.0)
-    fake_spawn, _calls = _spawn(FakeProcess(stdout=b"main\n", delay=0.2))
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fake_spawn, _calls = _spawn(
+        FakeProcess(stdout=b"main\n", started=started, release=release)
+    )
     monkeypatch.setattr("services.status_service.asyncio.create_subprocess_exec", fake_spawn)
 
     service = _service(_session(), resolver=FakeResolver("C:/repo"))
 
     ticks: list[int] = []
-    stop = asyncio.Event()
-
-    async def heartbeat() -> None:
-        while not stop.is_set():
-            ticks.append(1)
-            await asyncio.sleep(0.01)
-
-    heartbeat_task = asyncio.create_task(heartbeat())
     snapshot_task = asyncio.create_task(service.snapshot(conv(42)))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=_WAIT_TIMEOUT)
 
-    await asyncio.sleep(0.05)
-    ticks_while_git_pending = len(ticks)
+        async def heartbeat() -> None:
+            ticks.append(1)
 
-    snapshot = await snapshot_task
-    stop.set()
-    await heartbeat_task
+        heartbeat_task = asyncio.create_task(heartbeat())
+        await asyncio.wait_for(heartbeat_task, timeout=_WAIT_TIMEOUT)
+        ticks_while_git_pending = len(ticks)
+    finally:
+        release.set()
+
+    snapshot = await asyncio.wait_for(snapshot_task, timeout=_WAIT_TIMEOUT)
 
     assert ticks_while_git_pending > 0
     assert snapshot.branch == "main"

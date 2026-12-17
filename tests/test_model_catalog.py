@@ -67,7 +67,7 @@ class KeyedStore:
 
 
 class FakeSource:
-    """Source double: counts calls, can delay/raise."""
+    """Source double: counts calls, can block/raise."""
 
     def __init__(
         self,
@@ -75,18 +75,22 @@ class FakeSource:
         options: list[ModelOption] | None = None,
         *,
         error: Exception | None = None,
-        delay: float = 0.0,
+        started: asyncio.Event | None = None,
+        gate: asyncio.Event | None = None,
     ) -> None:
         self.name = name
         self._options = options or []
         self._error = error
-        self._delay = delay
+        self._started = started
+        self._gate = gate
         self.calls = 0
 
     async def fetch(self) -> list[ModelOption]:
         self.calls += 1
-        if self._delay:
-            await asyncio.sleep(self._delay)
+        if self._started is not None:
+            self._started.set()
+        if self._gate is not None:
+            await self._gate.wait()
         if self._error is not None:
             raise self._error
         return list(self._options)
@@ -456,10 +460,22 @@ async def test_store_read_failure_does_not_raise() -> None:
 
 
 async def test_ten_concurrent_lists_share_a_single_fetch() -> None:
-    source = FakeSource("http", [_opt("deepseek/deepseek-flash")], delay=0.01)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    source = FakeSource(
+        "http",
+        [_opt("deepseek/deepseek-flash")],
+        started=started,
+        gate=release,
+    )
     catalog = OpenCodeModelCatalog([source], FakeStore(model="deepseek/deepseek-flash"))
 
-    snapshots = await asyncio.gather(*(catalog.list(conv(1)) for _ in range(10)))
+    tasks = [asyncio.create_task(catalog.list(conv(1))) for _ in range(10)]
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+    finally:
+        release.set()
+    snapshots = await asyncio.wait_for(asyncio.gather(*tasks), timeout=1.0)
 
     assert source.calls == 1
     assert len(snapshots) == 10

@@ -10,6 +10,7 @@ Covers the Phase 2 contract:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -88,13 +89,18 @@ class _Store:
 
 
 class _Handle:
-    def __init__(self) -> None:
+    def __init__(self, view: _View) -> None:
+        self._view = view
         self.updates: list[str] = []
         self.finished: list[str] = []
         self.errors: list[str] = []
+        self.second_update = asyncio.Event()
 
     async def update(self, text: str) -> None:
         self.updates.append(text)
+        self._view.first_update.set()
+        if len(self.updates) >= 2:
+            self.second_update.set()
 
     async def finish(self, text: str) -> None:
         self.finished.append(text)
@@ -109,14 +115,19 @@ class _View:
 
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.first_update = asyncio.Event()
 
     async def send(self, text: str) -> bool:
         self.sent.append(text)
         return True
 
     async def start_progress(self) -> _Handle:
-        self.handle = _Handle()
+        self.handle = _Handle(self)
         return self.handle
+
+
+_WAIT_TIMEOUT = 1.0
+_NO_TICK_TIMEOUT = 0.05
 
 
 class _Backend:
@@ -125,11 +136,11 @@ class _Backend:
         *,
         live: bool,
         result: AIBackendResult,
-        delay: float = 0.1,
+        gate: asyncio.Event | None = None,
     ) -> None:
         self.supports_live_progress = live
         self._result = result
-        self._delay = delay
+        self._gate = gate
         self.received_on_progress: Any = None
 
     async def execute(
@@ -146,7 +157,8 @@ class _Backend:
         self.received_on_progress = on_progress
         if on_progress is not None:
             await on_progress("texto en vivo")
-        await asyncio.sleep(self._delay)
+        if self._gate is not None:
+            await asyncio.wait_for(self._gate.wait(), timeout=_WAIT_TIMEOUT)
         return self._result
 
     def cancel(self) -> None:
@@ -170,13 +182,27 @@ async def test_live_backend_replaces_the_ticker(monkeypatch) -> None:
     import services.prompt_service as prompt_service
 
     monkeypatch.setattr(prompt_service, "PROGRESS_UPDATE_INTERVAL", 0.01)
-    backend = _Backend(live=True, result=AIBackendResult(stdout="listo"))
+    release = asyncio.Event()
+    backend = _Backend(
+        live=True,
+        result=AIBackendResult(stdout="listo"),
+        gate=release,
+    )
     view = _View()
     service = PromptService(
         session_store=_Store(_session(None)), provider_factory=_Factory(backend)
     )
 
-    await _run(service, conv(1), view)
+    run_task = asyncio.create_task(_run(service, conv(1), view))
+    try:
+        await asyncio.wait_for(view.first_update.wait(), timeout=_WAIT_TIMEOUT)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(
+                view.handle.second_update.wait(), timeout=_NO_TICK_TIMEOUT
+            )
+    finally:
+        release.set()
+    await asyncio.wait_for(run_task, timeout=_WAIT_TIMEOUT)
 
     # Only the live callback touched the placeholder: no "(Ns)" ticker.
     assert view.handle.updates == ["texto en vivo"]
@@ -187,8 +213,12 @@ async def test_cli_backend_keeps_the_ticker(monkeypatch) -> None:
     import services.prompt_service as prompt_service
 
     monkeypatch.setattr(prompt_service, "PROGRESS_UPDATE_INTERVAL", 0.01)
-    backend = _Backend(live=False, result=AIBackendResult(stdout="listo"))
     view = _View()
+    backend = _Backend(
+        live=False,
+        result=AIBackendResult(stdout="listo"),
+        gate=view.first_update,
+    )
     service = PromptService(
         session_store=_Store(_session(None)), provider_factory=_Factory(backend)
     )
@@ -201,7 +231,7 @@ async def test_cli_backend_keeps_the_ticker(monkeypatch) -> None:
 
 
 async def test_final_text_is_delivered_and_placeholder_finishes() -> None:
-    backend = _Backend(live=True, result=AIBackendResult(stdout="Respuesta final"), delay=0.0)
+    backend = _Backend(live=True, result=AIBackendResult(stdout="Respuesta final"))
     view = _View()
     service = PromptService(
         session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
@@ -238,7 +268,6 @@ async def test_session_id_is_not_scraped_from_stdout() -> None:
     backend = _Backend(
         live=True,
         result=AIBackendResult(stdout=f"texto con {SID} adentro", session_id=None),
-        delay=0.0,
     )
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
@@ -252,7 +281,6 @@ async def test_session_id_from_result_is_persisted() -> None:
     backend = _Backend(
         live=True,
         result=AIBackendResult(stdout="listo", session_id=SID),
-        delay=0.0,
     )
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
 
@@ -269,7 +297,6 @@ async def test_unapplied_permission_decision_is_visible_not_a_silent_success() -
             stdout="Respuesta final",
             permission_reply_not_accepted=True,
         ),
-        delay=0.0,
     )
     view = _View()
     service = PromptService(
