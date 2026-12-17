@@ -3,7 +3,7 @@
 Una **puerta de entrada personal al desarrollo con IA** con la **API HTTP/SSE `/v1` como producto**. La API expone el motor de agente (OpenCode) y todos los clientes la consumen a través del mismo contrato `GatewayClient`: la interfaz Flet, el bot de Telegram y un futuro APK. **Telegram es un frontend secundario opcional y gratuito**: no requiere un servidor dedicado, y la API puede ejecutarse sola con `api_main.py`.
 
 ![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1123%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1821%20passing-brightgreen)
 ![mypy](https://img.shields.io/badge/mypy-strict-2A6DB2)
 ![ruff](https://img.shields.io/badge/ruff-clean-261230?logo=ruff&logoColor=white)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue)
@@ -105,6 +105,99 @@ El razonamiento de diseño, las alternativas descartadas y la migración de `ses
 - **pytest + pytest-asyncio** para las pruebas, **mypy --strict** para los tipos y **ruff** para lint/formato
 - **OpenCode** como backend del agente (modo servidor por defecto, CLI como rollback)
 
+## Estrategia de pruebas (pirámide)
+
+La suite se organiza en capas verificables mediante marcadores de pytest
+registrados en `pyproject.toml`. Cada test tiene exactamente una categoría
+(`unit`, `component`, `integration`, `architecture`, `static` o `e2e`) y puede
+llevar además el marcador ortogonal `slow`. El auto-clasificador vive en
+`tests/conftest.py` (default por ruta) y los overrides rastreados por
+comportamiento en `tests/pyramid_classification.py`.
+
+| Capa | Qué cubre | Cantidad actual |
+|---|---|---:|
+| `unit` | Unidad aislada con colaboradores hand-faked | 884 |
+| `component` | UI/API/controlador con fakes | 464 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 394 |
+| `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 44 |
+| `static` | Chequeos AST/fuente/import-scan sin proceso | 37 |
+| `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
+
+Total recolectado: **1,827 tests** (conductuales `B = 1,742`; guardrails
+`G = 81`; e2e `E = 4`). Reparto conductual: `unit` 50.75 % (PASS, guía 50–65 %),
+`component` 26.64 % (WARN de guía, >25 %, no bloqueante), `integration`
+22.62 % (PASS, guía 15–25 %); gate duro `unit + component` 77.38 % (PASS,
+≥75 %); guardrails `G/T` 4.43 % (PASS, objetivo ≤5 %, warning 5–8 %, bloqueo
+>8 %); e2e `E/T` 0.22 % (PASS, objetivo ≤2 %, bloqueo >2 %).
+
+### Comandos
+
+```bash
+# Fast oficial (sin subproceso, red/socket ni motor real)
+pytest tests/ -m "not slow and not integration and not architecture and not e2e"
+
+# Por tier
+pytest tests/ -m integration
+pytest tests/ -m architecture
+
+# E2E opt-in (omitido por defecto)
+RUN_ENGINE_HARNESS=1 pytest tests/e2e -m e2e --timeout=0
+
+# Suite completa no-e2e (default)
+pytest -q --timeout=120
+```
+
+En Windows usa `.venv\Scripts\python.exe -m pytest ...`. `pytest-timeout==2.4.0`
+está en el extra `dev`; CI ejecuta con `--timeout=120` (e2e con `--timeout=0`).
+
+### Presupuestos (local Windows)
+
+| Subset | Presupuesto |
+|---|---:|
+| `fast` | ≤ 90 s (stretch 60 s) |
+| `integration` | ≤ 120 s |
+| `architecture` | ≤ 60 s |
+| Full secuencial (`fast + integration + architecture`) | ≤ 270 s |
+| CI wall-clock por PR | ≤ 3 min |
+
+Ningún test conductual del subset `fast` debe superar 1 s; los tests >1 s no
+optimizados se marcan `slow` (excluido del fast). El guard estático
+`tests/test_pyramid_metrics.py` está exento de la regla de 1 s y tiene objetivo
+≤ 2 s.
+
+### CI y nightly
+
+`.github/workflows/ci.yml` define los jobs `fast` (Python 3.12: ruff,
+`mypy . --strict` y subset fast), `integration` (3.12), `architecture` (3.12) y
+la matriz `test` con `[3.11, 3.13]` para la suite completa no-e2e; los jobs de
+tier usan `--durations=25` y cache de pip. Los required checks del ruleset son
+`fast`, `integration`, `architecture`, `test (3.11)` y `test (3.13)`
+(`test (3.12)` queda cubierto por los tres tier jobs; `strict=false`, bypass
+de admin).
+
+`.github/workflows/nightly.yml` ejecuta `e2e` con `RUN_ENGINE_HARNESS=1` y
+`API_ENGINE_CAPACITY_PATH` temporal (con skip explícito si `tests/e2e` no
+existe), y `coverage` en modo report-only sin umbral (`pytest-cov==6.0.0` en el
+extra `nightly`). `scripts/test_metrics.py` (`--collect-only`, proporciones,
+`--durations`, `--check`) es una herramienta de desarrollo/verificación local, no
+un gate de CI; el guard `tests/test_pyramid_metrics.py` sí corre dentro de
+`fast`.
+
+### Hermeticidad y calidad
+
+- `tests/seam_support.py` provee `clean_env` (allowlist) y sondas batch con
+  dotenv no-op en hijos de prueba; el default suite no depende de `.env` ni usa
+  motor o red reales.
+- Los tests usan fixtures `tmp_path`; no hay rutas fijas de sesiones.
+- La caracterización quedó en **96 tests** de 100 originales: 4 duplicados
+  exactos retirados con inventario 1:1 y tiers preservados.
+- Gobernanza y reglas: [docs/governance.md](docs/governance.md). Los inventarios
+  de auditoría en `docs/pyramid-audit/` son material personal local (ignorado por
+  git).
+
+Instalación de desarrollo: `pip install -e ".[dev,gui]"`; para nightly,
+`pip install -e ".[dev,gui,nightly]"`.
+
 ## Inicio rápido
 
 **Requisitos previos:** Python 3.11+, Node.js y la CLI de OpenCode (`npm install -g opencode-ai`), un token de bot de Telegram de [@BotFather](https://t.me/BotFather) y tu chat id (ejecuta `get_chat_id.py`). La aplicación Flet necesita el extra `gui`.
@@ -147,7 +240,7 @@ Copy-Item .env.example .env   # then fill in TELEGRAM_BOT_TOKEN, ALLOWED_CHAT_ID
 .\.venv\Scripts\python.exe -m pytest             # test suite
 ```
 
-`pip install -e ".[dev]"` es suficiente si solo necesitas el bot de Telegram y las herramientas; añade `[gui]` para la aplicación Flet. El modo servidor también requiere `OPENCODE_SERVER_PASSWORD` (autenticación básica); define `OPENCODE_BACKEND=cli` para ejecutar sin ella. Todas las variables están documentadas en [`.env.example`](.env.example) y en [DOCUMENTACION.md](DOCUMENTACION.md) §3.
+El comando recomendado es `pip install -e ".[dev,gui]"` (herramientas de desarrollo y aplicación Flet); el extra `dev` incluye `pytest-timeout==2.4.0`. Para el job nocturno de cobertura existe el extra `nightly`: `pip install -e ".[dev,gui,nightly]"` añade `pytest-cov==6.0.0`. El modo servidor también requiere `OPENCODE_SERVER_PASSWORD` (autenticación básica); define `OPENCODE_BACKEND=cli` para ejecutar sin ella. Todas las variables están documentadas en [`.env.example`](.env.example) y en [DOCUMENTACION.md](DOCUMENTACION.md) §3.
 
 La API se habilita con `API_ENABLED=1` y expone `/v1`; Flet y Telegram son clientes. Para levantar todo en tu equipo sin servidor dedicado, consulta [Quickstart sin VPS](#quickstart-sin-vps).
 
@@ -248,8 +341,8 @@ El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despl
 
 ## Estado del proyecto
 
-- ✅ **1,123 pruebas aprobadas** (2 pruebas solo para POSIX omitidas en Windows)
-- ✅ **mypy --strict:** 0 errores en 196 archivos
+- ✅ **1,821 pruebas aprobadas** de **1,827 recolectadas** (6 omitidas por defecto: 4 e2e opt-in y 2 exclusivas de POSIX)
+- ✅ **mypy --strict:** 0 errores en 369 archivos
 - ✅ **ruff:** lint y formato limpios
 - ✅ **3 cambios SDD archivados:** `core-isolation` (núcleo agnóstico del frontend + ADR), `flet-data-layer` (servicios, DTO y controladores headless), `flet-ui` (shell móvil centrado en el chat, panel, explorador, modo de edición y selector de modelo)
 

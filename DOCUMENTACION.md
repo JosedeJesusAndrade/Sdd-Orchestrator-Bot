@@ -84,8 +84,8 @@ transporta prompts y respuestas.
 | Voz | `openai>=1.0.0` (opcional) | Whisper `whisper-1` |
 | Lint | `ruff` | Reglas `E, F, I, N, W, UP, B, C4, SIM, T20` |
 | Tipos | `mypy==2.3.1` | `strict = true`, con overrides para tests y librerías |
-| Tests | `pytest` + `pytest-asyncio` | `asyncio_mode = "auto"` |
-| CI | GitHub Actions | Python 3.11, 3.12 y 3.13 |
+| Tests | `pytest` + `pytest-asyncio` (+ `pytest-timeout==2.4.0` en `dev`) | `asyncio_mode = "auto"` |
+| CI | GitHub Actions | Tier jobs en 3.12; matriz full 3.11 y 3.13 |
 
 ---
 
@@ -937,24 +937,98 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **1,125 tests** con `pytest --collect-only -q`;
-en Windows se ejecutan **1,123** (2 pruebas exclusivas de POSIX se omiten).
+En `main` la suite recolecta **1,827 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **1,821 aprobadas y 6 omitidas**: 4
+pruebas `e2e` se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de POSIX
+son preexistentes.
 
 ```bash
-# Suite completa
-.venv\Scripts\python.exe -m pytest
+# Suite completa no-e2e (default)
+.venv\Scripts\python.exe -m pytest -q --timeout=120
+
+# Subset fast oficial (sin subproceso, red/socket ni motor real)
+.venv\Scripts\python.exe -m pytest tests/ -m "not slow and not integration and not architecture and not e2e" -q --timeout=120
+
+# Tiers
+.venv\Scripts\python.exe -m pytest tests/ -m integration -q --timeout=120
+.venv\Scripts\python.exe -m pytest tests/ -m architecture -q --timeout=120
+
+# E2E opt-in (omitido por defecto)
+$env:RUN_ENGINE_HARNESS = "1"; .venv\Scripts\python.exe -m pytest tests/e2e -m e2e --timeout=0
+# POSIX: RUN_ENGINE_HARNESS=1 .venv/bin/python -m pytest tests/e2e -m e2e --timeout=0
 
 # Un archivo
 .venv\Scripts\python.exe -m pytest tests/test_session_store.py -v
 
-# Con cobertura (requiere instalar pytest-cov; no está en el extra dev)
-.venv\Scripts\python.exe -m pytest --cov=. --cov-report=term-missing
+# Cobertura (solo nightly; requiere el extra nightly con pytest-cov==6.0.0)
+.venv\Scripts\python.exe -m pip install -e ".[dev,gui,nightly]"
+.venv\Scripts\python.exe -m pytest --cov=. --cov-report=term-missing --timeout=120
 ```
 
 Configuración en `pyproject.toml`: `asyncio_mode = "auto"`, `testpaths =
-["tests"]`, `--strict-markers`.
+["tests"]`, `--strict-markers` y marcadores registrados `unit`, `component`,
+`integration`, `architecture`, `static`, `e2e` y `slow`. `pytest-timeout==2.4.0`
+vive en el extra `dev`; CI usa `--timeout=120` y e2e usa `--timeout=0`. La
+cobertura en CI es report-only sin umbral y `pytest-cov==6.0.0` vive en el extra
+`nightly`.
 
-### 12.2 Grupos importantes
+### 12.2 Estrategia de la pirámide
+
+Cada test tiene exactamente una categoría (si no, `pytest.UsageError`); `slow`
+es ortogonal y se excluye del subset `fast`. El auto-clasificador de
+`tests/conftest.py` asigna un default por ruta y los overrides por
+comportamiento viven en `tests/pyramid_classification.py`.
+
+| Capa | Definición | Cantidad actual |
+|---|---|---:|
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 884 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 464 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 394 |
+| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
+| `static` | Chequeo AST/fuente/import-scan sin proceso | 37 |
+| `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
+
+Denominadores y reglas (compartidos con `docs/governance.md`):
+
+- `B = unit + component + integration = 1,742`; `G = architecture + static = 81`;
+  `E = e2e = 4`; `T = B + G + E = 1,827`.
+- `unit`: 884 / 1,742 = **50.75 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 464 / 1,742 = **26.64 %** (WARN de guía >25 %, no bloqueante).
+- `integration`: 394 / 1,742 = **22.62 %** (PASS, guía 15–25 %).
+- Gate duro `unit + component`: 1,348 / 1,742 = **77.38 %** (PASS, ≥75 %).
+- Guardrails `G/T`: 81 / 1,827 = **4.43 %** (PASS; objetivo ≤5 %, warning 5–8 %,
+  bloqueante >8 %).
+- E2E `E/T`: 4 / 1,827 = **0.22 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+
+Presupuestos de ejecución (local Windows):
+
+| Subset | Presupuesto |
+|---|---:|
+| `fast` | ≤ 90 s (stretch 60 s) |
+| `integration` | ≤ 120 s |
+| `architecture` | ≤ 60 s (batcheado, un hijo por grupo) |
+| Full secuencial (`fast + integration + architecture`) | ≤ 270 s |
+| CI wall-clock por PR (jobs paralelos) | ≤ 3 min |
+
+Ningún test conductual del subset `fast` debe superar 1 s; los tests >1 s no
+optimizados se marcan `slow`. El guard estático `tests/test_pyramid_metrics.py`
+está exento de la regla de 1 s y tiene objetivo ≤ 2 s.
+
+### 12.3 Hermeticidad, dedupe y métricas
+
+- `tests/seam_support.py` provee `clean_env` (allowlist) y sondas batch con
+  dotenv no-op en hijos de prueba; el default suite no depende de `.env` ni usa
+  motor o red reales y los tests usan fixtures `tmp_path`.
+- La caracterización quedó en **96 tests** de 100 originales: 4 duplicados
+  exactos retirados con inventario 1:1 y tiers preservados.
+- `scripts/test_metrics.py` (`--collect-only`, proporciones, `--durations`,
+  `--check`) es una herramienta de desarrollo/verificación local, no un gate de
+  CI; el guard `tests/test_pyramid_metrics.py` sí corre dentro de `fast`.
+- Reglas de gobernanza y ruleset: [docs/governance.md](docs/governance.md). Los
+  inventarios de auditoría en `docs/pyramid-audit/` son material personal local
+  (ignorado por git).
+
+### 12.4 Grupos importantes
 
 | Grupo | Archivos | Qué verifica |
 |---|---|---|
@@ -978,11 +1052,23 @@ Configuración en `pyproject.toml`: `asyncio_mode = "auto"`, `testpaths =
 
 `.github/workflows/ci.yml` corre en push a `main` y en Pull Requests:
 
-- matriz Python **3.11, 3.12 y 3.13**;
-- `pip install -e ".[dev]"`;
-- `ruff check .`;
-- `mypy . --strict`;
-- `pytest tests/ -v --tb=short`.
+- job `fast` (Python 3.12): `pip install -e ".[dev,gui]"`, `ruff check .`,
+  `mypy . --strict` y
+  `pytest tests/ -m "not slow and not integration and not architecture and not e2e" -v --tb=short --durations=25 --timeout=120`;
+- job `integration` (Python 3.12): `pytest tests/ -m integration -v --tb=short --durations=25 --timeout=120`;
+- job `architecture` (Python 3.12): `pytest tests/ -m architecture -v --tb=short --durations=25 --timeout=120`;
+- job `test` (matriz `[3.11, 3.13]`): suite completo no-e2e
+  (`pytest tests/ -v --tb=short --timeout=120`); `test (3.12)` no se duplica
+  porque lo cubren los tres tier jobs;
+- todos los jobs usan cache de pip vía `actions/setup-python@v5`.
+
+Los required status checks del ruleset `Protect main` son `fast`, `integration`,
+`architecture`, `test (3.11)` y `test (3.13)`; el ruleset usa `strict=false` y
+bypass de admin. `.github/workflows/nightly.yml` (schedule y `workflow_dispatch`)
+ejecuta `e2e` con `RUN_ENGINE_HARNESS=1` y `API_ENGINE_CAPACITY_PATH` temporal
+(con skip explícito si `tests/e2e` no existe), y `coverage` report-only sin
+umbral (`pytest-cov==6.0.0` en el extra `nightly`). Gobernanza completa:
+[docs/governance.md](docs/governance.md).
 
 ### 13.2 Pre-commit
 
@@ -1136,7 +1222,8 @@ Decisiones vigentes:
   ```bash
   python3 -m venv .venv
   . .venv/bin/activate
-  pip install -e ".[dev]"
+  pip install -e ".[dev,gui]"
+  # Cobertura/nightly opcional: pip install -e ".[dev,gui,nightly]"
   ```
 
 - Define las variables en el entorno o en `.env`; no depende de rutas de
@@ -1240,10 +1327,11 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 1,125 tests
+├── tests/                          # 1,827 tests (pirámide por marcadores)
 ├── docs/adr/                       # ADR 0001, 0002
+├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
 ├── docs/screenshots/               # capturas de la GUI (.jpg)
-└── .github/workflows/ci.yml        # CI matrix 3.11–3.13
+└── .github/workflows/              # ci.yml (tiers + matriz) y nightly.yml (e2e + coverage)
 ```
 
 ### Archivos legados de la documentación anterior
