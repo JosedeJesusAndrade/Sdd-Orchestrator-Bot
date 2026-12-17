@@ -937,8 +937,8 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **1,827 tests** con `pytest --collect-only -q --strict-markers`.
-En Windows, `pytest -q` (default) ejecuta **1,821 aprobadas y 6 omitidas**: 4
+En `main` la suite recolecta **1,830 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **1,824 aprobadas y 6 omitidas**: 4
 pruebas `e2e` se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de POSIX
 son preexistentes.
 
@@ -984,21 +984,21 @@ comportamiento viven en `tests/pyramid_classification.py`.
 | `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 884 |
 | `component` | UI/API/controlador con fakes; sin store/DB/red real | 464 |
 | `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 394 |
-| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
-| `static` | Chequeo AST/fuente/import-scan sin proceso | 37 |
+| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 45 |
+| `static` | Chequeo AST/fuente/import-scan sin proceso | 39 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Denominadores y reglas (compartidos con `docs/governance.md`):
 
-- `B = unit + component + integration = 1,742`; `G = architecture + static = 81`;
-  `E = e2e = 4`; `T = B + G + E = 1,827`.
+- `B = unit + component + integration = 1,742`; `G = architecture + static = 84`;
+  `E = e2e = 4`; `T = B + G + E = 1,830`.
 - `unit`: 884 / 1,742 = **50.75 %** (PASS, guía 50–65 %, warning no bloqueante).
 - `component`: 464 / 1,742 = **26.64 %** (WARN de guía >25 %, no bloqueante).
 - `integration`: 394 / 1,742 = **22.62 %** (PASS, guía 15–25 %).
 - Gate duro `unit + component`: 1,348 / 1,742 = **77.38 %** (PASS, ≥75 %).
-- Guardrails `G/T`: 81 / 1,827 = **4.43 %** (PASS; objetivo ≤5 %, warning 5–8 %,
+- Guardrails `G/T`: 84 / 1,830 = **4.59 %** (PASS; objetivo ≤5 %, warning 5–8 %,
   bloqueante >8 %).
-- E2E `E/T`: 4 / 1,827 = **0.22 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+- E2E `E/T`: 4 / 1,830 = **0.22 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
 
 Presupuestos de ejecución (local Windows):
 
@@ -1327,7 +1327,7 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 1,827 tests (pirámide por marcadores)
+├── tests/                          # 1,830 tests (pirámide por marcadores)
 ├── docs/adr/                       # ADR 0001, 0002
 ├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
 ├── docs/screenshots/               # capturas de la GUI (.jpg)

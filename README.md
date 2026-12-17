@@ -3,7 +3,7 @@
 Una **puerta de entrada personal al desarrollo con IA** con la **API HTTP/SSE `/v1` como producto**. La API expone el motor de agente (OpenCode) y todos los clientes la consumen a través del mismo contrato `GatewayClient`: la interfaz Flet, el bot de Telegram y un futuro APK. **Telegram es un frontend secundario opcional y gratuito**: no requiere un servidor dedicado, y la API puede ejecutarse sola con `api_main.py`.
 
 ![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-1821%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-1824%20passing-brightgreen)
 ![mypy](https://img.shields.io/badge/mypy-strict-2A6DB2)
 ![ruff](https://img.shields.io/badge/ruff-clean-261230?logo=ruff&logoColor=white)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue)
@@ -119,15 +119,15 @@ comportamiento en `tests/pyramid_classification.py`.
 | `unit` | Unidad aislada con colaboradores hand-faked | 884 |
 | `component` | UI/API/controlador con fakes | 464 |
 | `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 394 |
-| `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 44 |
-| `static` | Chequeos AST/fuente/import-scan sin proceso | 37 |
+| `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 45 |
+| `static` | Chequeos AST/fuente/import-scan sin proceso | 39 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
-Total recolectado: **1,827 tests** (conductuales `B = 1,742`; guardrails
-`G = 81`; e2e `E = 4`). Reparto conductual: `unit` 50.75 % (PASS, guía 50–65 %),
+Total recolectado: **1,830 tests** (conductuales `B = 1,742`; guardrails
+`G = 84`; e2e `E = 4`). Reparto conductual: `unit` 50.75 % (PASS, guía 50–65 %),
 `component` 26.64 % (WARN de guía, >25 %, no bloqueante), `integration`
 22.62 % (PASS, guía 15–25 %); gate duro `unit + component` 77.38 % (PASS,
-≥75 %); guardrails `G/T` 4.43 % (PASS, objetivo ≤5 %, warning 5–8 %, bloqueo
+≥75 %); guardrails `G/T` 4.59 % (PASS, objetivo ≤5 %, warning 5–8 %, bloqueo
 >8 %); e2e `E/T` 0.22 % (PASS, objetivo ≤2 %, bloqueo >2 %).
 
 ### Comandos
@@ -341,7 +341,7 @@ El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despl
 
 ## Estado del proyecto
 
-- ✅ **1,821 pruebas aprobadas** de **1,827 recolectadas** (6 omitidas por defecto: 4 e2e opt-in y 2 exclusivas de POSIX)
+- ✅ **1,824 pruebas aprobadas** de **1,830 recolectadas** (6 omitidas por defecto: 4 e2e opt-in y 2 exclusivas de POSIX)
 - ✅ **mypy --strict:** 0 errores en 369 archivos
 - ✅ **ruff:** lint y formato limpios
 - ✅ **3 cambios SDD archivados:** `core-isolation` (núcleo agnóstico del frontend + ADR), `flet-data-layer` (servicios, DTO y controladores headless), `flet-ui` (shell móvil centrado en el chat, panel, explorador, modo de edición y selector de modelo)
