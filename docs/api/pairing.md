@@ -1,12 +1,12 @@
 # Flujo de pairing (alta de dispositivos)
 
 - **Ámbito:** cómo un cliente obtiene un token bearer de larga vida y cómo se revoca.
-- **Modelo:** código de un solo uso → canje → token por dispositivo → revocación.
+- **Modelo:** código de un solo uso → canje → token por dispositivo → revocación. Los tokens de chat de Telegram usan provisión loopback directa (ver §1.1 y §8).
 
 ## 1. Resumen del flujo
 
 ```
-operador                      cliente (APK/Telegram/Flet)              bot/API
+operador                      cliente (APK/Flet)                       bot/API
    │                                   │                                 │
    │ POST /v1/pairing/code (loopback)  │                                 │
    ├─────────────────────────────────────────────────────────────────────▶│
@@ -26,7 +26,10 @@ operador                      cliente (APK/Telegram/Flet)              bot/API
    │                                   │   (siguientes llamadas → 401)   │
 ```
 
-## 2. Paso 1 — Solicitar un código
+## 1.1 Dos modelos de token
+
+- **Pairing (dispositivos: Flet/APK):** código de un solo uso canjeado por un token que resuelve a `api:{client_id}`.
+- **Token de chat (Telegram):** emitido solo por loopback admin (`POST /v1/admin/chat-tokens`), fijado a `telegram:{chat_id}` y revocable por `client_id`. No requiere pairing interactivo (detalle en §8).
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/v1/pairing/code
@@ -74,7 +77,7 @@ curl -s http://127.0.0.1:8000/v1/status \
 
 - Cada dispositivo tiene su propio `client_id`, que deriva una clave de conversación independiente `api:{client_id}`.
 - Dos tokens producen dos conversaciones aisladas: el historial de un dispositivo no aparece en el otro.
-- Las claves `telegram:` y `flet:` existentes no se tocan; las claves `api:{client_id}` son nuevas.
+- Las claves `telegram:` y `flet:` existentes no se tocan; las claves `api:{client_id}` son nuevas. La identidad se deriva solo del bearer; los headers de delegación se ignoran.
 
 ## 6. Paso 5 — Revocar un dispositivo
 
@@ -97,7 +100,35 @@ curl -s -X POST http://127.0.0.1:8000/v1/pairing/revoke \
 | Reutilización del código | Bloqueada (un solo uso). |
 | Almacenamiento del token | `sha256(token)` en SQLite; sin texto claro. |
 | Tokens por dispositivo | Uno por canje; `client_id` distinto por dispositivo. |
-| Aislamiento | `api:{client_id}` por dispositivo. |
+| Aislamiento | `api:{client_id}` por dispositivo; `telegram:{chat_id}` por token de chat. |
+| Tokens por chat (Telegram) | Uno por chat, identidad fijada; secreto devuelto una sola vez por loopback. |
 | Revocación | `revoked=1`; `401` inmediato. |
 | Persistencia | Los tokens sobreviven reinicios; los códigos pendientes no. |
-| Rutas de administración | `code` y `revoke` restringidas a loopback. |
+| Rutas de administración | `code`, `revoke` y `admin/chat-tokens` restringidas a loopback. |
+
+## 8. Tokens de chat de Telegram (provisión por loopback)
+
+```bash
+# Emitir (API corriendo en loopback); el token se muestra una sola vez
+python scripts/provision_chat_token.py issue 123456789
+# {"token":"<bearer>","client_id":"9c1d2e3f4a5b","identity":"telegram:123456789"}
+
+# Revocar
+python scripts/provision_chat_token.py revoke 9c1d2e3f4a5b
+# {"revoked":true}
+```
+
+Equivalente HTTP (solo loopback):
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/v1/admin/chat-tokens \
+  -H "Content-Type: application/json" -d '{"chat_id":123456789}'
+# {"token":"<bearer>","client_id":"9c1d2e3f4a5b","identity":"telegram:123456789"}
+
+curl -s -X DELETE http://127.0.0.1:8000/v1/admin/chat-tokens/9c1d2e3f4a5b
+# {"revoked":true}
+```
+
+- El registro se guarda **hash-only** (`sha256`) con identidad fijada `telegram:{chat_id}`. La API ignora headers de delegación, así que un token de chat solo puede operar sobre su `telegram:{chat_id}`.
+- El bot persiste el token por chat en `data/telegram_tokens.json` (`ChatTokenStore`, escritura atómica tmp→replace, permisos `0600` best-effort). Ese archivo es local y no se versiona.
+- Revocar un token de chat no afecta a otros chats ni a tokens de pairing. Los tokens de pairing de Flet/APK siguen resolviendo `api:{client_id}` sin re-pairing.

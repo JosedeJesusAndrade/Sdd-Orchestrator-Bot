@@ -40,16 +40,19 @@ Está dirigida a quien necesita mantener, extender o desplegar el bot.
 
 Este proyecto es un **core frontend-agnóstico** para ejecutar prompts de
 desarrollo contra un agente **OpenCode**. El core se expone como **API HTTP/SSE
-`/v1`** (entry point `api_main.py`) y todos los clientes consumen esa superficie
-a través de `GatewayClient`:
+`/v1`** mediante un **split físico de dos procesos**: `api_main.py` es el dueño
+único del core, del guard de `sessions.json` y del ciclo de vida del motor
+OpenCode; todos los clientes consumen `/v1` a través de `GatewayClient`:
 
 - **Telegram** (`frontends/telegram/`, entry point `bot.py`), frontend opcional
-  in-process (`InProcessGateway`) orientado a uso móvil y operación remota.
+  **cliente HTTP/SSE** (`HttpGateway` por chat con token fijado a
+  `telegram:{chat_id}`), orientado a uso móvil y operación remota.
 - **Flet** (`flet_app/`), una GUI de escritorio/Android de un solo usuario que es
   cliente HTTP/SSE (`HttpGateway`) de la API; no construye el core.
 
-El core vive en `services/` y no conoce Telegram ni Flet. El agente OpenCode se
-consume de dos formas:
+`InProcessGateway` se conserva solo para pruebas, herramientas internas y
+rollback; no forma parte del camino de producción. El core vive en `services/` y
+no conoce Telegram ni Flet. El agente OpenCode se consume de dos formas:
 
 - **Servidor** (`OPENCODE_BACKEND=server`, default): proceso `opencode serve`
   por HTTP/SSE, con permisos interactivos y streaming en vivo.
@@ -96,8 +99,8 @@ transporta prompts y respuestas.
 | Capa | Ubicación | Responsabilidad | Puede importar |
 |---|---|---|---|
 | Core | `services/`, `core_config.py`, `formatting/`, `opencode/`, `persistence/` | Dominio, orquestación, persistencia y puertos | stdlib y módulos del core (`core_config`, `formatting`, `opencode`, `persistence`, `utils`) |
-| Frontends | `frontends/telegram/`, `flet_app/`, `handlers/`, `bot.py` | Transporte, UI, autenticación y composición | todo el core |
-| API | `api/` | Expone el core por HTTP/SSE (`/v1`) | el core |
+| Frontends | `frontends/telegram/`, `flet_app/`, `handlers/`, `bot.py` | Transporte, UI, autenticación y clientes del contrato | `gateway/*`, DTOs y su propio frontend; `bot.py` no importa el core ni `api.*` |
+| API | `api/`, `api_main.py` | Expone el core por HTTP/SSE (`/v1`); es dueño único del core, guard y lifecycle del motor | el core |
 
 La regla que sostiene el diseño es verificable:
 
@@ -110,19 +113,24 @@ importación de cada módulo del core en un subproceso (sin `telegram`/`flet` en
 
 ### 2.2 Composition roots
 
-`bot.py` y `api_main.py` son los *composition roots*. Ambos llaman a
-`services.composition.build_prompt_stack()` y le inyectan sus propios
-adaptadores:
+`api_main.py` es el *composition root* del producto y el único proceso que llama
+a `services.composition.build_prompt_stack()`, adquiere `SingleProcessGuard` y
+posee el lifecycle del servidor OpenCode. Es también el único escritor de
+`sessions.json`.
 
 ```text
-Telegram ──> bot.py (InProcessGateway) ──┐
-                                         ├──> build_prompt_stack() ──> CoreStack
-Flet ─────> HttpGateway ──> API /v1 ─────┘   (API servida por api_main.py)
+Telegram ──> bot.py (HttpGateway por chat) ──┐
+Flet ─────> HttpGateway ─────────────────────┼──> API /v1 (api_main.py) ──> CoreStack
+APK futuro (HTTP/SSE) ───────────────────────┘      ↑ guard + core + motor (dueño único)
 ```
 
-`flet_app/main.py` **no** es un composition root: es un cliente HTTP/SSE que no
-construye el core ni abre un segundo `SessionStore`; habla con la API a través de
-`GatewayClient`/`HttpGateway`.
+`bot.py` y `flet_app/main.py` **no** son composition roots del core: son
+clientes HTTP/SSE que no construyen el core ni abren `SessionStore`. El bot
+resuelve cada chat con un `HttpGateway` autenticado con su token de chat y
+`API_BASE_URL`; sus pumps SSE (`TelegramEventPump`) reciben turnos y permisos, un
+renderer (`TelegramTurnRenderer`) actualiza los mensajes y un consumer por chat
+(`TelegramPermissionConsumer`) muestra los permisos solo al chat dueño. El
+servidor OpenCode consume el único `CoreStack` del proceso API.
 
 `CoreStack` (`services/composition.py`) contiene el grafo compartido:
 `SessionStore`, `AIProviderFactory`, `PromptService`, `StatusService`,
@@ -165,37 +173,52 @@ Con el backend por defecto (`server`):
 
 1. Telegram entrega el `Update`; `@authorized` valida el chat.
 2. El handler llama a `container.gateway_for(chat_id).submit(prompt, view=...)`;
-   el gateway fija la identidad `telegram:{chat_id}` y delega en
-   `PromptService.submit_active` (o `submit` si se indica una sesión).
+   `HttpGateway` envía `POST /v1/prompts` con el bearer del chat y, de forma
+   aditiva, `source_label`/`strings` de Telegram. La API resuelve la identidad
+   `telegram:{chat_id}` únicamente desde el token (ignora headers de
+   delegación) y delega en `PromptService.submit_active` (o `submit` si se
+   indica una sesión).
 3. `PromptService` verifica que no haya otro prompt en ejecución para esa
    conversación.
 4. Lee modelo (`SessionStore.get_model`) y sesión activa
    (`get_active_session`).
-5. Abre el placeholder de progreso con `ChatView.start_progress()`.
+5. Abre el placeholder de progreso vía `ApiChatView` (`ChatView.start_progress`)
+   sobre el sink SSE de la conversación.
 6. Crea un backend **por conversación** con `AIProviderFactory.create()`.
-7. `OpenCodeServerBackend.execute()`:
+7. `OpenCodeServerBackend.execute()` (dentro de `api_main.py`):
    - asegura el servidor (`manager.ensure_running()`);
    - crea sesión si no hay `session_id`;
    - abre el stream SSE **antes** de enviar el prompt;
    - envía el prompt y acumula texto del asistente;
-   - reenvía `permission.asked` al `PermissionRouter`;
+   - reenvía `permission.asked` al `PermissionRouter`/`ApiPermissionPresenter`;
    - publica progreso incremental vía `on_progress`.
 8. `PromptService._deliver_response()` limpia el output
    (`formatting.markdown.clean_opencode_output` + `_assemble_response`) y lo
-   entrega con `ChatView.send()`.
+   entrega con `ChatView.send()`; en la API esto publica `turn.*` en el sink
+   SSE.
 9. Persiste el `session_id` real si era una sesión nueva y incrementa
-   `prompt_count`.
+   `prompt_count` (escritor único: proceso API).
+
+En el proceso bot, `TelegramEventPump` consume `GET /v1/events` con cursor
+`Last-Event-ID` en memoria, `TelegramTurnRenderer` edita/entrega el mensaje y
+`TelegramPermissionConsumer` atiende permisos. Ante reconexión, `resync` o
+reinicio del bot se reconcilian estado, historial y permisos pendientes sin
+reenviar el prompt.
 
 Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 `opencode run --format json` y un ticker de progreso cada 5 segundos.
 
 ### 2.5 Flujo de una nota de voz
 
-1. El handler descarga el `.ogg` a un archivo temporal.
-2. `TranscriptionService` valida que esté habilitado (`OPENAI_API_KEY`).
-3. `WhisperTranscriber` llama a OpenAI (`whisper-1`, `response_format="text"`).
-4. El texto se ejecuta como un prompt normal.
-5. El archivo temporal se elimina siempre en `finally`.
+1. El handler descarga el audio y obtiene sus bytes (sin rutas locales
+   compartidas).
+2. `HttpGateway` envía los bytes a `POST /v1/transcriptions` con el bearer del
+   chat (multipart o cuerpo crudo; límite 25 MiB).
+3. La API escribe un archivo temporal con cleanup; `TranscriptionService` valida
+   que esté habilitado (`OPENAI_API_KEY`).
+4. `WhisperTranscriber` llama a OpenAI (`whisper-1`, `response_format="text"`).
+5. Devuelve `{text}`; el bot ejecuta el texto como un prompt normal.
+6. El archivo temporal se elimina siempre en `finally`.
 
 ### 2.6 Patrones y principios
 
@@ -213,11 +236,18 @@ Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 
 | Componente | Rol | Ubicación |
 |---|---|---|
-| `bot.py` | Entry point de Telegram (in-process), registro de handlers, lifecycle | raíz |
-| `api_main.py` | Entry point de la API HTTP/SSE (`/v1`), solo API sin Telegram | raíz |
+| `bot.py` | Entry point y composition root de Telegram: cliente HTTP/SSE puro (PTB, `HttpGateway` por chat, pumps SSE, renderer, permisos) | raíz |
+| `api_main.py` | Entry point de la API HTTP/SSE (`/v1`); dueño único de core, guard y lifecycle del motor OpenCode | raíz |
 | `flet_app/main.py` | Entry point de Flet, cliente HTTP/SSE de la API | `flet_app/` |
-| `build_prompt_stack()` | Composition root del core | `services/composition.py` |
-| `AppContainer` | Payload DI de Telegram | `frontends/telegram/container.py` |
+| `build_prompt_stack()` | Composition root del core (solo lo llama `api_main.py`) | `services/composition.py` |
+| `HttpGateway` | Cliente HTTP/SSE de `/v1` (Flet y Telegram en producción) | `gateway/http.py` |
+| `InProcessGateway` | Adaptador interno/tests/rollback; no se usa en producción | `gateway/in_process.py` |
+| `TelegramEventPump` | Pump SSE por chat con `Last-Event-ID`, backoff y `resync` | `frontends/telegram/event_pump.py` |
+| `TelegramTurnRenderer` | Render de `turn.*` por edición/entrega con copy de Telegram | `frontends/telegram/turn_renderer.py` |
+| `TelegramPermissionConsumer` | Consumo de `permission.asked/resolved` por chat (sin broadcast) | `frontends/telegram/permission_presenter.py` |
+| `ChatTokenStore` | Persistencia local de tokens por chat (`data/telegram_tokens.json`) | `frontends/telegram/token_store.py` |
+| `scripts/provision_chat_token.py` | CLI loopback para provisionar/revocar tokens por chat | `scripts/` |
+| `AppContainer` | Payload DI de Telegram (gateways/pipelines por chat, gate, container) | `frontends/telegram/container.py` |
 | `PromptService` | Orquestación de prompts, cancelación, entrega | `services/prompt_service.py` |
 | `SessionStore` | Estado de sesiones, settings, migración | `services/session_store.py` |
 | `OpenCodeServerBackend` | Transporte HTTP/SSE con permisos y streaming | `services/opencode_server_backend.py` |
@@ -295,14 +325,21 @@ La plantilla comentada es `.env.example`.
 | `API_MAX_CONCURRENT_TURNS` | No | `3` | Límite **GLOBAL del proceso** (compartido por todos los clientes del proceso: Telegram y los clientes de la API, Flet incluido) de turnos simultáneos entre sesiones **distintas** en modo `server`. Rango válido `1-8`; inválido cae a `3` con warning. `cli` siempre es serial (`1`). |
 | `API_PER_CLIENT_MAX_CONCURRENT_TURNS` | No | deshabilitado | Sub-cap **opcional** por cliente (rango `1-8`). Apagado por defecto; si se define, limita a un cliente sin reducir el techo global y rechaza con `concurrency_limit`. |
 | `API_ENGINE_CAPACITY_PATH` | No | `data/engine_capacity.json` | Veredicto del arnés de capacidad del motor; si existe, **capa** el límite. Falta o SKIP = límite intacto. |
+| `API_ENABLED` | No | deshabilitado | Flag de **readiness**: `api_main.py` siempre sirve `/v1`; el valor se reporta en `GET /v1/ready.api_enabled` (y condiciona el veredicto `ready`). |
+| `API_HOST` / `API_PORT` | No | `127.0.0.1` / `8000` | Bind de la API (loopback por defecto). |
+| `API_BASE_URL` | No | `http://{API_HOST}:{API_PORT}` | URL base que usan los clientes HTTP (bot y Flet) y el CLI de provisión de tokens. |
+| `API_CORS_ORIGINS` | No | ninguno | Orígenes CORS permitidos (solo fallback de navegador). |
+| `API_PAIRING_TTL` | No | `300` | Vida del código de pairing en segundos. |
+| `API_TOKENS_PATH` | No | `data/api_tokens.db` | SQLite de tokens de dispositivo (solo `sha256`). |
+| `API_LOCK_PATH` | No | `sessions.json.lock` | Lockfile del proceso único; solo `api_main.py` lo adquiere. |
 
 Notas:
 
 - `OPENCODE_TIMEOUT` y `OPENCODE_PERMISSION_TIMEOUT` se convierten con `int()`;
   un valor no numérico falla al importar `core_config`.
-- El servidor escucha solo en loopback porque los procesos que construyen el core (bot/API) son locales. Un
-  host distinto lanza `OpenCodeServerConfigError` salvo
-  `OPENCODE_SERVER_ALLOW_REMOTE=1`.
+- El servidor escucha solo en loopback porque el proceso que construye el core
+  (`api_main.py`) es local; el bot ya no consulta el engine. Un host distinto
+  lanza `OpenCodeServerConfigError` salvo `OPENCODE_SERVER_ALLOW_REMOTE=1`.
 - `OPENCODE_SERVER_PASSWORD` nunca se escribe en los logs.
 
 ### 3.3 Allow-list de chat IDs
@@ -315,7 +352,9 @@ Para agregar un chat:
 1. Habla con el bot desde el chat deseado.
 2. Ejecuta `python get_chat_id.py` y envía `/start`.
 3. Agrega el ID a `ALLOWED_CHAT_IDS`.
-4. Reinicia el bot.
+4. Con la API corriendo, provisiona el token del chat:
+   `python scripts/provision_chat_token.py issue <chat_id>`.
+5. Reinicia el bot (la identidad `telegram:{chat_id}` queda fijada por el token).
 
 `get_chat_id.py` carga `TELEGRAM_BOT_TOKEN` desde
 `Path(__file__).resolve().parent / ".env"`, es decir, la **raíz** del
@@ -399,10 +438,12 @@ en cada `list()`.
 ### 5.1 Concepto
 
 Cada conversación mantiene sesiones nombradas. La clave depende del cliente:
-`telegram:{chat_id}` en Telegram y `api:{client_id}` en clientes API/Flet
-autenticados con bearer token; `flet:local` es solo una clave local legada. Una
-sola sesión está activa. Una sesión puede existir sin ID real de OpenCode
-(`id: null`): se materializa en el próximo prompt.
+`telegram:{chat_id}` en Telegram (fijada por su token de chat) y
+`api:{client_id}` en clientes API/Flet autenticados con token de pairing;
+`flet:local` es solo una clave local legada. La identidad se deriva únicamente
+del bearer token; los headers de delegación se ignoran. Una sola sesión está
+activa. Una sesión puede existir sin ID real de OpenCode (`id: null`): se
+materializa en el próximo prompt.
 
 ### 5.2 `SessionStore` — internals
 
@@ -461,6 +502,23 @@ Las claves de conversación siguen el formato de §5.1: `telegram:{chat_id}` par
 Telegram, `api:{client_id}` para clientes API/Flet autenticados con bearer token,
 y `flet:local` únicamente como clave local/legada. El ejemplo de arriba usa una
 conversación de Telegram.
+
+### 3.5 Tokens por chat (Telegram)
+
+- `POST /v1/admin/chat-tokens` con `{"chat_id": N}` (solo loopback) crea un
+  token hash-only con identidad fijada `telegram:N` y devuelve
+  `{token, client_id, identity}` una sola vez.
+- `DELETE /v1/admin/chat-tokens/{client_id}` (solo loopback) revoca; la
+  siguiente petición con ese token recibe `401`.
+- CLI: `scripts/provision_chat_token.py issue <chat_id>` y
+  `scripts/provision_chat_token.py revoke <client_id>`. Usa `API_BASE_URL` o el
+  bind loopback (`API_HOST`/`API_PORT`).
+- El bot guarda los tokens por chat en `data/telegram_tokens.json`
+  (`ChatTokenStore`, escritura atómica tmp→replace, permisos `0600`
+  best-effort). Ese archivo no se commitea.
+- La identidad se deriva únicamente del bearer token (`telegram:{chat_id}`); los
+  headers `X-Conversation-Key`/`X-Telegram-Chat-Id` se ignoran. Los tokens de
+  pairing de Flet/APK conservan la identidad `api:{client_id}`.
 
 | Campo | Descripción |
 |---|---|
@@ -560,8 +618,9 @@ Cualquier otro valor lanza `ValueError` al construir el core.
   rechaza (fail closed).
 - El supervisor del manager revisa la salud cada 30 s y reinicia tras 3 fallos
   consecutivos.
-- El bot y la API reutilizan un mismo `opencode serve` (adopción); `stop()` solo
-  mata el proceso que el manager lanzó (ownership).
+- El proceso API (`api_main.py`) es el único dueño del manager: adopta un
+  `opencode serve` sano o lanza uno; `stop()` solo mata el proceso que el
+  manager lanzó (ownership). El bot no toca el engine.
 
 ### 6.3 Modo CLI (rollback)
 
@@ -583,13 +642,18 @@ opencode run --format json [--model <model>] [--agent <agent>] \
 
 ### 6.4 Lifecycle del servidor
 
-`services/server_lifecycle.py`:
+`services/server_lifecycle.py`, orquestado por `api_main.py`:
 
-1. `ensure_running()` antes de empezar a hacer polling.
-2. `run_forever()` como tarea supervisora.
-3. En el apagado: cancelar el supervisor y llamar `manager.stop()`.
-4. Un fallo de configuración o de arranque se registra y termina con
-   `SystemExit(1)`, sin traceback crudo.
+1. `api_main.py` adquiere `SingleProcessGuard` sobre `sessions.json`; si otro
+   proceso ya lo posee, falla explícitamente con exit 1 sin construir un segundo
+   store.
+2. Construye el core (`build_prompt_stack()`), ejecuta
+   `start_server_lifecycle(core.server_manager, start_polling=noop)`
+   (`ensure_running()` + supervisor) y después `run_api(core, settings)`.
+3. Un fallo de configuración o de arranque (`OpenCodeServerError`) se registra
+   con `log_startup_failure` y termina con `SystemExit(1)`, sin traceback crudo.
+4. En el apagado: `stop_server_lifecycle` cancela el supervisor y llama a
+   `manager.stop()`; el `finally` libera el guard.
 
 `warm_up_server()` es un warm-up opcional que nunca lanza: devuelve `False` ante
 un fallo de arranque para que el llamador muestre un aviso y reintente.
@@ -599,9 +663,11 @@ un fallo de arranque para que el llamador muestre un aviso y reintente.
 El motor acepta turnos realmente paralelos entre sesiones **distintas**, sin cola
 ni backlog, bajo una sola política GLOBAL:
 
-- **Pipeline único:** Telegram, la API y Flet entran por `PromptService.submit`
-  (Telegram vía `submit_active`, que resuelve la sesión activa y delega). No hay
-  atajo por `execute`; todos heredan reconcile + guard.
+- **Pipeline único:** todos los clientes (Telegram, Flet y futuros clientes)
+  entran por `/v1` y `PromptService.submit` (Telegram/APK mediante
+  `submit_active` cuando omiten sesión, que resuelve la activa y delega). No hay
+  atajo por `execute`; todos heredan reconcile + guard. El techo es process-wide
+  del proceso API, no por frontend.
 - **Límite GLOBAL:** `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`) es el
   techo **process-wide**, compartido por todos los clientes y frontends, no por
   conversación. La **misma** sesión sigue admitiendo un solo turno. Con `cli` el
@@ -710,8 +776,10 @@ Requisitos: `git`, `gh` instalado y autenticado, permisos de escritura.
 
 El handler no llama `os._exit` directamente: escribe `exit_code = 42` y activa
 `stop_event`. `run_bot()` ejecuta el apagado graceful y termina con
-`sys.exit(42)`. `launcher.bat` detecta el código 42, ejecuta
-`git checkout main`, `git pull origin main` y reinicia con `python bot.py`.
+`sys.exit(42)`. El reinicio es local del proceso bot: `launcher.bat` detecta el
+código 42, ejecuta `git checkout main`, `git pull origin main` y reinicia solo
+`python bot.py`; `api_main.py` y el motor OpenCode continúan y los turnos activos
+no se cancelan.
 
 ---
 
@@ -725,10 +793,20 @@ Flujo:
 
 1. El servidor emite `permission.asked`.
 2. `OpenCodeServerBackend` lo convierte en `PermissionRequest`.
-3. `PermissionRouter.request_permission()` lo difunde a todos los presenters
-   (Telegram y Flet) y espera la primera respuesta.
-4. El primer `resolve_from_ui()` gana; los clics duplicados se ignoran.
-5. El backend responde al servidor con `POST /permission/{id}/reply`.
+3. `PermissionRouter.request_permission()` lo pasa al presenter registrado por
+   la API (`ApiPermissionPresenter`), que resuelve la conversación dueña con
+   `SessionConvIndex` (registrado al crear/abrir/adoptar/cambiar sesión y antes
+   de submit) y emite `permission.asked` en el sink SSE de esa conversación
+   (`telegram:{chat_id}` o `api:{client_id}`).
+4. En Telegram, `TelegramPermissionConsumer` recibe el evento de su propio
+   stream (sin broadcast a otros chats ni a todos los `ALLOWED_CHAT_IDS`) y
+   envía el prompt con botones inline `perm:<id>:<reply>` solo al chat dueño.
+   Los pendientes se recuperan con `GET /v1/permissions` al reconectar.
+5. La respuesta del usuario llega por callback a `handlers/permissions.py` →
+   `POST /v1/permissions/{id}/reply`. Flet resuelve permisos por `/v1`.
+6. El primer `resolve_from_ui()` gana; los clics duplicados se ignoran.
+   `permission.resolved` edita el mensaje original (respuesta, timeout o vía).
+7. El backend responde al servidor con `POST /permission/{id}/reply`.
 
 Reglas:
 
@@ -737,6 +815,7 @@ Reglas:
 - Sin presenters: rechazo inmediato (fail closed).
 - Si la decisión no se pudo aplicar en el servidor, se marca
   `permission_reply_not_accepted` y la UI lo muestra.
+- Los mensajes "no aceptado" y timeout se siguen reflejando en el chat dueño.
 - `external_directory` controla accesos fuera del worktree.
 - `tools` está deprecado; prefiere `permission` para conservar los diálogos.
 
@@ -799,10 +878,11 @@ impone el límite.
 - `FletPermissionPresenter` muestra `ft.AlertDialog` modales, uno a la vez, con
   cola para solicitudes simultáneas.
 - Flet no usa un `FrontendGate` local: la autenticación es el bearer token de la
-  API (ver §10.2).
+  API (ver §10.3).
 - La identidad real de la conversación la fija el bearer token como
   **`api:{client_id}`**; `flet:local` (`flet_app/keys.py`) queda solo como clave
-  local de los controladores y como bucket legado de migración.
+  local de los controladores y como bucket legado de migración. Telegram usa
+  identidad `telegram:{chat_id}` con su token por chat (ver §10.2).
 
 ### 9.5 Sesiones recientes y cambio de sesión
 
@@ -847,7 +927,7 @@ impone el límite.
 
 - `main()` monta la UI y actúa como cliente de la API: no construye el core ni
   adopta/lanza el servidor OpenCode; el lifecycle del servidor pertenece al
-  proceso de la API (`api_main.py`, o `bot.py` con la API embebida).
+  proceso de la API (`api_main.py`).
 - En el primer arranque hace el pairing por loopback y persiste el bearer token
   en `data/flet_client.json`; las lecturas y escrituras van por `HttpGateway`.
 - El pump SSE (`FletEventPump`) se reconecta con backoff y **nunca** aborta un
@@ -866,26 +946,43 @@ Funciona tanto en modo editable como en una instalación no editable.
 
 ## 10. Autenticación
 
-### 10.1 Telegram
+### 10.1 Telegram (allow-list + token por chat)
 
-- `ALLOWED_CHAT_IDS` es la allow-list.
+- `ALLOWED_CHAT_IDS` sigue siendo la allow-list.
 - `load_telegram_config()` la valida y actualiza en sitio.
 - `run_bot()` guarda `TelegramGate(ALLOWED_CHAT_IDS)` en
   `bot_data[GATE_KEY]`.
 - `@authorized` (`handlers/__init__.py`) resuelve el gate y llama
   `authorize_request()`; si el gate falta o deniega, registra y retorna sin
   responder al chat.
-- Los callbacks de permisos también pasan por `@authorized`.
+- Cada chat autorizado opera contra `/v1` con su propio bearer token, emitido
+  por loopback y fijado a la identidad `telegram:{chat_id}`. El bot lo lee de
+  `data/telegram_tokens.json`.
+- `@authorized` y los callbacks de permisos también pasan por el gate.
 
-### 10.2 Flet
+### 10.2 Provisión de tokens por chat (loopback admin)
+
+- `POST /v1/admin/chat-tokens {"chat_id": N}` (solo loopback) emite un token
+  `sha256`-only con identidad fijada `telegram:N` y devuelve
+  `{token, client_id, identity}` una sola vez.
+- `DELETE /v1/admin/chat-tokens/{client_id}` (solo loopback) lo revoca; la
+  siguiente petición con ese token responde `401`.
+- `scripts/provision_chat_token.py issue <chat_id>` y
+  `scripts/provision_chat_token.py revoke <client_id>` son el CLI operativo.
+- La identidad se deriva únicamente del bearer token; los headers de delegación
+  (`X-Conversation-Key`, `X-Telegram-Chat-Id`, etc.) se ignoran por defecto.
+- La migración de esquema de `TokenStore` es aditiva e idempotente; los tokens
+  legacy sin identidad siguen resolviendo `api:{client_id}` (Flet/APK).
+
+### 10.3 Flet y pairing
 
 - La GUI se autentica contra la API con un **bearer token**: pairing por loopback
   en el primer arranque y persistencia en `data/flet_client.json`.
-- El token fija el `client_id`, que determina la clave de conversación
-  `api:{client_id}` (ver §9.4).
+- El token de pairing fija el `client_id`, que determina la clave de
+  conversación `api:{client_id}` (ver §9.4).
 - El acceso físico al dispositivo ya no es el límite de seguridad: el control
-  vive en la API (bind loopback por defecto, pairing solo por loopback y tokens
-  revocables).
+  vive en la API (bind loopback por defecto, pairing y provisión de chat solo
+  por loopback y tokens revocables).
 
 ---
 
@@ -894,8 +991,9 @@ Funciona tanto en modo editable como en una instalación no editable.
 ### 11.1 Configuración
 
 `core_config.setup_logger()` se llama **una vez** como primera acción de cada
-entry point (`bot.py`, `flet_app/main.py`) y en `tests/conftest.py` con un
-archivo temporal. Importar módulos no configura logging.
+entry point (`api_main.py`, `bot.py`, `flet_app/main.py`) y en
+`tests/conftest.py` con un archivo temporal. Importar módulos no configura
+logging.
 
 - `BOT_LOG_FORMAT=text`: `key=value` legible y greppable.
 - `BOT_LOG_FORMAT=json`: una línea JSON por registro (útil para `jq`/Loki).
@@ -937,10 +1035,10 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **1,830 tests** con `pytest --collect-only -q --strict-markers`.
-En Windows, `pytest -q` (default) ejecuta **1,824 aprobadas y 6 omitidas**: 4
-pruebas `e2e` se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de POSIX
-son preexistentes.
+En `main` la suite recolecta **2,007 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **2,000 aprobadas y 7 omitidas**: incluye
+4 pruebas `e2e` que se omiten sin `RUN_ENGINE_HARNESS=1` y pruebas exclusivas de
+POSIX preexistentes.
 
 ```bash
 # Suite completa no-e2e (default)
@@ -981,24 +1079,24 @@ comportamiento viven en `tests/pyramid_classification.py`.
 
 | Capa | Definición | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 884 |
-| `component` | UI/API/controlador con fakes; sin store/DB/red real | 464 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 394 |
-| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 45 |
-| `static` | Chequeo AST/fuente/import-scan sin proceso | 39 |
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 956 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 488 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 465 |
+| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
+| `static` | Chequeo AST/fuente/import-scan sin proceso | 50 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Denominadores y reglas (compartidos con `docs/governance.md`):
 
-- `B = unit + component + integration = 1,742`; `G = architecture + static = 84`;
-  `E = e2e = 4`; `T = B + G + E = 1,830`.
-- `unit`: 884 / 1,742 = **50.75 %** (PASS, guía 50–65 %, warning no bloqueante).
-- `component`: 464 / 1,742 = **26.64 %** (WARN de guía >25 %, no bloqueante).
-- `integration`: 394 / 1,742 = **22.62 %** (PASS, guía 15–25 %).
-- Gate duro `unit + component`: 1,348 / 1,742 = **77.38 %** (PASS, ≥75 %).
-- Guardrails `G/T`: 84 / 1,830 = **4.59 %** (PASS; objetivo ≤5 %, warning 5–8 %,
+- `B = unit + component + integration = 1,909`; `G = architecture + static = 94`;
+  `E = e2e = 4`; `T = B + G + E = 2,007`.
+- `unit`: 956 / 1,909 = **50.08 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 488 / 1,909 = **25.56 %** (WARN de guía >25 %, no bloqueante).
+- `integration`: 465 / 1,909 = **24.36 %** (PASS, guía 15–25 %).
+- Gate duro `unit + component`: 1,444 / 1,909 = **75.64 %** (PASS, ≥75 %).
+- Guardrails `G/T`: 94 / 2,007 = **4.68 %** (PASS; objetivo ≤5 %, warning 5–8 %,
   bloqueante >8 %).
-- E2E `E/T`: 4 / 1,830 = **0.22 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+- E2E `E/T`: 4 / 2,007 = **0.20 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
 
 Presupuestos de ejecución (local Windows):
 
@@ -1042,7 +1140,8 @@ está exento de la regla de 1 s y tiene objetivo ≤ 2 s.
 | Flet | `test_flet_render.py`, `test_flet_lifecycle.py`, `test_flet_data_controllers.py`, `test_edit_mode.py`, `test_navigation.py`, `test_drawer.py`, `test_status_strip.py` | Render, warm-up, controladores, modo edición, pantallas |
 | Logging | `test_log_*.py`, `test_json_formatter.py`, `test_keyvalue_formatter.py` | Formatters, propagación, request_id |
 | Servicios | `test_prompt_service_live_progress.py`, `test_workdir_service.py`, `test_pull_request_service.py`, `test_transcription_service.py`, `test_status_service.py`, `test_health_service.py`, `test_settings_service.py` | Lógica de negocio |
-| Auth | `test_authorized.py`, `test_frontend_gate.py` | Un solo camino de autorización |
+| Telegram HTTP/SSE | `test_telegram_event_pump.py`, `test_telegram_turn_renderer.py`, `test_telegram_permission_consumer.py`, `test_chat_token_store.py`, `test_provision_chat_token.py`, `test_env_example.py`, `test_launchers.py`, `tests/integration/test_telegram_http.py` | Pump/renderer/permisos por chat, tokens y provisión, arranque de dos procesos |
+| Auth | `test_authorized.py`, `test_frontend_gate.py`, `tests/api/test_tokens.py`, `tests/api/test_auth.py`, `tests/api/test_admin_chat_tokens.py` | Autorización, identidad por token fijado, provisión/revocación loopback |
 
 ---
 
@@ -1086,27 +1185,38 @@ pre-commit run --all-files
 
 ### 13.3 `launcher.bat`
 
-`launcher.bat` es el babysitter de Windows:
+`launcher.bat` es el babysitter de Windows de dos procesos:
 
 1. Activa `.venv` si existe.
-2. Ejecuta `python bot.py`.
-3. Si el código de salida es `42`: `git checkout main`, `git pull origin main`
-   y vuelve a arrancar.
-4. Cualquier otro código: pausa y muestra el estado.
+2. Arranca `python api_main.py` en su propia ventana (dueño de core, guard y
+   motor).
+3. Ejecuta `python bot.py` como cliente HTTP/SSE.
+4. Si el código de salida del bot es `42` (`/update`): `git checkout main`,
+   `git pull origin main` y vuelve a arrancar solo `python bot.py`; la API y el
+   motor siguen corriendo.
+5. Cualquier otro código: pausa y muestra el estado; la API sigue en su ventana.
 
-`run_bot.bat` es el arranque manual sin auto-restart.
+`run_bot.bat` es el arranque manual de ambos procesos sin auto-restart; si el
+bot sale con `42`, indica volver a ejecutarlo.
 
 ### 13.4 Exit code 42
 
-`/update` activa el apagado graceful y el proceso termina con `sys.exit(42)`.
-El launcher usa ese valor no estándar para distinguir una actualización de un
-fallo.
+`/update` activa el apagado graceful del proceso bot y termina con
+`sys.exit(42)`. El launcher usa ese valor no estándar para distinguir una
+actualización del bot de un fallo y reiniciar solo ese proceso.
 
 ---
 
 ## 14. Seguridad
 
 - **Allow-list:** solo chats autorizados; denegación silenciosa con log.
+- **Tokens:** bearer hash-only (`sha256`) en SQLite; tokens por chat fijados a
+  `telegram:{chat_id}` (provisión y revocación solo por loopback) y tokens de
+  pairing con identidad `api:{client_id}`. El token plano se devuelve una sola
+  vez; los headers de delegación se ignoran.
+- **Aislamiento de procesos:** `api_main.py` es el único dueño del core, del
+  guard y del motor OpenCode, y el único escritor de `sessions.json`; el bot no
+  abre SQLite, no toca el engine y solo habla `/v1` por HTTP/SSE.
 - **Concurrencia acotada:** la misma sesión admite un solo turno; sesiones
   distintas hasta el límite **GLOBAL** `API_MAX_CONCURRENT_TURNS` (process-wide,
   compartido por todos los frontends). El exceso se rechaza con `409`
@@ -1117,12 +1227,13 @@ fallo.
   DB; el SQL se interpola con escape de comillas (`''`) y la CLI no ofrece
   parámetros bind.
 - **Servidor:** loopback por defecto, Basic auth obligatoria, ownership del
-  proceso, `?directory=` por conversación.
-- **Permisos:** fail closed sin presenters; el humano decide `allow`/`always`/
-  `reject`.
+  proceso, `?directory=` por conversación; el bot no se conecta al engine.
+- **Permisos:** fail closed sin presenters; cada chat recibe solo sus permisos
+  por SSE (sin broadcast); el humano decide `allow`/`always`/`reject`.
 - **Logs:** `chat_id` enmascarado, claves de conversación enmascaradas,
   credenciales redactadas, password del servidor nunca se registra.
-- **Secretos:** no commitear `.env`; rotar el token y la password.
+- **Secretos:** no commitear `.env` ni `data/telegram_tokens.json`; rotar el
+  token de bot, los tokens de chat y la password.
 
 ---
 
@@ -1131,9 +1242,31 @@ fallo.
 ### El bot no responde
 
 1. Verifica que el proceso esté vivo (`launcher.bat` o `python bot.py`).
-2. Revisa `TELEGRAM_BOT_TOKEN`.
-3. Confirma que el chat esté en `ALLOWED_CHAT_IDS`.
-4. Busca `event=unauthorized` o errores de red en `bot.log`.
+2. Confirma que la API esté viva en `API_BASE_URL` (`GET /v1/health`).
+3. Revisa `TELEGRAM_BOT_TOKEN`.
+4. Confirma que el chat esté en `ALLOWED_CHAT_IDS` y que exista su token en
+   `data/telegram_tokens.json`.
+5. Busca `event=unauthorized`, `event=api_unavailable` o errores de red en
+   `bot.log`.
+
+### El bot no arranca: API no disponible
+
+El bot consulta `GET /v1/health` con backoff acotado y falla con un mensaje
+claro si la API no responde. Arranca `api_main.py` primero y confirma
+`API_BASE_URL`. Al recuperar la API, el bot puede arrancar sin reinicio manual
+de la API.
+
+### El bot recibe `401` de la API
+
+El token del chat falta, fue revocado o no coincide con la identidad esperada.
+Provisiona de nuevo con `scripts/provision_chat_token.py issue <chat_id>` (o
+revoca con `revoke <client_id>`) y revisa `data/telegram_tokens.json`. La
+provisión y revocación solo funcionan desde loopback.
+
+### `api_main.py` falla al arrancar por guard ocupado
+
+Otro proceso posee el lock de `sessions.json` (`API_LOCK_PATH`). Detén la
+instancia anterior; solo `api_main.py` adquiere el guard y construye el core.
 
 ### Falla al arrancar por `OPENCODE_SERVER_PASSWORD`
 
@@ -1212,8 +1345,11 @@ Decisiones vigentes:
 - El código es portable: `pathlib`, `shutil.which`, `asyncio`; la única rama
   Windows es `taskkill` en el backend CLI y las rutas de `gh` en
   `pull_request_service`.
-- `launcher.bat` es exclusivo de Windows. En Linux usa `systemd`, `supervisor`
-  o un script equivalente que reinicie tras el exit code 42.
+- `launcher.bat` es exclusivo de Windows. En Linux usa dos servicios o un gestor
+  de procesos (`systemd`, `supervisor`) para `api_main.py` y `bot.py`; reinicia
+  solo el bot ante el exit code 42.
+- Provisiona los tokens de chat con la API corriendo:
+  `.venv/bin/python scripts/provision_chat_token.py issue <chat_id>`.
 - **Sin VPS / despliegue local:** para levantar la API (`api_main.py`), Flet y
   Telegram en tu equipo y exponer la API por un túnel, consulta la sección
   [Quickstart sin VPS](README.md#quickstart-sin-vps) del README.
@@ -1239,20 +1375,22 @@ Decisiones vigentes:
 
 ```text
 Sdd-Orchestrator-Telegram-Bot/
-├── bot.py                          # Entry point de Telegram
-├── api_main.py                     # Entry point de la API HTTP/SSE (sin Telegram)
+├── bot.py                          # Entry point de Telegram (cliente HTTP/SSE)
+├── api_main.py                     # API HTTP/SSE; dueño de core, guard y motor
 ├── core_config.py                  # Config del core (sin SystemExit en import)
 ├── telegram_config.py              # Token + allow-list + fail-fast explícito
-├── launcher.bat                    # Babysitter Windows (exit 42 -> pull + restart)
-├── run_bot.bat                     # Arranque manual
+├── launcher.bat                    # Babysitter Windows (API + bot; exit 42 -> restart bot)
+├── run_bot.bat                     # Arranque manual de ambos procesos
 ├── get_chat_id.py                  # Utilidad para obtener chat_id
-├── sessions.json                   # Persistencia local (no versionada)
+├── sessions.json                   # Persistencia local (escritor único: API; no versionada)
 ├── sessions.example.json           # Plantilla
 ├── pyproject.toml                  # Deps, ruff, mypy, pytest, paquetes
 ├── .env.example                    # Plantilla de variables
 │
 ├── api/                            # API HTTP/SSE (/v1): routers, auth, SSE
-├── gateway/                         # GatewayClient: in-process, HTTP, DTOs, errores
+├── gateway/                         # GatewayClient: HTTP, in-process (tests/rollback), DTOs, errores
+├── scripts/                         # engine_validation.py, provision_chat_token.py, test_metrics.py
+├── data/telegram_tokens.json       # Tokens por chat (local, no versionado)
 │
 ├── services/                       # Core PTB-free
 │   ├── composition.py              # build_prompt_stack() / CoreStack
@@ -1284,7 +1422,7 @@ Sdd-Orchestrator-Telegram-Bot/
 │   ├── ai_provider_factory.py      # Factory de providers
 │   ├── opencode_cli_backend.py     # Rollback CLI
 │   ├── opencode_server_backend.py  # Backend HTTP/SSE
-│   ├── server_lifecycle.py         # Start/stop/supervisor
+│   ├── server_lifecycle.py         # Start/stop/supervisor (orquestado por api_main.py)
 │   └── opencode_server/            # Manager, client, errores
 │
 ├── frontends/telegram/             # Adaptadores de Telegram
@@ -1293,7 +1431,10 @@ Sdd-Orchestrator-Telegram-Bot/
 │   ├── chat_view.py                # ChatView + progreso
 │   ├── message_sender.py           # MarkdownV2 + fallback + split
 │   ├── formatting.py               # Troceo de mensajes (chunks)
-│   ├── permission_presenter.py     # Botones inline
+│   ├── permission_presenter.py     # TelegramPermissionConsumer (permisos por chat)
+│   ├── event_pump.py               # TelegramEventPump (SSE por chat)
+│   ├── turn_renderer.py            # TelegramTurnRenderer
+│   ├── token_store.py              # ChatTokenStore (data/telegram_tokens.json)
 │   ├── gate.py                     # TelegramGate
 │   ├── keys.py                     # telegram:{id}
 │   ├── strings.py                  # CoreStrings de Telegram
@@ -1327,7 +1468,7 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 1,830 tests (pirámide por marcadores)
+├── tests/                          # 2,007 tests (pirámide por marcadores)
 ├── docs/adr/                       # ADR 0001, 0002
 ├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
 ├── docs/screenshots/               # capturas de la GUI (.jpg)

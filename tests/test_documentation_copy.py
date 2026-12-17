@@ -13,6 +13,16 @@ from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _DOCS = ("README.md", "DOCUMENTACION.md")
+_API_DOCS = (
+    "docs/api/contract.md",
+    "docs/api/pairing.md",
+    "docs/api/target-architecture.md",
+    "docs/api/tls-reverse-proxy.md",
+)
+
+
+def _read(relative_path: str) -> str:
+    return (_REPO_ROOT / relative_path).read_text(encoding="utf-8")
 
 # Only the unmistakably-voseo accented imperatives/forms (plus "dale", which the
 # legacy naive grep flagged via "modales"). The accents avoid colliding with the
@@ -43,3 +53,61 @@ def test_word_boundary_ignores_legit_word_containing_dale() -> None:
     # regex is what makes the check trustworthy.
     assert re.search("dale", "modales") is not None
     assert re.search(r"\bdale\b", "modales") is None
+
+
+def test_docs_describe_two_process_split_chat_tokens_and_extras() -> None:
+    for name in _DOCS:
+        text = _read(name)
+        for needle in (
+            "api_main.py",
+            "telegram:{chat_id}",
+            "provision_chat_token.py",
+            "data/telegram_tokens.json",
+            "HttpGateway",
+            "HTTP/SSE",
+        ):
+            assert needle in text, f"{name} missing split/token guidance: {needle}"
+
+    contract = _read("docs/api/contract.md")
+    for needle in (
+        "POST /v1/admin/chat-tokens",
+        "telegram:{chat_id}",
+        "POST /v1/transcriptions",
+        "GET /v1/health/snapshot",
+        "API_ENABLED",
+    ):
+        assert needle in contract, f"contract.md missing: {needle}"
+
+    pairing = _read("docs/api/pairing.md")
+    for needle in (
+        "/v1/admin/chat-tokens",
+        "telegram:{chat_id}",
+        "data/telegram_tokens.json",
+    ):
+        assert needle in pairing, f"pairing.md missing: {needle}"
+
+    target = _read("docs/api/target-architecture.md")
+    for needle in ("P3 implementado", "api_main.py", "InProcessGateway", "HTTP/SSE"):
+        assert needle in target, f"target-architecture.md missing: {needle}"
+
+    tls = _read("docs/api/tls-reverse-proxy.md")
+    for needle in ("api_main.py", "API_ENABLED"):
+        assert needle in tls, f"tls-reverse-proxy.md missing: {needle}"
+
+
+def test_docs_have_no_stale_in_process_or_embedded_api_claims() -> None:
+    stale = (
+        "API embebida",
+        "no los ejecutes al mismo tiempo",
+        "Telegram in-process",
+        "bot arranca la API",
+        "InProcessGateway(core",
+        "InProcessGateway` llama al servicio en el mismo proceso",
+        "1,830",
+        "1,824",
+        "≈1890",
+    )
+    for name in (*_DOCS, *_API_DOCS, "docs/governance.md", "docs/GUIA-VISUAL.md"):
+        text = _read(name)
+        for needle in stale:
+            assert needle not in text, f"{name} still claims stale architecture: {needle}"

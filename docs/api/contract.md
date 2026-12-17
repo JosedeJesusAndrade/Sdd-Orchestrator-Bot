@@ -10,12 +10,17 @@
 - **Excepción conocida:** `GET /metrics` se monta en la raíz del proceso (no bajo `/v1`) porque es la ruta convencional de scrapeo de Prometheus; sigue estando protegida.
 - **Formato de respuesta:** `application/json; charset=utf-8`. Las marcas de tiempo son cadenas ISO-8601 en UTC con sufijo `Z`.
 - **Stream de eventos:** `text/event-stream`.
-- **Identificadores:** `turn_id` tiene la forma `t-<12 hex>`; `client_id` es opaco (12 caracteres hex); la conversación autenticada se representa en el servidor como `api:{client_id}`.
+- **Identificadores:** `turn_id` tiene la forma `t-<12 hex>`; `client_id` es opaco (12 caracteres hex); la conversación autenticada se representa en el servidor como `api:{client_id}` para tokens de pairing o `telegram:{chat_id}` para tokens de chat de Telegram. La identidad se deriva exclusivamente del bearer token.
 - **Cuerpos de petición:** se validan con modelos pydantic que **rechazan campos desconocidos** (`extra="forbid"`). Un cuerpo inválido responde `422`.
 
 ## 2. Autenticación y rutas abiertas frente a protegidas
 
-El mecanismo primario es `Authorization: Bearer <token>`. El token se obtiene mediante el flujo de pairing (ver [`pairing.md`](./pairing.md)). En `/v1/events` existe un fallback opcional por query string (`?access_token=`) que solo se habilita con `API_SSE_ALLOW_QUERY_TOKEN` y está apagado por defecto.
+El mecanismo primario es `Authorization: Bearer <token>`. Hay dos clases de token:
+
+- **Token de dispositivo (pairing):** se obtiene con el flujo de pairing (ver [`pairing.md`](./pairing.md)) y resuelve a `api:{client_id}` (Flet/APK).
+- **Token de chat de Telegram:** se emite solo por loopback con `POST /v1/admin/chat-tokens`, queda fijado a `telegram:{chat_id}` y se devuelve una sola vez; el servidor persiste solo `sha256(token)`.
+
+La identidad se deriva únicamente del bearer token. Los headers de delegación (`X-Conversation-Key`, `X-Telegram-Chat-Id`, etc.) se ignoran. En `/v1/events` existe un fallback opcional por query string (`?access_token=`) que solo se habilita con `API_SSE_ALLOW_QUERY_TOKEN` y está apagado por defecto.
 
 | Ruta | Requisito |
 |---|---|
@@ -23,6 +28,8 @@ El mecanismo primario es `Authorization: Bearer <token>`. El token se obtiene me
 | `POST /v1/pairing/exchange` | **Abierta** (paso de arranque que canjea el código por un token). |
 | `POST /v1/pairing/code` | **Solo loopback** (operador en el host; sin bearer). |
 | `POST /v1/pairing/revoke` | **Solo loopback** (operador en el host; sin bearer). |
+| `POST /v1/admin/chat-tokens` | **Solo loopback** (operador en el host; sin bearer). |
+| `DELETE /v1/admin/chat-tokens/{client_id}` | **Solo loopback** (operador en el host; sin bearer). |
 | `GET /v1/ready` | **Protegida** (Bearer). |
 | `GET /metrics` | **Protegida** (Bearer). |
 | Resto de rutas `/v1` y `GET /v1/events` | **Protegidas** (Bearer). |
@@ -100,6 +107,10 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 | `POST /v1/pairing/code` | loopback | — | `{code, expires_in}` | `200`, `403` (no loopback) |
 | `POST /v1/pairing/exchange` | abierta | `{code}` | `{token, client_id}` | `200`, `401` (código desconocido/usado/expirado) |
 | `POST /v1/pairing/revoke` | loopback | `{client_id}` | `{revoked: bool}` | `200`, `403` (no loopback) |
+| `POST /v1/admin/chat-tokens` | loopback | `{chat_id}` | `{token, client_id, identity}` | `200`, `403` (no loopback), `422` (`chat_id` inválido/0) |
+| `DELETE /v1/admin/chat-tokens/{client_id}` | loopback | — | `{revoked: bool}` | `200`, `403` (no loopback) |
+
+Tokens de chat (Telegram): `POST /v1/admin/chat-tokens` emite un token hash-only con identidad fijada `telegram:{chat_id}` y devuelve el secreto una sola vez. `DELETE /v1/admin/chat-tokens/{client_id}` lo revoca; la siguiente petición con ese token responde `401`. El CLI loopback equivalente es `scripts/provision_chat_token.py issue <chat_id>` / `revoke <client_id>`; el bot guarda el token por chat en `data/telegram_tokens.json`. Los tokens de pairing de Flet/APK conservan `api:{client_id}` sin re-pairing.
 
 ### 4.2 Salud y métricas
 
@@ -107,9 +118,10 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 |---|---|---|---|
 | `GET /v1/health` | abierta | `{status, uptime, version}` | `200` |
 | `GET /v1/ready` | **(P)** | `{ready, engine_healthy, store_readable, api_enabled}` | `200`, `503` (no listo) |
+| `GET /v1/health/snapshot` | **(P)** | `HealthSnapshotOut` | `200` |
 | `GET /metrics` | **(P)** | Texto Prometheus (`text/plain; version=0.0.4`) | `200`, `401` |
 
-`/v1/health` no toca auth, engine ni almacén. `/v1/ready` reporta engine sano + almacén legible + `API_ENABLED`.
+`/v1/health` no toca auth, engine ni almacén (`bot.py` lo sondea al arrancar con backoff acotado). `/v1/ready` reporta engine sano + almacén legible + `API_ENABLED`. `API_ENABLED` es un flag de **readiness**: `api_main.py` siempre sirve `/v1`; el flag solo se refleja en `api_enabled` (y condiciona `ready`). `GET /v1/health/snapshot` devuelve el `HealthSnapshotOut` del core (`version`, `uptime_seconds`, `python`, `connected`, `bot_user`, `oc_session_count`, `workdir`, `model`); el bot fusiona ese snapshot con su probe local de conectividad.
 
 `GET /metrics` expone, entre otras, las métricas de concurrencia (R-OBS-01):
 
@@ -159,7 +171,7 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 
 | Método y ruta | Auth | Petición | Respuesta | Estados |
 |---|---|---|---|---|
-| `POST /v1/prompts` | **(P)** | `{text, client_msg_id?, session?}` | `202 {turn_id, status, session, session_id?}` | `202`, `409` (busy), `403` (denegado) |
+| `POST /v1/prompts` | **(P)** | `{text, client_msg_id?, session?, source_label?, strings?}` | `202 {turn_id, status, session, session_id?}` | `202`, `409` (busy), `403` (denegado) |
 | `POST /v1/prompts/cancel` | **(P)** | `{session?}` | `{cancelled}` | `200` |
 | `GET /v1/prompts/state` | **(P)** | query `session` (opcional) | `{busy, session_id, server_status, session}` | `200` |
 | `POST /v1/prompts/reconcile` | **(P)** | `{session?}` | `ReconcileResult` | `200` |
@@ -170,6 +182,7 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 - `GET /v1/prompts/state?session=` devuelve el estado de **esa** sesión; sin `session` devuelve el agregado compatible (`busy` booleano).
 - `POST /v1/prompts/cancel {session}` cancela **solo** esa sesión (sin `session`, la activa) y es idempotente.
 - `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
+- `source_label` y `strings` son campos **aditivos opcionales**: Telegram los envía para conservar su etiqueta (`"📱 Telegram"`) y su copy; los clientes existentes que los omiten mantienen el copy por defecto (`"API"`/`API_STRINGS`) y la misma forma de respuesta.
 - `ReconcileResult`: `session_id`, `server_status`, `aborted_stale`, `busy`.
 
 ### 4.6 Permisos
@@ -211,7 +224,27 @@ DTO principales:
 
 Escape de path y operaciones prohibidas responden `403 forbidden` (`error.kind = "workdir"`); entradas inválidas responden `400 workdir_error`. Un `value` booleano o no escalar en settings responde `422`.
 
-### 4.8 Capacidad del motor y degradación
+### 4.8 Extras core-backed (Telegram)
+
+Todas requieren Bearer y usan DTOs de `api/schemas.py` (re-exportados por `gateway/dto.py`). Son las operaciones que Telegram necesita del core; `/update` y `get_me` permanecen locales al proceso bot y no tienen endpoint `/v1`.
+
+| Método y ruta | Auth | Petición | Respuesta | Estados |
+|---|---|---|---|---|
+| `POST /v1/transcriptions` | **(P)** | audio por multipart (`audio`/`file`/`voice`) o cuerpo crudo (`?filename=`), límite 25 MiB | `{text: string \| null}` | `200`, `413`, `422`, `504` |
+| `POST /v1/pull-requests/branch-name` | **(P)** | `{title}` | `{branch_name}` | `200`, `422` |
+| `POST /v1/pull-requests` | **(P)** | `{title, branch_name?}` | `PullRequestOutcomeOut` | `200`, `422` |
+| `POST /v1/sessions/active/reset` | **(P)** | — | `ResetActiveOut {name}` | `200` |
+| `GET /v1/workdir/projects` | **(P)** | — | `ProjectsSnapshotOut` | `200` |
+| `POST /v1/workdir/projects/switch` | **(P)** | `{query}` | `ResolveResultOut` | `200`, `422` |
+| `GET /v1/health/snapshot` | **(P)** | — | `HealthSnapshotOut` | `200` |
+
+- `TranscriptionOut`: `text` (`null` si la transcripción no está habilitada). Errores: `413 payload_too_large`, `422 invalid_request`, `504 timeout`.
+- `PullRequestOutcomeOut`: `created`, `nothing_to_commit`, `title`, `url`, `output`, `branch_name`, `error_stage`, `error_detail`.
+- `ProjectsSnapshotOut`: `root`, `current`, `entries[]`, `error?`; `ResolveResultOut`: `query`, `found`, `entry?`, `candidates[]`, `error?`. El error de proyecto es discriminado (`kind`, `root`, `query`, `candidates`).
+- `POST /v1/sessions/active/reset` limpia el ID de la sesión activa preservando nombre y modelo.
+- `HealthSnapshotOut`: `version`, `uptime_seconds`, `python`, `connected`, `bot_user`, `oc_session_count`, `workdir`, `model` (core-only; el bot fusiona su probe local de conectividad).
+
+### 4.9 Capacidad del motor y degradación
 
 El límite configurado es `API_MAX_CONCURRENT_TURNS` (default `3`, rango `1-8`);
 es un límite **GLOBAL del proceso** compartido por todos los frontends, no por
@@ -245,7 +278,7 @@ Respuesta `text/event-stream`. Al conectar, el servidor envía:
 3. Replay de eventos posteriores a `Last-Event-ID` (si el id sigue en el buffer) **o** un `resync` (si el id es desconocido, hay hueco o el buffer se desbordó).
 4. Eventos en vivo y un heartbeat `: hb <id>` cada `API_SSE_HEARTBEAT` segundos.
 
-El stream está acotado a la conversación del cliente autenticado. Con `?session=<handle>` se filtran **replay y eventos en vivo** por `session_name` (o `session_id`); los marcos de control `hello` y `resync` **siempre pasan** (no se filtran). Sin `?session` el cliente recibe el stream completo de la conversación. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state?session=` al (re)conectar.
+El stream está acotado a la conversación del cliente autenticado: un token de chat `telegram:{chat_id}` solo recibe eventos de esa conversación y no hay broadcast entre chats. Con `?session=<handle>` se filtran **replay y eventos en vivo** por `session_name` (o `session_id`); los marcos de control `hello` y `resync` **siempre pasan** (no se filtran). Sin `?session` el cliente recibe el stream completo de la conversación. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state?session=` al (re)conectar.
 
 **Replay multi-terminal (P2).** Con varios turnos concurrentes el sink conserva
 un terminal por `turn_id`. `replay(Last-Event-ID)` devuelve **todos** los
@@ -296,7 +329,7 @@ data: {"v":1,"type":"turn.progress","event_id":42,...}
 | `turn.completed` | `{text}` | Turno completado (terminal). |
 | `turn.cancelled` | `{text}` | Turno cancelado (terminal). |
 | `turn.error` | `{kind: "turn_error", detail}` | Turno fallido (terminal). |
-| `permission.asked` | `{request_id, permission, patterns, agent, metadata_summary}` | El core solicita un permiso. |
+| `permission.asked` | `{request_id, permission, patterns, agent, metadata_summary}` | El core solicita un permiso; se emite solo en el sink SSE de la conversación dueña (resuelta con `SessionConvIndex`). |
 | `permission.resolved` | `{request_id, reply, timed_out, via}` | El permiso se resolvió. `via` ∈ `ui` \| `timeout` \| `cancel` \| `turn_ended`. |
 | `status.changed` | `{busy, server_status, session_id}` | **Reservado** en v1 y **descartado junto con R-SSE-09**: no se emite al conectar; el cliente usa `GET /v1/prompts/state`. |
 

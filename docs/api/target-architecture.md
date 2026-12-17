@@ -1,86 +1,67 @@
 # Arquitectura objetivo: frontends como clientes de la API
 
-- **Ámbito:** dirección de largo plazo de la capa de frontends.
-- **Estado de este cambio (`bot-api`):** la API `/v1` **está implementada**; los frontends todavía no migran a ella.
-- **Follow-on:** `frontends-as-api-clients` (documentado aquí, **no implementado** en este cambio).
+- **Ámbito:** dirección de la capa de frontends y estado implementado.
+- **Estado:** la API `/v1` y el split físico de dos procesos (`telegram-as-api-client`, P3) están implementados. `api_main.py` es el dueño único del core, del guard y del motor OpenCode; Flet y Telegram son clientes HTTP/SSE; `InProcessGateway` queda para pruebas, herramientas internas y rollback.
+- **Pendiente:** el APK futuro y los follow-ons de la sección 5.
 
 ## 1. Premisa
 
-La API `/v1` es la **puerta de entrada del producto**. Todos los frontends serán, con el tiempo, clientes del mismo contrato HTTP/SSE:
+La API `/v1` es la **puerta de entrada del producto**. Todos los clientes hablan el mismo contrato HTTP/SSE:
 
-- el **APK** es el cliente principal;
+- el **APK** es el cliente futuro principal;
 - **Telegram** es un cliente real;
 - **Flet** es el taller de desarrollo (canario contra el contrato exacto del APK).
 
-## 2. Estado actual y estado objetivo
-
-Estado actual (después de `bot-api`):
+## 2. Estado actual (P3 implementado)
 
 ```
-                 ┌──────────────────────────────────────────────┐
-  APK (futuro)   │  API /v1  (implementada, API_ENABLED OFF)     │
-                 │    routers → CoreStack → engine (loopback)   │
-  Telegram ─────▶│  PTB handler (in-process)  ──▶ CoreStack     │
-  Flet     ─────▶│  Flet in-process           ──▶ CoreStack     │
-                 └──────────────────────────────────────────────┘
+  APK futuro ──HTTP/SSE──┐
+  Telegram   ──HTTP/SSE──┼──► API /v1 (api_main.py) ──► CoreStack ──► engine (loopback, solo API)
+  Flet       ──HTTP/SSE──┘      core + guard + lifecycle del motor
 ```
 
-- Telegram llama al `CoreStack` **in-process** (PTB).
-- Flet llama al `CoreStack` **in-process**.
-- La API `/v1` ya existe y habla con el mismo `CoreStack`, pero los frontends todavía **no** la usan.
-
-Estado objetivo (`frontends-as-api-clients`):
-
-```
-  APK ─────────────┐
-  Telegram ────────┤──HTTPS/SSE──▶  API /v1  ──▶  CoreStack  ──▶  engine (loopback)
-  Flet (dev) ──────┘
-```
-
-- Los tres frontends son **clientes de la misma `/v1`**.
-- No hay lógica de negocio duplicada por frontend: el contrato es uno solo.
-- La API sigue siendo un **transporte delgado** sobre el mismo `CoreStack`.
+- `api_main.py` es el único proceso que construye `CoreStack` (`build_prompt_stack()`), adquiere `SingleProcessGuard`, posee el lifecycle del servidor OpenCode y escribe `sessions.json`.
+- `bot.py` es un cliente HTTP/SSE puro: PTB + `HttpGateway` por chat (token fijado a `telegram:{chat_id}`) + `TelegramEventPump`, `TelegramTurnRenderer` y `TelegramPermissionConsumer`. No importa el core, el guard ni el servidor HTTP y no toca el engine.
+- `flet_app/main.py` es cliente HTTP/SSE con token de pairing (`api:{client_id}`) y no construye el core.
+- `InProcessGateway` no forma parte del camino de producción.
+- `API_ENABLED` es solo un flag de readiness reportado por `GET /v1/ready`; `api_main.py` siempre sirve `/v1`.
 
 ## 3. Qué ya está listo
 
-- Contrato estable de `/v1` (ver [`contract.md`](./contract.md)): endpoints, DTO, envelope de error, vocabulario SSE.
-- Autenticación por pairing y tokens por dispositivo (ver [`pairing.md`](./pairing.md)).
-- Despliegue con TLS en reverse proxy, API en loopback (ver [`tls-reverse-proxy.md`](./tls-reverse-proxy.md)).
-- Resiliencia: el turno sobrevive a la desconexión; SSE con replay/`resync`; backpressure acotado.
+- Contrato estable de `/v1` (ver [`contract.md`](./contract.md)): endpoints, DTOs de fuente única (`api/schemas.py`, re-exportados por `gateway/dto.py`), envelope de error y vocabulario SSE.
+- Autenticación: pairing por dispositivo (`api:{client_id}`) y tokens por chat de Telegram (`telegram:{chat_id}`) emitidos por loopback admin/CLI (ver [`pairing.md`](./pairing.md)).
+- Extras core-backed en `/v1`: transcripciones, pull requests y branch name, reset de sesión activa, workdir projects/switch y health snapshot. `/update` y `get_me` permanecen locales al proceso bot.
+- Resiliencia: el turno sobrevive a la desconexión; SSE con replay/`resync` y `Last-Event-ID`; el bot reconcilia turnos en curso/terminales al reiniciar sin reenviar el prompt; permisos por conversación vía `SessionConvIndex` (sin broadcast entre chats).
+- Despliegue con TLS en reverse proxy y API en loopback (ver [`tls-reverse-proxy.md`](./tls-reverse-proxy.md)).
 - Observabilidad: request-id, línea `http_request`, eventos `sse_*`, `/metrics`, `/health` y `/ready`.
 
-## 4. Qué hace `frontends-as-api-clients` (fuera de alcance aquí)
+## 4. Implementación de frontends como clientes de la API
 
-Este cambio **no** implementa el follow-on. Cuando se aborde, cubrirá:
+- **Telegram:** migrado a cliente HTTP/SSE con token por chat, pump SSE con reconciliación, renderer por edición, permisos por chat y voz por upload (`/v1/transcriptions`). Conserva PTB, comandos, inline keyboards y copy propio.
+- **Flet:** cliente HTTP/SSE con pairing por loopback y `api:{client_id}`.
+- **InProcessGateway:** se conserva para pruebas, herramientas internas y rollback, con paridad de DTOs y errores respecto de `HttpGateway`.
+- **Pendiente:** implementar el APK sobre el mismo contrato y flujo de pairing.
 
-- Migrar **Flet** de llamadas in-process a cliente HTTP/SSE de `/v1` (la Flet se vuelve el canario de desarrollo).
-- Migrar **Telegram** a cliente de `/v1` donde aporte valor (manteniendo su UX de chat).
-- Definir el cliente que consumirá el **APK**, reutilizando el mismo contrato y el flujo de pairing.
-- Retirar gradualmente las rutas in-process redundantes, sin romper la compatibilidad de las claves `telegram:`/`flet:` existentes.
-
-## 5. No-objetivos de este cambio (`bot-api`)
+## 5. No-objetivos vigentes
 
 - Streaming token por token (v1 entrega progreso coalescido).
 - La UI web y el código del APK.
-- Multi-tenant/OAuth más allá de bearer + pairing.
-- Cambiar la exposición del engine: permanece en loopback, solo para el bot (**D1**).
-- Persistir el log de eventos entre reinicios (v1 resuelve con `resync`).
+- Multi-tenant/OAuth más allá de bearer + pairing/tokens por chat.
+- Exponer el engine: permanece en loopback y solo lo toca `api_main.py` (**D1**).
+- Persistir el log de eventos entre reinicios (v1 resuelve con `resync` y reconciliación).
 
-## 6. Endurecimiento hexagonal implementado (`hexagonal-hardening`)
+## 6. Endurecimiento hexagonal implementado
 
-El core ya cumple estos invariantes tras P1–P5, antes de que los frontends
-migren a la API:
-
-- **Pipeline único.** Telegram, la API y Flet entry a `PromptService.submit`
-  (Telegram por `submit_active`, que resuelve la sesión activa y delega). No hay
-  un camino corto por `execute`.
-- **Límite GLOBAL.** `API_MAX_CONCURRENT_TURNS` es un techo **process-wide**
-  compartido por todos los frontends; el límite efectivo es
+- **Pipeline único.** Todos los clientes entran por `/v1` y `PromptService.submit`
+  (Telegram/Flet mediante `submit_active` cuando omiten sesión, que resuelve la
+  sesión activa y delega). No hay un camino corto por `execute`.
+- **Límite GLOBAL.** `API_MAX_CONCURRENT_TURNS` es un techo **process-wide** del
+  proceso API compartido por todos los clientes; el límite efectivo es
   `min(configured, engine.supported_turns)`. El sub-cap por-cliente es opcional
   (default off) y no reduce el techo global.
-- **API perezosa.** Con `API_ENABLED` apagado, `import bot` no carga
-  `fastapi`/`uvicorn`/`api.*`; el transporte HTTP se importa en `_start_api()`
-  solo cuando se enciende.
+- **Separación física.** `bot.py` no importa el core, el guard ni internals de
+  `api.*`; `api_main.py` no importa Telegram ni Flet; `gateway/http.py` no
+  importa `services`/`api`/`opencode`.
 - **Puertos C3.** `SessionService`/`HealthService` reciben
   `fetch_sessions`/`session_stats`/`invalidate` por inyección;
   `ActiveTurnsSource` tipa el pull de `/metrics` y `EngineCapacitySource` oculta
@@ -88,15 +69,16 @@ migren a la API:
   importa en el cuerpo de los servicios.
 
 ```
-  Telegram ─▶ submit_active ─┐
-  API /v1  ─▶ submit ────────┼─▶ PromptService.submit ─▶ engine
-  Flet     ─▶ submit ────────┘        (GLOBAL guard + pipeline)
+  Telegram (bot.py) ─▶ HttpGateway ─┐
+  Flet             ─▶ HttpGateway ──┼─▶ API /v1 ─▶ PromptService.submit ─▶ engine
+  APK futuro       ─▶ HttpGateway ──┘             (GLOBAL guard + pipeline)
 ```
 
-## 7. Invariantes que el follow-on debe preservar
+## 7. Invariantes que deben preservarse
 
-- **Un solo contrato:** los tres frontends hablan la misma `/v1`; no se bifurca por cliente.
+- **Un solo contrato:** todos los frontends hablan la misma `/v1`; no se bifurca por cliente (las diferencias de copy/UI las resuelve el frontend).
 - **Transporte delgado:** sin lógica de negocio en `api/`; cada ruta llama 1:1 a un método de servicio.
-- **D1 intacta:** el engine OpenCode nunca se expone a los frontends.
+- **D1 intacta:** el engine OpenCode nunca se expone a los frontends y solo lo consume `api_main.py`.
 - **Resiliencia:** el turno sobrevive a la desconexión; `resync` + reconciliación tras reinicio.
-- **Aislamiento por dispositivo:** `api:{client_id}` por token.
+- **Aislamiento por token:** `api:{client_id}` por dispositivo y `telegram:{chat_id}` por chat; la identidad se deriva solo del bearer y los headers de delegación se ignoran.
+- **Escritor único:** solo `api_main.py` toca `SessionStore`/`sessions.json` y el motor; los clientes no abren el store.

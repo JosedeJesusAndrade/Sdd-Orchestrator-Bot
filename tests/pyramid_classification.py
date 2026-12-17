@@ -26,15 +26,17 @@ from __future__ import annotations
 # tasks 4.1-4.4 (api_main lifecycle, bot.py pure HTTP client, ASGI Telegram HTTP
 # integration, launchers/env guards), and Phase 5 tasks 5.1-5.5 (SSE
 # reconnect/resync/restart behavioral tests, extras parity and protocol guards,
-# migration/identity regression, InProcessGateway production-exclusion scans):
-# unit=956, component=488, integration=465, architecture=44, static=48, e2e=4
-# (B=1909, G=92, E=4, T=2005).
+# migration/identity regression, InProcessGateway production-exclusion scans),
+# and Phase 6 tasks 6.1-6.3 (docs copy guards for split/chat tokens/extras and
+# stale in-process/embedded-API claims):
+# unit=956, component=488, integration=465, architecture=44, static=50, e2e=4
+# (B=1909, G=94, E=4, T=2007).
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 956,
     'component': 488,
     'integration': 465,
     'architecture': 44,
-    'static': 48,
+    'static': 50,
     'e2e': 4,
 }
 

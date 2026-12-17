@@ -1,7 +1,7 @@
 # TLS y reverse proxy
 
 - **Ámbito:** exposición segura de la API `/v1` fuera del host.
-- **Principio (D1):** el engine OpenCode permanece en loopback y solo lo toca el bot. El reverse proxy **nunca** publica el engine, solo la API del bot.
+- **Principio (D1):** el engine OpenCode permanece en loopback y solo lo toca el proceso API (`api_main.py`). El reverse proxy **nunca** publica el engine, solo la API del bot.
 
 ## 1. Postura de red
 
@@ -16,12 +16,12 @@ Flujo:
 cliente ──HTTPS──▶ reverse proxy (Caddy/nginx) ──HTTP loopback──▶ 127.0.0.1:8000 (API)
                                                                        │
                                                                        ▼
-                                                       engine OpenCode 127.0.0.1:4096 (solo bot)
+                                                       engine OpenCode 127.0.0.1:4096 (solo API/api_main.py)
 ```
 
 ## 2. Requisitos previos
 
-1. Habilitar la API en `.env`:
+1. Configurar el bind loopback y el flag de readiness en `.env`:
 
    ```dotenv
    API_ENABLED=1
@@ -29,8 +29,10 @@ cliente ──HTTPS──▶ reverse proxy (Caddy/nginx) ──HTTP loopback─�
    API_PORT=8000
    ```
 
+   `api_main.py` siempre sirve `/v1`; `API_ENABLED=1` solo marca la API como habilitada en `/v1/ready` (`api_enabled`). Los clientes (bot y Flet) usan `API_BASE_URL` apuntando al proxy o túnel.
+
 2. Un nombre DNS que resuelva al host del proxy y un certificado utilizable por el proxy (Let's Encrypt o corporativo).
-3. Confirmar que la API responde en loopback:
+3. Confirmar que la API responde en loopback (con `api_main.py` en ejecución como dueño del core, guard y motor):
 
    ```bash
    curl -s http://127.0.0.1:8000/v1/health
@@ -92,6 +94,8 @@ El `proxy_buffering off` y el `proxy_read_timeout` largo son importantes para `G
 - `GET /v1/health` es **abierta**: sirve para sondas de liveness del balanceador.
 - `GET /v1/ready` y `GET /metrics` son **protegidas** (Bearer). Si las sondas de readiness de un balanceador las necesitan, evalúa abrir `/v1/ready` en una versión futura; en v1 requieren token.
 - No publiques `/metrics` hacia Internet; restríngelo a la red de monitoreo.
+- Los clientes se autentican con bearer: pairing para Flet/APK (`api:{client_id}`) o tokens de chat provisionados por loopback para Telegram (`telegram:{chat_id}`).
+- Restringe en el proxy las rutas de administración (`/v1/pairing/code`, `/v1/pairing/revoke`, `/v1/admin/chat-tokens`) para que solo se usen localmente; están pensadas para loopback directo.
 
 ## 6. Encabezados y SSE
 
@@ -115,5 +119,5 @@ curl -N -H "Authorization: Bearer $TOKEN" https://api.example.com/v1/events
 
 ## 8. Lo que NO se expone
 
-- El engine OpenCode (`127.0.0.1:4096`) no se publica; solo el bot lo consulta (D1).
+- El engine OpenCode (`127.0.0.1:4096`) no se publica; solo el proceso API (`api_main.py`) lo consulta (D1).
 - La API no bindea interfaces públicas: siempre `API_HOST=127.0.0.1`.
