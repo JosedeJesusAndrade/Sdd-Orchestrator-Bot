@@ -17,15 +17,14 @@ import logging
 import os
 import tempfile
 from datetime import timedelta
-from typing import Any, cast
+from typing import cast
 
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
 from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
-from frontends.telegram.chat_view import TelegramChatView
-from frontends.telegram.container import AppContainer
+from frontends.telegram.container import AppContainer, resolve_turn_view
 from gateway.errors import GatewayConflictError, GatewayForbiddenError
 from gateway.extras import TelegramExtras
 from handlers import authorized
@@ -90,7 +89,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
 
         await container.gateway_for(chat_id).submit(
-            text, view=cast(Any, TelegramChatView(container.message_sender, chat_id))
+            text, view=resolve_turn_view(container, chat_id)
         )
 
     except GatewayConflictError as error:
@@ -149,9 +148,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     gateway = container.gateway_for(chat_id)
     try:
-        await gateway.submit(
-            prompt, view=cast(Any, TelegramChatView(container.message_sender, chat_id))
-        )
+        await gateway.submit(prompt, view=resolve_turn_view(container, chat_id))
     except GatewayConflictError as error:
         await msg.reply_text(copy_for_reason(error.reason, get_strings()))
     except GatewayForbiddenError:

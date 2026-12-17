@@ -1,14 +1,14 @@
-"""Tests for ``TelegramPermissionPresenter`` — no live Telegram, no server.
+"""Tests for Telegram permission copy and the non-broadcast compatibility shim.
 
-Covers the plain-text render (patterns/command/always), the three-button
-keyboard payload, fan-out to every configured chat, message-id bookkeeping,
-the resolve edit (outcome + keyboard removal), and graceful edit failures.
+The per-chat SSE consumer is covered in
+``tests/test_telegram_permission_consumer.py``. This file keeps the pure copy
+helpers pinned and proves the legacy ``TelegramPermissionPresenter`` shim no
+longer broadcasts to every allowed chat (R-TG-CLI-04).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import pytest
@@ -24,6 +24,7 @@ from frontends.telegram.permission_presenter import (
     TelegramPermissionPresenter,
     build_keyboard,
     format_permission_request,
+    result_text,
 )
 from services.permissions import PermissionDecision, PermissionRequest
 
@@ -54,17 +55,10 @@ class _FakeMessage:
 
 
 class _RecordingBot:
-    """Minimal PTB Bot double: records sends/edits, can fail selected chats."""
-
-    def __init__(self, *, fail_chats: set[int] | None = None, fail_edit: bool = False) -> None:
+    def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
         self.edits: list[dict[str, Any]] = []
-        self._fail_chats = fail_chats or set()
-        self._fail_edit = fail_edit
         self._next_id = 100
-        #: Optional hook invoked INSIDE ``send_message`` (before it returns) to
-        #: simulate a permission callback that wins the fast-click race.
-        self.on_sent: Callable[[], Awaitable[None]] | None = None
 
     async def send_message(
         self,
@@ -73,8 +67,6 @@ class _RecordingBot:
         parse_mode: str | None = None,
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> _FakeMessage:
-        if chat_id in self._fail_chats:
-            raise RuntimeError(f"chat {chat_id} unreachable")
         self._next_id += 1
         self.sent.append(
             {
@@ -84,10 +76,7 @@ class _RecordingBot:
                 "reply_markup": reply_markup,
             }
         )
-        message = _FakeMessage(self._next_id, text)
-        if self.on_sent is not None:
-            await self.on_sent()
-        return message
+        return _FakeMessage(self._next_id, text)
 
     async def edit_message_text(
         self,
@@ -96,8 +85,6 @@ class _RecordingBot:
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> _FakeMessage:
-        if self._fail_edit:
-            raise RuntimeError("message not found")
         self.edits.append(
             {
                 "chat_id": chat_id,
@@ -107,15 +94,6 @@ class _RecordingBot:
             }
         )
         return _FakeMessage(message_id, text)
-
-
-def _presenter(
-    bot: _RecordingBot, chat_ids: list[int] | None = None
-) -> TelegramPermissionPresenter:
-    return TelegramPermissionPresenter(cast(Bot, bot), chat_ids or [7])
-
-
-# ── Text rendering ────────────────────────────────────────────────────────
 
 
 def test_format_includes_action_pattern_command_and_always() -> None:
@@ -154,160 +132,6 @@ def test_keyboard_has_the_three_callback_payloads() -> None:
     ]
 
 
-# ── show() ────────────────────────────────────────────────────────────────
-
-
-async def test_show_sends_plain_text_with_keyboard() -> None:
-    bot = _RecordingBot()
-    presenter = _presenter(bot)
-    request = _request()
-
-    await presenter.show(request)
-
-    assert len(bot.sent) == 1
-    call = bot.sent[0]
-    assert call["chat_id"] == 7
-    assert call["text"] == format_permission_request(request)
-    # Plain text on purpose: shell patterns would break MarkdownV2.
-    assert call["parse_mode"] is None
-    assert isinstance(call["reply_markup"], InlineKeyboardMarkup)
-    assert [button.callback_data for button in call["reply_markup"].inline_keyboard[0]] == [
-        "perm:per_1:once",
-        "perm:per_1:always",
-        "perm:per_1:reject",
-    ]
-
-
-async def test_show_fans_out_and_stores_every_message_id() -> None:
-    bot = _RecordingBot()
-    presenter = _presenter(bot, [1, 2, 3])
-    request = _request()
-
-    await presenter.show(request)
-    assert [call["chat_id"] for call in bot.sent] == [1, 2, 3]
-
-    # Every sent message id is remembered: resolve edits all three messages.
-    await presenter.resolve(request.id, PermissionDecision(reply="once"))
-
-    original = format_permission_request(request)
-    assert [(edit["chat_id"], edit["message_id"]) for edit in bot.edits] == [
-        (1, 101),
-        (2, 102),
-        (3, 103),
-    ]
-    assert all(edit["text"] == f"{original}\n\n{RESULT_PERMITTED}" for edit in bot.edits)
-
-
-async def test_show_continues_when_one_chat_fails(caplog: pytest.LogCaptureFixture) -> None:
-    bot = _RecordingBot(fail_chats={2})
-    presenter = _presenter(bot, [1, 2, 3])
-
-    with caplog.at_level(logging.WARNING):
-        await presenter.show(_request())
-
-    assert [call["chat_id"] for call in bot.sent] == [1, 3]
-    assert any(
-        getattr(record, "event", "") == "permission_prompt_send_failed" for record in caplog.records
-    )
-
-
-async def test_show_logs_the_presenter_show_event(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    bot = _RecordingBot()
-    presenter = _presenter(bot)
-    request = _request()
-
-    with caplog.at_level(
-        logging.INFO, logger="opencode_bot.frontends.telegram.permission_presenter"
-    ):
-        await presenter.show(request)
-
-    shown = [
-        record
-        for record in caplog.records
-        if getattr(record, "event", "") == "permission_presenter_show"
-    ]
-    assert len(shown) == 1
-    assert getattr(shown[0], "presenter", None) == "telegram"
-    assert getattr(shown[0], "request_id", None) == request.id
-    assert getattr(shown[0], "chats", None) == 1
-    assert getattr(shown[0], "configured_chats", None) == 1
-
-
-# ── Fast-click race (#9) ──────────────────────────────────────────────────
-
-
-async def test_click_racing_the_send_still_edits_the_message() -> None:
-    """A callback can fire BEFORE ``send_message`` returns (#9).
-
-    The old code published ``_sent`` only after the whole loop, so ``resolve``
-    found nothing and the message kept its live buttons. The resolution is now
-    deferred and applied once the message id is known.
-    """
-    bot = _RecordingBot()
-    presenter = _presenter(bot, [1])
-    request = _request()
-    clicked: list[str] = []
-
-    async def click_inside_send() -> None:
-        clicked.append("yes")
-        await presenter.resolve(request.id, PermissionDecision(reply="once"))
-
-    bot.on_sent = click_inside_send
-
-    await presenter.show(request)
-
-    assert clicked == ["yes"]
-    assert len(bot.edits) == 1
-    edit = bot.edits[0]
-    assert edit["chat_id"] == 1
-    assert edit["message_id"] == 101
-    assert edit["text"] == f"{format_permission_request(request)}\n\n{RESULT_PERMITTED}"
-    assert isinstance(edit["reply_markup"], InlineKeyboardMarkup)
-    assert len(edit["reply_markup"].inline_keyboard) == 0
-
-    # Consumed: resolving again is a no-op.
-    await presenter.resolve(request.id, PermissionDecision(reply="reject"))
-    assert len(bot.edits) == 1
-
-
-async def test_click_during_the_first_send_resolves_every_later_message() -> None:
-    """A deferred click must close ALL fan-out messages, not only the first."""
-    bot = _RecordingBot()
-    presenter = _presenter(bot, [1, 2, 3])
-    request = _request()
-    sends = 0
-
-    async def click_once() -> None:
-        nonlocal sends
-        sends += 1
-        if sends == 1:
-            await presenter.resolve(request.id, PermissionDecision(reply="reject"))
-
-    bot.on_sent = click_once
-
-    await presenter.show(request)
-
-    assert len(bot.edits) == 3
-    assert [edit["message_id"] for edit in bot.edits] == [101, 102, 103]
-    assert all(edit["text"].endswith(RESULT_REJECTED) for edit in bot.edits)
-    assert all(len(edit["reply_markup"].inline_keyboard) == 0 for edit in bot.edits)
-
-    # Consumed and no stale deferred decision leaks into a reused request id.
-    await presenter.resolve(request.id, PermissionDecision(reply="once"))
-    assert len(bot.edits) == 3
-    sent_before = len(bot.sent)
-    await presenter.show(request)
-    assert len(bot.sent) == sent_before + 3
-    assert len(bot.edits) == 3
-    await presenter.resolve(request.id, PermissionDecision(reply="once"))
-    assert len(bot.edits) == 6
-
-
-# ── resolve() ─────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize(
     ("decision", "expected"),
     [
@@ -332,73 +156,39 @@ async def test_click_during_the_first_send_resolves_every_later_message() -> Non
         ),
     ],
 )
-async def test_resolve_edits_message_and_removes_keyboard(
+def test_result_text_maps_every_outcome(
     decision: PermissionDecision, expected: str
 ) -> None:
+    assert result_text(decision) == expected
+
+
+async def test_legacy_shim_delegates_for_a_single_chat() -> None:
     bot = _RecordingBot()
-    presenter = _presenter(bot, [1, 2])
+    presenter = TelegramPermissionPresenter(cast(Bot, bot), [7])
     request = _request()
 
     await presenter.show(request)
-    original_text = format_permission_request(request)
-    await presenter.resolve(request.id, decision)
-
-    assert len(bot.edits) == 2
-    for edit, chat_id in zip(bot.edits, (1, 2), strict=True):
-        assert edit["chat_id"] == chat_id
-        assert edit["text"] == f"{original_text}\n\n{expected}"
-        assert isinstance(edit["reply_markup"], InlineKeyboardMarkup)
-        assert len(edit["reply_markup"].inline_keyboard) == 0
-
-    # Consumed: a second resolve (e.g. timeout after a click) is a no-op.
-    edits_before = len(bot.edits)
     await presenter.resolve(request.id, PermissionDecision(reply="once"))
-    assert len(bot.edits) == edits_before
 
-
-async def test_resolve_unknown_request_is_a_noop() -> None:
-    bot = _RecordingBot()
-    presenter = _presenter(bot)
-
-    await presenter.resolve("per_unknown", PermissionDecision(reply="once"))
-
-    assert bot.edits == []
-
-
-async def test_edit_failure_is_swallowed_and_logged(caplog: pytest.LogCaptureFixture) -> None:
-    bot = _RecordingBot(fail_edit=True)
-    presenter = _presenter(bot)
-    request = _request()
-
-    await presenter.show(request)
-    with caplog.at_level(logging.DEBUG):
-        await presenter.resolve(request.id, PermissionDecision(reply="once"))
-
-    assert any(
-        getattr(record, "event", "") == "permission_prompt_edit_failed" for record in caplog.records
+    assert len(bot.sent) == 1
+    assert bot.sent[0]["chat_id"] == 7
+    assert bot.edits[0]["text"] == (
+        f"{format_permission_request(request)}\n\n{RESULT_PERMITTED}"
     )
 
 
-async def test_resolve_logs_the_presenter_resolve_event(
+async def test_legacy_shim_never_broadcasts_to_multiple_chats(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     bot = _RecordingBot()
-    presenter = _presenter(bot)
-    request = _request()
+    with caplog.at_level(logging.WARNING):
+        presenter = TelegramPermissionPresenter(cast(Bot, bot), [1, 2, 3])
+        await presenter.show(_request())
+        await presenter.resolve("per_1", PermissionDecision(reply="once"))
 
-    await presenter.show(request)
-    with caplog.at_level(
-        logging.INFO, logger="opencode_bot.frontends.telegram.permission_presenter"
-    ):
-        await presenter.resolve(request.id, PermissionDecision(reply="once"))
-
-    resolved = [
-        record
+    assert bot.sent == []
+    assert bot.edits == []
+    assert any(
+        getattr(record, "event", "") == "permission_presenter_broadcast_disabled"
         for record in caplog.records
-        if getattr(record, "event", "") == "permission_presenter_resolve"
-    ]
-    assert len(resolved) == 1
-    assert getattr(resolved[0], "presenter", None) == "telegram"
-    assert getattr(resolved[0], "request_id", None) == request.id
-    assert getattr(resolved[0], "reply", None) == "once"
-    assert getattr(resolved[0], "sent_messages", None) == 1
+    )

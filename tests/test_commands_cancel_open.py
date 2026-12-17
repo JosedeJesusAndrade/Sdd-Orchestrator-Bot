@@ -144,3 +144,25 @@ async def test_open_goes_through_submit_active_and_maps_busy_copy() -> None:
     assert isinstance(view, TelegramChatView)
     # The registry maps ``session_busy`` to the golden busy copy (R-PIPE-03).
     assert message.reply_texts == [get_strings().OPEN_BUSY]
+
+
+async def test_open_uses_the_container_turn_view_factory() -> None:
+    view_sentinel = object()
+    submitted: list[tuple[str, Any]] = []
+
+    class _Gateway:
+        async def submit(self, text: str, *, view: Any = None) -> Any:
+            submitted.append((text, view))
+            return SimpleNamespace(turn_id="t_1", status="running", session="default")
+
+    container = SimpleNamespace(
+        gateway_for=lambda _chat_id: _Gateway(),
+        message_sender=FakeSender(),
+        turn_view_for=lambda _chat_id: view_sentinel,
+    )
+    message = FakeMessage()
+    context = make_context(container, args=["hola", "mundo"])
+
+    await open_command(make_update(message), context)
+
+    assert submitted == [("hola mundo", view_sentinel)]

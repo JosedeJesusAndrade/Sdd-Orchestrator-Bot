@@ -124,6 +124,28 @@ def test_telegram_ci_view_renders_dtos_without_domain_services() -> None:
     assert hits == set(), f"ci_view imports domain services: {sorted(hits)}"
 
 
+def test_handlers_do_not_import_the_concrete_http_gateway() -> None:
+    offenders: list[str] = []
+    for path in sorted(_HANDLERS_DIR.rglob("*.py")):
+        if "gateway.http" in _imported_modules(path):
+            offenders.append(str(path.relative_to(_ROOT)))
+    assert offenders == [], f"handlers import concrete HttpGateway: {offenders}"
+
+
+def test_phase3b_frontend_modules_avoid_core_and_api_imports() -> None:
+    forbidden = {"services", "api", "fastapi", "starlette", "uvicorn", "opencode"}
+    names = ("event_pump.py", "turn_renderer.py", "permission_presenter.py")
+    offenders: list[str] = []
+    for name in names:
+        path = _ROOT / "frontends" / "telegram" / name
+        hits = _roots(_imported_modules(path)) & forbidden
+        if hits:
+            offenders.append(f"{path.relative_to(_ROOT)}: {sorted(hits)}")
+    assert offenders == [], "phase 3B frontend modules import forbidden roots:\n" + "\n".join(
+        offenders
+    )
+
+
 def test_only_the_in_process_adapter_imports_services() -> None:
     """Only the in-process adapter (and the error mapper) import services."""
     allowed = {

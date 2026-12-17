@@ -14,7 +14,7 @@ import gc
 import json
 import weakref
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from frontends.telegram.bot_port import MessageInfo
 from frontends.telegram.chat_view import TelegramChatView
@@ -780,3 +780,207 @@ async def test_f8_partial_delivery_leaves_placeholder_in_error_state() -> None:
     assert all("OpenCode procesando" not in e for e in bot.edits), (
         "placeholder must not remain in the processing state"
     )
+
+# -- Phase 3B: HTTP/SSE container wiring -------------------------------
+
+
+class _RecordingGateway:
+    def __init__(self) -> None:
+        self.submits: list[tuple[str, Any]] = []
+
+    async def submit(self, text: str, *, view: Any = None) -> Any:
+        self.submits.append((text, view))
+        return SimpleNamespace(turn_id="t_1", status="running", session="default")
+
+
+async def test_text_handler_submits_container_metadata_view() -> None:
+    from frontends.telegram.turn_renderer import TelegramTurnView
+    from handlers.messages import handle_message
+    from tests.handler_fakes import (
+        FakeMessage,
+        make_context,
+        make_update,
+    )
+    from tests.handler_fakes import (
+        FakeSender as HandlerFakeSender,
+    )
+
+    gateway = _RecordingGateway()
+    view = TelegramTurnView()
+    container = SimpleNamespace(
+        gateway_for=lambda _chat_id: gateway,
+        message_sender=HandlerFakeSender(),
+        turn_view_for=lambda _chat_id: view,
+    )
+
+    await handle_message(
+        make_update(FakeMessage("hola")), make_context(container)
+    )
+
+    assert len(gateway.submits) == 1
+    text, submitted_view = gateway.submits[0]
+    assert text == "hola"
+    assert submitted_view is view
+    assert submitted_view.source_label == "\U0001f4f1 Telegram"
+    assert not isinstance(submitted_view, TelegramChatView)
+
+
+def test_resolve_turn_view_falls_back_for_legacy_containers() -> None:
+    from frontends.telegram.container import resolve_turn_view
+
+    sender = FakeSender()
+    view = resolve_turn_view(SimpleNamespace(message_sender=sender), 42)
+    assert isinstance(view, TelegramChatView)
+
+
+class _PipelineGateway:
+    def __init__(self, stream: list[Any]) -> None:
+        self._stream = stream
+
+    async def state(self) -> Any:
+        return SimpleNamespace(busy=False, session=None, session_id=None)
+
+    async def list_sessions(self) -> Any:
+        return SimpleNamespace(sessions=[])
+
+    async def messages(self, handle: str, limit: int = 50, before: int | None = None) -> Any:
+        del handle, limit, before
+        return []
+
+    async def list_permissions(self) -> Any:
+        return []
+
+    def events(self, session: str | None = None, last_event_id: int | None = None) -> Any:
+        del session, last_event_id
+        items = list(self._stream)
+
+        async def _iterate() -> Any:
+            for item in items:
+                yield item
+
+        return _iterate()
+
+
+class _PipelineBot:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.edits: list[dict[str, Any]] = []
+
+    async def send_message(
+        self, chat_id: int, text: str, reply_markup: Any = None
+    ) -> Any:
+        self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
+        return SimpleNamespace(message_id=len(self.sent))
+
+    async def edit_message_text(
+        self, chat_id: int, message_id: int, text: str, reply_markup: Any = None
+    ) -> Any:
+        self.edits.append(
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+                "reply_markup": reply_markup,
+            }
+        )
+        return SimpleNamespace(message_id=message_id)
+
+
+async def test_http_container_pipeline_renders_sse_and_routes_permissions() -> None:
+    from frontends.telegram.container import build_chat_pipeline
+    from frontends.telegram.strings import TELEGRAM_STRINGS
+    from gateway.client import Event, GatewayClient
+
+    stream = [
+        Event(1, "turn.started", 1, "telegram:111", "t_1", "ses_a", "", {}, "chat-1"),
+        Event(
+            1,
+            "turn.text",
+            2,
+            "telegram:111",
+            "t_1",
+            "ses_a",
+            "",
+            {"text": "respuesta"},
+            "chat-1",
+        ),
+        Event(
+            1,
+            "turn.completed",
+            3,
+            "telegram:111",
+            "t_1",
+            "ses_a",
+            "",
+            {"text": TELEGRAM_STRINGS.completed},
+            "chat-1",
+        ),
+        Event(
+            1,
+            "permission.asked",
+            4,
+            "telegram:111",
+            None,
+            "ses_a",
+            "",
+            {
+                "request_id": "per_1",
+                "permission": "bash",
+                "patterns": ["ls"],
+                "metadata_summary": "ls",
+            },
+            "chat-1",
+        ),
+    ]
+    gateway = _PipelineGateway(stream)
+    sender = FakeSender()
+    bot = _PipelineBot()
+    pipeline = build_chat_pipeline(
+        chat_id=111,
+        gateway=cast(GatewayClient, gateway),
+        message_sender=sender,
+        bot=cast(Any, bot),
+    )
+
+    await pipeline.pump.run(max_cycles=1)
+
+    assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
+    assert sender.formatted == [(111, "respuesta")]
+    assert sender.edits == [(111, 99, TELEGRAM_STRINGS.completed)]
+    assert [call["chat_id"] for call in bot.sent] == [111]
+    assert "Permiso requerido" in bot.sent[0]["text"]
+    assert "perm:per_1:once" in (
+        bot.sent[0]["reply_markup"].inline_keyboard[0][0].callback_data
+    )
+    assert all(call["chat_id"] != 222 for call in bot.sent)
+
+
+async def test_http_gateway_factory_binds_each_chat_token() -> None:
+    import httpx
+
+    from frontends.telegram.container import http_gateway_factory
+    from gateway.http import HttpGateway
+
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("Authorization")))
+        return httpx.Response(200, json={"cancelled": False})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://test"
+    ) as client:
+        factory = http_gateway_factory(
+            client, lambda chat_id: (lambda: f"token-{chat_id}")
+        )
+        gateway_111 = factory(111)
+        gateway_222 = factory(222)
+        assert isinstance(gateway_111, HttpGateway)
+        assert isinstance(gateway_222, HttpGateway)
+        await gateway_111.cancel()
+        await gateway_222.cancel()
+
+    assert seen == [
+        ("/v1/prompts/cancel", "Bearer token-111"),
+        ("/v1/prompts/cancel", "Bearer token-222"),
+    ]

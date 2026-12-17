@@ -14,9 +14,8 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
-from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.config_view import describe_setting_error
-from frontends.telegram.container import AppContainer
+from frontends.telegram.container import AppContainer, resolve_turn_view
 from gateway.errors import GatewayConflictError, GatewayError, GatewayForbiddenError
 from gateway.extras import TelegramExtras
 from handlers import authorized
@@ -219,7 +218,7 @@ async def open_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     try:
         await container.gateway_for(chat_id).submit(
-            prompt, view=cast(Any, TelegramChatView(container.message_sender, chat_id))
+            prompt, view=resolve_turn_view(container, chat_id)
         )
     except GatewayConflictError as error:
         await msg.reply_text(copy_for_reason(error.reason, strings))

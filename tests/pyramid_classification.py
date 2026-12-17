@@ -19,16 +19,18 @@ from __future__ import annotations
 # covered by test_session_service/test_session_commands), telegram-as-api-client
 # Phase 1 tasks 1.1-1.4 (chat token identity, admin endpoints, CLI + ChatTokenStore)
 # and Phase 2 tasks 2.1-2.4 (extras DTOs/routes, additive prompt copy,
-# SessionConvIndex registration), and telegram-as-api-client Phase 3A tasks
-# 3.1-3.2 (DTO-rendered Telegram view, HttpGateway extras + parity/error tests):
-# unit=910, component=487, integration=448, architecture=45, static=40, e2e=4
-# (B=1845, G=85, E=4, T=1934).
+# SessionConvIndex registration), telegram-as-api-client Phase 3A tasks
+# 3.1-3.2 (DTO-rendered Telegram view, HttpGateway extras + parity/error tests),
+# and Phase 3B tasks 3.3-3.6 (Telegram event pump, turn renderer, permission
+# consumer, container/handler wiring tests):
+# unit=951, component=485, integration=448, architecture=45, static=42, e2e=4
+# (B=1884, G=87, E=4, T=1975).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 910,
-    'component': 487,
+    'unit': 951,
+    'component': 485,
     'integration': 448,
     'architecture': 45,
-    'static': 40,
+    'static': 42,
     'e2e': 4,
 }
 
@@ -218,7 +220,10 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_switch_mid_turn.py': 'integration',
     'tests/test_telegram_adapter.py': 'component',
     'tests/test_telegram_busy_copy.py': 'unit',
+    'tests/test_telegram_event_pump.py': 'unit',
+    'tests/test_telegram_permission_consumer.py': 'unit',
     'tests/test_telegram_permission_presenter.py': 'component',
+    'tests/test_telegram_turn_renderer.py': 'unit',
     'tests/test_transcription_service.py': 'unit',
     'tests/test_ui_strings.py': 'unit',
     'tests/test_utils.py': 'unit',
