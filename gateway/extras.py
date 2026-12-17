@@ -13,34 +13,14 @@ are string annotations resolved only by a type checker.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from gateway import dto
 
 
-@dataclass(frozen=True)
-class PullRequestOutcome:
-    """A frontend-neutral ``/pr`` result (never leaks the service exception types).
-
-    ``created`` marks a successful PR; ``nothing_to_commit`` is the benign
-    "working tree clean" case; otherwise ``error_stage``/``error_detail`` carry
-    the typed failure so the view can pick the matching copy.
-    """
-
-    created: bool = False
-    nothing_to_commit: bool = False
-    title: str = ""
-    url: str | None = None
-    output: str = ""
-    branch_name: str | None = None
-    error_stage: str | None = None
-    error_detail: str = ""
-
-
 class TelegramExtras(Protocol):
-    """Capabilities exclusive to the Telegram in-process adapter."""
+    """Capabilities exclusive to the Telegram adapters (HTTP and in-process)."""
 
     async def transcribe(
         self, audio: bytes, filename: str = "audio.ogg"
@@ -50,7 +30,7 @@ class TelegramExtras(Protocol):
 
     async def create_pull_request(
         self, title: str, branch_name: str | None = None
-    ) -> PullRequestOutcome: ...
+    ) -> dto.PullRequestOutcomeOut: ...
 
     async def trigger_update(self) -> None: ...
 
@@ -58,9 +38,9 @@ class TelegramExtras(Protocol):
 
     async def health_probe(self) -> dto.HealthSnapshotOut: ...
 
-    async def wdir_list(self) -> Any: ...
+    async def wdir_list(self) -> dto.ProjectsSnapshotOut: ...
 
-    async def wdir_switch(self, query: str) -> Any: ...
+    async def wdir_switch(self, query: str) -> dto.ResolveResultOut: ...
 
 
-__all__ = ["PullRequestOutcome", "TelegramExtras"]
+__all__ = ["TelegramExtras"]

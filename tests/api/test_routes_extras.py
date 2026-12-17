@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -590,7 +590,9 @@ async def test_extras_semantics_parity_with_in_process_gateway(tmp_path: Path) -
         pr_response = await http.post(
             "/v1/pull-requests", json={"title": "T"}, headers=headers
         )
-        assert pr_response.json() == asdict(await gateway.create_pull_request("T"))
+        assert pr_response.json() == (
+            await gateway.create_pull_request("T")
+        ).model_dump()
 
         transcription_response = await http.post(
             "/v1/transcriptions",

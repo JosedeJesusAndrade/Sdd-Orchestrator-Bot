@@ -29,7 +29,6 @@ from core_config import DEFAULT_SESSION_NAME
 from gateway import dto
 from gateway.client import Event, Reply, TurnView
 from gateway.errors import GatewayUnsupportedError, from_core_exception
-from gateway.extras import PullRequestOutcome
 from services.conversation import ConversationKey
 from services.health_service import ConnectivityProbe
 from services.permissions import PermissionDecision
@@ -576,22 +575,22 @@ class InProcessGateway:
 
     async def create_pull_request(
         self, title: str, branch_name: str | None = None
-    ) -> PullRequestOutcome:
+    ) -> dto.PullRequestOutcomeOut:
         service = self._core.pull_request_service
         try:
             result = await service.create(self._cid, title, branch_name=branch_name)
         except NothingToCommitError:
-            return PullRequestOutcome(
+            return dto.PullRequestOutcomeOut(
                 nothing_to_commit=True, title=title, branch_name=branch_name
             )
         except PullRequestError as exc:
-            return PullRequestOutcome(
+            return dto.PullRequestOutcomeOut(
                 title=title,
                 branch_name=branch_name,
                 error_stage=exc.stage,
                 error_detail=exc.stderr,
             )
-        return PullRequestOutcome(
+        return dto.PullRequestOutcomeOut(
             created=True,
             title=result.title,
             url=result.url,
@@ -618,11 +617,13 @@ class InProcessGateway:
         )
         return dto.HealthSnapshotOut.from_core(snapshot)
 
-    async def wdir_list(self) -> Any:
-        return await self._core.workdir_service.list(self._cid)
+    async def wdir_list(self) -> dto.ProjectsSnapshotOut:
+        snapshot = await self._core.workdir_service.list(self._cid)
+        return dto.ProjectsSnapshotOut.from_core(snapshot)
 
-    async def wdir_switch(self, query: str) -> Any:
-        return await self._core.workdir_service.switch(self._cid, query)
+    async def wdir_switch(self, query: str) -> dto.ResolveResultOut:
+        result = await self._core.workdir_service.switch(self._cid, query)
+        return dto.ResolveResultOut.from_core(result)
 
 
 __all__ = ["InProcessGateway"]

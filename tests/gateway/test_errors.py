@@ -120,6 +120,7 @@ def test_retry_after_is_parsed_from_header_value() -> None:
         (403, GatewayForbiddenError),
         (404, GatewayNotFoundError),
         (409, GatewayConflictError),
+        (413, GatewayValidationError),
         (422, GatewayValidationError),
         (503, GatewayUnavailableError),
     ],
@@ -156,6 +157,16 @@ def test_unspecified_5xx_maps_to_internal_error_not_unavailable(status: int) -> 
     )
     assert not isinstance(http_error, GatewayUnavailableError)
     assert isinstance(http_error, GatewayError)
+
+
+def test_413_payload_too_large_is_validation_error() -> None:
+    error = from_http(
+        413,
+        {"error": {"code": "payload_too_large", "kind": "validation", "detail": "big"}},
+    )
+    assert isinstance(error, GatewayValidationError)
+    assert _triple(error) == ("payload_too_large", "validation", None)
+    assert error.status == 413
 
 
 def test_503_maps_to_service_unavailable() -> None:

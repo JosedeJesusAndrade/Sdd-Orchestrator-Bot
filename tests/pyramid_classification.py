@@ -19,15 +19,16 @@ from __future__ import annotations
 # covered by test_session_service/test_session_commands), telegram-as-api-client
 # Phase 1 tasks 1.1-1.4 (chat token identity, admin endpoints, CLI + ChatTokenStore)
 # and Phase 2 tasks 2.1-2.4 (extras DTOs/routes, additive prompt copy,
-# SessionConvIndex registration):
-# unit=908, component=469, integration=448, architecture=45, static=39, e2e=4
-# (B=1825, G=84, E=4, T=1913).
+# SessionConvIndex registration), and telegram-as-api-client Phase 3A tasks
+# 3.1-3.2 (DTO-rendered Telegram view, HttpGateway extras + parity/error tests):
+# unit=910, component=487, integration=448, architecture=45, static=40, e2e=4
+# (B=1845, G=85, E=4, T=1934).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 908,
-    'component': 469,
+    'unit': 910,
+    'component': 487,
     'integration': 448,
     'architecture': 45,
-    'static': 39,
+    'static': 40,
     'e2e': 4,
 }
 
@@ -99,6 +100,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/gateway/test_adapter_boundary.py': 'static',
     'tests/gateway/test_dto_source.py': 'unit',
     'tests/gateway/test_errors.py': 'unit',
+    'tests/gateway/test_extras_http.py': 'component',
     'tests/gateway/test_identity_migration.py': 'integration',
     'tests/gateway/test_ocp.py': 'static',
     'tests/gateway/test_parity.py': 'integration',

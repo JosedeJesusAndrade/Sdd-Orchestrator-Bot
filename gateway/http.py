@@ -14,8 +14,8 @@ never imports ``services.*``, the engine (``opencode``) or ``api.*`` internals.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Mapping
-from typing import Any, cast
+from collections.abc import AsyncIterator, Callable, Mapping
+from typing import Any, Protocol, cast
 
 import httpx
 
@@ -28,6 +28,38 @@ from gateway.errors import (
     from_http,
 )
 from gateway.sse import SSEFrame, SSEParser
+
+#: Attribute names of ``TurnStrings`` forwarded as the additive ``strings`` map.
+_TURN_STRING_FIELDS: tuple[str, ...] = (
+    "processing",
+    "processing_elapsed",
+    "cancelled",
+    "completed",
+    "completed_no_output",
+    "error",
+    "error_code",
+    "error_code_no_output",
+    "delivery_failed",
+    "permission_not_accepted",
+    "permission_not_accepted_notice",
+    "new_session",
+)
+
+
+class _ConnectivityProbe(Protocol):
+    """Local bot-side probe merged into the core health snapshot."""
+
+    async def get_me(self) -> dict[str, Any]: ...
+
+
+def _turn_strings(strings: object) -> dict[str, str] | None:
+    """Extract the additive copy overrides from a ``TurnStrings`` value."""
+    result: dict[str, str] = {}
+    for name in _TURN_STRING_FIELDS:
+        value = getattr(strings, name, None)
+        if isinstance(value, str):
+            result[name] = value
+    return result or None
 
 
 def _retry_after(headers: Mapping[str, str]) -> float | None:
@@ -129,9 +161,14 @@ class HttpGateway:
         self,
         client: httpx.AsyncClient,
         token_provider: TokenProvider,
+        *,
+        connectivity_probe: _ConnectivityProbe | None = None,
+        update_trigger: Callable[[], None] | None = None,
     ) -> None:
         self._client = client
         self._token_provider = token_provider
+        self._connectivity_probe = connectivity_probe
+        self._update_trigger = update_trigger
 
     # -- transport helpers -------------------------------------------------
 
@@ -145,6 +182,8 @@ class HttpGateway:
         *,
         params: Mapping[str, object] | None = None,
         json: Any = None,
+        content: bytes | None = None,
+        files: Mapping[str, tuple[str, bytes, str]] | None = None,
     ) -> httpx.Response:
         try:
             response = await self._client.request(
@@ -153,6 +192,8 @@ class HttpGateway:
                 headers=self._auth_headers(),
                 params=None if params is None else _drop_none(params),
                 json=json,
+                content=content,
+                files=files,
             )
         except httpx.HTTPError as exc:  # network/timeout (no HTTP status)
             raise GatewayTransportError(str(exc)) from exc
@@ -267,13 +308,17 @@ class HttpGateway:
         *,
         view: TurnView | None = None,
     ) -> dto.PromptSubmitResponse:
-        # ``view`` is the in-process rendering port; HTTP delivery is by SSE.
-        del view
-        response = await self._request(
-            "POST",
-            "/v1/prompts",
-            json={"text": text, "session": session, "client_msg_id": client_msg_id},
-        )
+        payload: dict[str, Any] = {
+            "text": text,
+            "session": session,
+            "client_msg_id": client_msg_id,
+        }
+        if view is not None:
+            payload["source_label"] = view.source_label
+            strings = _turn_strings(view.strings)
+            if strings is not None:
+                payload["strings"] = strings
+        response = await self._request("POST", "/v1/prompts", json=payload)
         return dto.PromptSubmitResponse.model_validate(response.json())
 
     async def cancel(self, session: str | None = None) -> dto.PromptCancelResponse:
@@ -428,7 +473,7 @@ class HttpGateway:
         )
         return dto.RevokeResponse.model_validate(response.json())
 
-    # -- TelegramExtras (unavailable over HTTP; never silently no-op) ------
+    # -- TelegramExtras (core-backed extras via /v1) ----------------------
 
     def _unsupported(self, name: str) -> GatewayUnsupportedError:
         return GatewayUnsupportedError(name, code="unsupported", kind="capability")
@@ -436,34 +481,62 @@ class HttpGateway:
     async def transcribe(
         self, audio: bytes, filename: str = "audio.ogg"
     ) -> str | None:
-        del audio, filename
-        raise self._unsupported("transcribe")
+        response = await self._request(
+            "POST",
+            "/v1/transcriptions",
+            files={"audio": (filename, audio, "application/octet-stream")},
+        )
+        return dto.TranscriptionOut.model_validate(response.json()).text
 
     async def new_branch_name(self, title: str) -> str:
-        del title
-        raise self._unsupported("new_branch_name")
+        response = await self._request(
+            "POST", "/v1/pull-requests/branch-name", json={"title": title}
+        )
+        return dto.PullRequestBranchNameOut.model_validate(response.json()).branch_name
 
     async def create_pull_request(
         self, title: str, branch_name: str | None = None
-    ) -> object:
-        del title, branch_name
-        raise self._unsupported("create_pull_request")
+    ) -> dto.PullRequestOutcomeOut:
+        body: dict[str, Any] = {"title": title}
+        if branch_name is not None:
+            body["branch_name"] = branch_name
+        response = await self._request("POST", "/v1/pull-requests", json=body)
+        return dto.PullRequestOutcomeOut.model_validate(response.json())
 
     async def trigger_update(self) -> None:
-        raise self._unsupported("trigger_update")
+        if self._update_trigger is None:
+            raise self._unsupported("trigger_update")
+        self._update_trigger()
 
     async def reset_active_session(self) -> str:
-        raise self._unsupported("reset_active_session")
+        response = await self._request("POST", "/v1/sessions/active/reset")
+        return dto.ResetActiveOut.model_validate(response.json()).name
 
     async def health_probe(self) -> dto.HealthSnapshotOut:
-        raise self._unsupported("health_probe")
+        payload = await self._get_json("/v1/health/snapshot")
+        snapshot = dto.HealthSnapshotOut.model_validate(payload)
+        if self._connectivity_probe is None:
+            return snapshot
+        try:
+            me = await self._connectivity_probe.get_me()
+            connected = True
+            bot_user = str(me.get("username", "?"))
+        except Exception:
+            connected = False
+            bot_user = "?"
+        return snapshot.model_copy(
+            update={"connected": connected, "bot_user": bot_user}
+        )
 
-    async def wdir_list(self) -> object:
-        raise self._unsupported("wdir_list")
+    async def wdir_list(self) -> dto.ProjectsSnapshotOut:
+        payload = await self._get_json("/v1/workdir/projects")
+        return dto.ProjectsSnapshotOut.model_validate(payload)
 
-    async def wdir_switch(self, query: str) -> object:
-        del query
-        raise self._unsupported("wdir_switch")
+    async def wdir_switch(self, query: str) -> dto.ResolveResultOut:
+        response = await self._request(
+            "POST", "/v1/workdir/projects/switch", json={"query": query}
+        )
+        return dto.ResolveResultOut.model_validate(response.json())
 
 
 __all__ = ["HttpGateway"]

@@ -1,21 +1,16 @@
 """Telegram copy for ``/pr`` and ``/wdir`` (CI commands), kept out of handlers.
 
-``handlers/ci.py`` drives the gateway/extras and renders neutral outcomes; the
-project/PR domain types and their copy live here so the handler never imports
-``services.*`` (R-TG-01).
+``handlers/ci.py`` drives the gateway/extras and renders neutral DTOs; the
+project/PR copy lives here so neither the handler nor this view imports
+``services.*`` (R-TG-01, R-TG-INV-03).
 """
 
 from __future__ import annotations
 
-from services.workdir_service import (
-    AmbiguousWorkdirError,
-    ProjectsSnapshot,
-    ResolveResult,
-    WorkdirNoProjectsError,
-    WorkdirNotFoundError,
-    WorkdirPermissionDeniedError,
-    WorkdirRootNotFoundError,
-)
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from gateway import dto
 
 _PR_STAGE_ERRORS: dict[str, str] = {
     "branch": "❌ Error creando rama:\n`{err}`",
@@ -32,15 +27,24 @@ def format_pr_error(stage: str | None, detail: str) -> str:
     return template.format(err=detail)
 
 
-def format_listing(snapshot: ProjectsSnapshot) -> str:
-    """Render a projects snapshot (the Telegram view)."""
-    error = snapshot.error
-    if isinstance(error, WorkdirRootNotFoundError):
+def _error_copy(error: dto.WorkdirProjectErrorOut | None) -> str | None:
+    """Render the shared workdir failure copy selected by ``error.kind``."""
+    if error is None:
+        return None
+    if error.kind == "root_not_found":
         return f"❌ Directorio no encontrado: `{error.root}`"
-    if isinstance(error, WorkdirPermissionDeniedError):
+    if error.kind == "permission_denied":
         return "❌ Sin permisos para listar directorios."
-    if isinstance(error, WorkdirNoProjectsError):
+    if error.kind == "no_projects":
         return "⚠️ No se encontraron proyectos con `.git` en el directorio."
+    return None
+
+
+def format_listing(snapshot: dto.ProjectsSnapshotOut) -> str:
+    """Render a projects snapshot DTO (the Telegram view)."""
+    error_text = _error_copy(snapshot.error)
+    if error_text is not None:
+        return error_text
 
     lines = ["⚙️ *Proyectos disponibles:*\n"]
     for entry in snapshot.entries:
@@ -49,23 +53,19 @@ def format_listing(snapshot: ProjectsSnapshot) -> str:
     return "\n".join(lines)
 
 
-def format_switch(result: ResolveResult) -> str:
-    """Render a resolution result (the Telegram view)."""
-    error = result.error
-    if isinstance(error, WorkdirRootNotFoundError):
-        return f"❌ Directorio no encontrado: `{error.root}`"
-    if isinstance(error, WorkdirPermissionDeniedError):
-        return "❌ Sin permisos para listar directorios."
-    if isinstance(error, WorkdirNoProjectsError):
-        return "⚠️ No se encontraron proyectos con `.git` en el directorio."
-    if isinstance(error, AmbiguousWorkdirError):
-        match_list = ", ".join(error.candidates)
+def format_switch(result: dto.ResolveResultOut) -> str:
+    """Render a resolution result DTO (the Telegram view)."""
+    error_text = _error_copy(result.error)
+    if error_text is not None:
+        return error_text
+    if result.error is not None and result.error.kind == "ambiguous":
+        match_list = ", ".join(result.error.candidates)
         return f"⚠️ Múltiples coincidencias: {match_list}. Sé más específico."
-    if isinstance(error, WorkdirNotFoundError):
+    if result.error is not None and result.error.kind == "not_found":
         return f"❌ Proyecto no encontrado: `{result.query}`"
 
     assert result.entry is not None  # every failure path is handled above
-    workdir = str(result.entry.path)
+    workdir = result.entry.path
     return f"✅ Workdir cambiado a:\n`{workdir}`\n\nEl próximo prompt usará este proyecto."
 
 

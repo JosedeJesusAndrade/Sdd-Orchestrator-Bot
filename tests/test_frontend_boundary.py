@@ -117,6 +117,13 @@ def test_handlers_do_not_import_domain_services() -> None:
     )
 
 
+def test_telegram_ci_view_renders_dtos_without_domain_services() -> None:
+    """``ci_view`` renders gateway DTOs, never workdir domain objects (3.1)."""
+    modules = _imported_modules(_ROOT / "frontends" / "telegram" / "ci_view.py")
+    hits = modules & _FORBIDDEN_HANDLER_MODULES
+    assert hits == set(), f"ci_view imports domain services: {sorted(hits)}"
+
+
 def test_only_the_in_process_adapter_imports_services() -> None:
     """Only the in-process adapter (and the error mapper) import services."""
     allowed = {

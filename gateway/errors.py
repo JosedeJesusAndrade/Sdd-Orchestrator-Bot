@@ -142,6 +142,7 @@ _STATUS_CLASS: dict[int, type[GatewayError]] = {
     403: GatewayForbiddenError,
     404: GatewayNotFoundError,
     409: GatewayConflictError,
+    413: GatewayValidationError,
     422: GatewayValidationError,
     503: GatewayUnavailableError,
 }
