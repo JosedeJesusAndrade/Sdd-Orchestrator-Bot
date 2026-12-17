@@ -1,7 +1,7 @@
 """Static consistency guard for the behavioral test pyramid (task 1.6).
 
 The guard is classified ``static`` (source/AST + in-process collection data;
-no subprocess) and accounts for itself: its three tests are part of the
+no subprocess) and accounts for itself: its five tests are part of the
 calibrated ``SNAPSHOT_COUNTS`` and of the collected marker counts.
 
 Contract exception: the fast subset rule "no test >1s" applies to behavioral
@@ -255,14 +255,11 @@ def _item_key(item: Any) -> tuple[str | None, str]:
     return (cls_name, str(name))
 
 
-def test_exactly_one_category_marker_per_collected_test(
-    request: pytest.FixtureRequest,
-) -> None:
-    assert "slow" not in CATEGORY_MARKERS
-    assert "slow" in ORTHOGONAL_MARKERS
+def _category_problems(
+    static_entries: list[_TestEntry],
+    items: list[Any],
+) -> list[str]:
     problems: list[str] = []
-    static_entries = _all_test_entries()
-    assert static_entries, "static test discovery found no test functions"
     for entry in static_entries:
         if len(entry.explicit_categories) > 1:
             problems.append(
@@ -271,12 +268,40 @@ def test_exactly_one_category_marker_per_collected_test(
             )
         elif entry.effective_category is None:
             problems.append(f"{entry.nodeid}: no effective category")
-    for item in request.session.items:
+    for item in items:
         categories = _category_names(item)
         if len(categories) != 1:
             problems.append(
                 f"{item.nodeid}: expected exactly 1 category marker, got {categories}"
             )
+    return problems
+
+
+def _fresh_interpreter_problems(entries: list[_TestEntry]) -> list[str]:
+    problems: list[str] = []
+    for entry in entries:
+        if entry.signal is None:
+            continue
+        if entry.effective_category not in {"architecture", "e2e"}:
+            problems.append(
+                f"{entry.nodeid}: uses fresh-interpreter signal '{entry.signal}' "
+                f"but has category '{entry.effective_category}'; "
+                "must be 'architecture' or 'e2e'"
+            )
+    return problems
+
+
+def test_exactly_one_category_marker_per_collected_test(
+    request: pytest.FixtureRequest,
+) -> None:
+    assert "slow" not in CATEGORY_MARKERS
+    assert "slow" in ORTHOGONAL_MARKERS
+    static_entries = _all_test_entries()
+    assert static_entries, "static test discovery found no test functions"
+    problems = _category_problems(
+        static_entries,
+        list(request.session.items),
+    )
     assert not problems, "Category marker invariant violated:\n" + "\n".join(problems)
 
 
@@ -291,18 +316,9 @@ def test_fresh_interpreter_usage_requires_architecture_or_e2e(
     for source, expected in direct_samples.items():
         assert _direct_signal(ast.parse(source), {}) == expected
 
-    problems: list[str] = []
-    checked = 0
-    for entry in _all_test_entries():
-        if entry.signal is None:
-            continue
-        checked += 1
-        if entry.effective_category not in {"architecture", "e2e"}:
-            problems.append(
-                f"{entry.nodeid}: uses fresh-interpreter signal '{entry.signal}' "
-                f"but has category '{entry.effective_category}'; "
-                "must be 'architecture' or 'e2e'"
-            )
+    static_entries = _all_test_entries()
+    checked = sum(1 for entry in static_entries if entry.signal is not None)
+    problems = _fresh_interpreter_problems(static_entries)
     for item in request.session.items:
         path = Path(str(item.path))
         cls_name, func_name = _item_key(item)
@@ -323,6 +339,48 @@ def test_fresh_interpreter_usage_requires_architecture_or_e2e(
     assert not problems, "Fresh-interpreter consistency rule violated:\n" + "\n".join(
         problems
     )
+
+
+def test_category_rule_flags_double_marker_negative_injection() -> None:
+    tree = ast.parse(
+        "import pytest\n"
+        "pytestmark = [pytest.mark.unit, pytest.mark.component]\n"
+    )
+    detected = _module_categories(tree)
+    assert detected == ["unit", "component"]
+    entry = _TestEntry(
+        nodeid="tests/test_injected.py::test_double_marker",
+        explicit_categories=tuple(detected),
+        effective_category=None,
+        signal=None,
+    )
+    problems = _category_problems([entry], [])
+    assert len(problems) == 1
+    assert "tests/test_injected.py::test_double_marker" in problems[0]
+    assert "multiple explicit category markers" in problems[0]
+    assert "['unit', 'component']" in problems[0]
+
+
+def test_fresh_interpreter_rule_flags_unit_subprocess_negative_injection() -> None:
+    source = (
+        "import subprocess\n"
+        "def test_bad():\n"
+        "    subprocess.run(['echo'])\n"
+    )
+    signal = _direct_signal(ast.parse(source), {})
+    assert signal == "subprocess.run"
+    entry = _TestEntry(
+        nodeid="tests/test_injected.py::test_bad",
+        explicit_categories=("unit",),
+        effective_category="unit",
+        signal=signal,
+    )
+    problems = _fresh_interpreter_problems([entry])
+    assert len(problems) == 1
+    assert "tests/test_injected.py::test_bad" in problems[0]
+    assert "fresh-interpreter signal 'subprocess.run'" in problems[0]
+    assert "has category 'unit'" in problems[0]
+    assert "must be 'architecture' or 'e2e'" in problems[0]
 
 
 def test_band_checks_and_hard_gate(request: pytest.FixtureRequest) -> None:

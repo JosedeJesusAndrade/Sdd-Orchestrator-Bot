@@ -5,7 +5,7 @@ behavior audit, the policy (a) release of tmp_path/FS-only tests, and the Phase 
 borderline re-audit. Do not edit by hand without updating the audit inventory;
 file-level defaults cover homogeneous files and per-test overrides cover mixed files.
 Parametrized tests are keyed by their base nodeid (parameters stripped).
-SNAPSHOT_COUNTS is the calibrated post-audit collection snapshot including the three
+SNAPSHOT_COUNTS is the calibrated post-audit collection snapshot including the five
 static guard tests in tests/test_pyramid_metrics.py (accounted for by the guard).
 """
 
@@ -17,14 +17,14 @@ from __future__ import annotations
 # Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests) and Phase 2 task 6.1
 # (characterization dedupe: 4 component tests removed from session_routing,
 # covered by test_session_service/test_session_commands):
-# unit=884, component=464, integration=394, architecture=44, static=37, e2e=4
-# (B=1742, G=81, E=4, T=1827) over 186 audited test files + guard + 2 e2e files.
+# unit=884, component=464, integration=394, architecture=45, static=39, e2e=4
+# (B=1742, G=84, E=4, T=1830) over 186 audited test files + guard + 2 e2e files.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
     'component': 464,
     'integration': 394,
-    'architecture': 44,
-    'static': 37,
+    'architecture': 45,
+    'static': 39,
     'e2e': 4,
 }
 

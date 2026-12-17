@@ -14,10 +14,12 @@ from __future__ import annotations
 import pytest
 
 from tests.seam_support import (
+    BatchCase,
     ImportProbeCache,
     ProbeResult,
     loaded_modules,
     run_python,
+    run_script_batch,
 )
 
 _PROBE_CASES: dict[str, tuple[str, ...]] = {
@@ -77,3 +79,27 @@ def test_run_python_can_override_the_allow_list_to_trigger_failfast() -> None:
 
     assert result.returncode == 1
     assert "ALLOWED_CHAT_IDS inválido" in result.stderr
+
+
+def test_run_script_batch_reports_unexpected_exception_and_system_exit() -> None:
+    results = run_script_batch(
+        [
+            BatchCase(id="exception", script="raise ValueError('boom')"),
+            BatchCase(id="exit-int", script="import sys; sys.exit(3)"),
+            BatchCase(id="exit-message", script="import sys; sys.exit('fatal')"),
+        ]
+    )
+    failure = results["exception"]
+    assert failure.returncode == 1
+    assert failure.error == "ValueError: boom"
+    assert "ValueError: boom" in failure.stderr
+    assert failure.system_exit is None
+    exit_int = results["exit-int"]
+    assert exit_int.returncode == 3
+    assert exit_int.system_exit == 3
+    assert exit_int.error is None
+    exit_message = results["exit-message"]
+    assert exit_message.returncode == 1
+    assert exit_message.system_exit == "fatal"
+    assert exit_message.error is None
+    assert "fatal" in exit_message.stderr

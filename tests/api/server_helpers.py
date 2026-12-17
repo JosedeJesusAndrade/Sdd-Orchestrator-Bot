@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import socket
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -25,6 +27,8 @@ from tests.api.support import make_settings
 
 API_TEARDOWN_TIMEOUT_SECONDS = 5.0
 API_START_TIMEOUT_SECONDS = 10.0
+_REBIND_RETRY_SECONDS = 2.0
+_REBIND_POLL_SECONDS = 0.05
 
 
 class _SignalingServer(uvicorn.Server):
@@ -50,19 +54,64 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def assert_port_is_closed(host: str, port: int, *, timeout: float = 0.5) -> None:
-    """Assert nothing is listening on ``host:port`` anymore."""
+def _port_accepts_connections(host: str, port: int, timeout: float) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.settimeout(timeout)
-        refused = probe.connect_ex((host, port)) != 0
-    assert refused, f"port {host}:{port} still accepts connections after teardown"
+        try:
+            probe.connect((host, port))
+        except OSError:
+            return False
+        return True
+
+
+def _rebind_error(host: str, port: int) -> OSError | None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        # SO_REUSEADDR lets a freshly stopped server's address be re-bound
+        # even when closed connections linger in TIME_WAIT (Linux keeps them
+        # for ~60s after SSE teardown). The connect probe above still catches
+        # any real listener, so this cannot mask a server that is still up.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((host, port))
-        except OSError as exc:  # pragma: no cover - diagnostic branch
+        except OSError as exc:
+            return exc
+    return None
+
+
+def assert_port_is_closed(
+    host: str,
+    port: int,
+    *,
+    timeout: float = 0.5,
+    rebind_timeout: float = _REBIND_RETRY_SECONDS,
+) -> None:
+    """Assert nothing is listening on ``host:port`` anymore.
+
+    Primary check: a TCP connect attempt must fail (normally
+    ``ConnectionRefusedError``); if it succeeds a server is still listening and
+    the assertion fails immediately. Secondary check: the address must be
+    re-bindable with ``SO_REUSEADDR``. On Linux the bind can briefly report
+    ``EADDRINUSE`` while connections from the just-stopped server are in
+    ``TIME_WAIT``; retry only that transient error for up to
+    ``rebind_timeout`` seconds (small poll), and fail immediately on any other
+    bind error or after the deadline. The listener check is never retried.
+    """
+    assert not _port_accepts_connections(host, port, timeout), (
+        f"port {host}:{port} still accepts connections after teardown"
+    )
+    deadline = time.monotonic() + rebind_timeout
+    while True:
+        error = _rebind_error(host, port)
+        if error is None:
+            return
+        if (
+            error.errno != errno.EADDRINUSE
+            or time.monotonic() >= deadline
+        ):
             raise AssertionError(
-                f"port {host}:{port} cannot be re-bound after teardown: {exc}"
-            ) from exc
+                f"port {host}:{port} cannot be re-bound after teardown: {error}"
+            ) from error
+        time.sleep(_REBIND_POLL_SECONDS)
 
 
 async def _teardown_api_task(task: asyncio.Task[None]) -> None:
