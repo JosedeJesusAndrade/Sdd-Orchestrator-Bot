@@ -12,17 +12,18 @@ static guard tests in tests/test_pyramid_metrics.py (accounted for by the guard)
 from __future__ import annotations
 
 # Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests), 3.3
-# (batched import-boundary probes + seam_support helper test) and Phase 1c
-# tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows):
-# unit=884, component=468, integration=394, architecture=44, static=37, e2e=0
-# (B=1746, G=81, E=0, T=1827) over 186 audited test files + guard file.
+# (batched import-boundary probes + seam_support helper test), Phase 1c
+# tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows)
+# and Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests):
+# unit=884, component=468, integration=394, architecture=44, static=37, e2e=4
+# (B=1746, G=81, E=4, T=1831) over 186 audited test files + guard + 2 e2e files.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
     'component': 468,
     'integration': 394,
     'architecture': 44,
     'static': 37,
-    'e2e': 0,
+    'e2e': 4,
 }
 
 FILE_DEFAULT: dict[str, str] = {
@@ -86,6 +87,8 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/api/test_turn_traceability.py': 'component',
     'tests/api/test_validators.py': 'unit',
     'tests/api/test_workdir_peers.py': 'integration',
+    'tests/e2e/test_engine_harness.py': 'e2e',
+    'tests/e2e/test_smoke_without_engine.py': 'e2e',
     'tests/gateway/test_adapter_boundary.py': 'static',
     'tests/gateway/test_dto_source.py': 'unit',
     'tests/gateway/test_errors.py': 'unit',
