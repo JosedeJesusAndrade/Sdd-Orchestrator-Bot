@@ -8,6 +8,7 @@ the server down afterwards. Nothing is left listening when a test returns.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,12 +17,30 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import uvicorn
 
 from api.config import ApiSettings
 from api.main import install_api_on_loop, stop_api
 from tests.api.support import make_settings
 
 API_TEARDOWN_TIMEOUT_SECONDS = 5.0
+API_START_TIMEOUT_SECONDS = 10.0
+
+
+class _SignalingServer(uvicorn.Server):
+    """``uvicorn.Server`` that signals an Event once startup bound the socket.
+
+    ``running_api`` awaits this signal instead of polling ``/openapi.json``, so
+    server startup is event-based and has no sleep/poll loop.
+    """
+
+    def __init__(self, config: uvicorn.Config, ready: asyncio.Event) -> None:
+        super().__init__(config)
+        self._ready = ready
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        self._ready.set()
 
 
 def free_port() -> int:
@@ -71,8 +90,62 @@ def live_settings(tmp_path: Path) -> ApiSettings:
     return replace(make_settings(tmp_path), host="127.0.0.1", port=free_port())
 
 
-async def wait_until_serving(base_url: str, *, timeout: float = 10.0) -> None:
-    """Poll ``/openapi.json`` until the server answers or the deadline passes."""
+async def _wait_for_start_signal(
+    ready: asyncio.Event,
+    server_task: asyncio.Task[None],
+    *,
+    base_url: str,
+    timeout: float,
+) -> None:
+    """Wait on the startup Event, failing fast if the server task dies first."""
+    waiter: asyncio.Task[bool] = asyncio.create_task(ready.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {waiter, server_task},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        if not waiter.done():
+            waiter.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await waiter
+    if ready.is_set():
+        return
+    if server_task in done:
+        error = None if server_task.cancelled() else server_task.exception()
+        raise AssertionError(f"API server ended before serving at {base_url}: {error!r}")
+    raise AssertionError(f"API server did not come up at {base_url}")
+
+
+async def wait_until_serving(
+    base_url: str,
+    *,
+    ready: asyncio.Event | None = None,
+    server_task: asyncio.Task[None] | None = None,
+    timeout: float = API_START_TIMEOUT_SECONDS,
+) -> None:
+    """Wait until the server is accepting connections.
+
+    When the caller owns the serve task (e.g. ``running_api``) it passes the
+    server's ``ready`` startup signal and the task: startup is then awaited
+    event-driven with no polling loop. The URL-only fallback remains for
+    callers that installed the server themselves and only know its address.
+    """
+    if ready is not None:
+        if server_task is not None:
+            await _wait_for_start_signal(
+                ready,
+                server_task,
+                base_url=base_url,
+                timeout=timeout,
+            )
+            return
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=timeout)
+        except TimeoutError:
+            raise AssertionError(f"API server did not come up at {base_url}") from None
+        return
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     async with httpx.AsyncClient(base_url=base_url, timeout=0.5) as client:
@@ -92,13 +165,19 @@ async def wait_until_serving(base_url: str, *, timeout: float = 10.0) -> None:
 async def running_api(core: Any, settings: ApiSettings) -> AsyncIterator[httpx.AsyncClient]:
     """Install the API on the current loop, yield a client, then stop it.
 
-    Teardown always runs (success or body failure) and fails loudly if the task
-    refuses to stop within the bounded wait.
+    Startup waits on the server's startup signal (no polling/sleep). Teardown
+    always runs (success or body failure) and fails loudly if the task refuses
+    to stop within the bounded wait.
     """
-    task = install_api_on_loop(core, settings)
+    ready = asyncio.Event()
+
+    def factory(config: uvicorn.Config) -> uvicorn.Server:
+        return _SignalingServer(config, ready)
+
+    task = install_api_on_loop(core, settings, server_factory=factory)
     base_url = f"http://{settings.host}:{settings.port}"
     try:
-        await wait_until_serving(base_url)
+        await wait_until_serving(base_url, ready=ready, server_task=task)
         async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
             yield client
     finally:

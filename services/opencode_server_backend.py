@@ -38,7 +38,7 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, NoReturn, cast
+from typing import Any, NoReturn, TypeVar, cast
 
 from core_config import OPENCODE_SSE_CONNECT_TIMEOUT
 from services.ai_backend import AIBackendResult
@@ -87,6 +87,7 @@ _FINAL_FINISHES = frozenset(
 
 _STREAM_END = object()
 _PERMISSION_SETTLED = object()
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -280,7 +281,15 @@ class OpenCodeServerBackend:
         request_timeout: float = REQUEST_TIMEOUT,
         first_event_timeout: float = FIRST_EVENT_TIMEOUT,
         reply_retry_delay: float = REPLY_RETRY_DELAY,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        """``clock``/``sleep`` are additive, optional seams for deterministic
+        deadline tests: ``clock`` defaults to the monotonic clock used for
+        deadlines, and ``sleep`` (when provided) is raced against bounded waits
+        instead of real timeouts. Production leaves both at their defaults so
+        runtime behavior is unchanged.
+        """
         self._client = client
         self._permission_handler = permission_handler
         self._timeout = timeout
@@ -295,6 +304,8 @@ class OpenCodeServerBackend:
         self._request_timeout = request_timeout
         self._first_event_timeout = first_event_timeout
         self._reply_retry_delay = reply_retry_delay
+        self._clock = clock if clock is not None else time.monotonic
+        self._sleep = sleep
 
         self._cancelled = False
         self._reply_not_accepted = 0
@@ -414,7 +425,7 @@ class OpenCodeServerBackend:
     async def _create_session(self, prompt: str, directory: str | None) -> str:
         """Create the session with a bounded wait (never hang silently)."""
         try:
-            sid = await asyncio.wait_for(
+            sid = await self._wait_for(
                 self._client.create_session(title=prompt[:60], directory=directory),
                 timeout=self._request_timeout,
             )
@@ -485,7 +496,6 @@ class OpenCodeServerBackend:
         effective_timeout: float,
         directory: str | None,
     ) -> AIBackendResult:
-        loop = asyncio.get_running_loop()
         queue: asyncio.Queue[object] = asyncio.Queue()
         connected = asyncio.Event()
         stop = asyncio.Event()
@@ -505,7 +515,7 @@ class OpenCodeServerBackend:
 
         try:
             try:
-                await asyncio.wait_for(connected.wait(), timeout=self._connect_timeout)
+                await self._wait_for(connected.wait(), timeout=self._connect_timeout)
             except TimeoutError as exc:
                 logger.error(
                     "SSE stream did not connect before the prompt",
@@ -532,7 +542,7 @@ class OpenCodeServerBackend:
             )
 
             try:
-                await asyncio.wait_for(
+                await self._wait_for(
                     self._client.send_prompt(
                         session_id,
                         prompt,
@@ -566,8 +576,8 @@ class OpenCodeServerBackend:
                 },
             )
 
-            deadline = loop.time() + effective_timeout
-            first_deadline = loop.time() + self._first_event_timeout
+            deadline = self._clock() + effective_timeout
+            first_deadline = self._clock() + self._first_event_timeout
             saw_event = False
             waited_for_permission = False
             permission_budget = _PermissionBudget(self._permission_timeout)
@@ -581,7 +591,7 @@ class OpenCodeServerBackend:
                     # spell, so settling one of several dialogs does not
                     # restart it.
                     waited_for_permission = True
-                    wait_timeout = permission_budget.remaining(loop.time())
+                    wait_timeout = permission_budget.remaining(self._clock())
                     if wait_timeout is not None and wait_timeout <= 0:
                         timed_out = True
                         permission_expired = True
@@ -590,16 +600,16 @@ class OpenCodeServerBackend:
                     if waited_for_permission:
                         # The dialog closed: restart the idle deadline so the
                         # human wait does not consume the prompt budget.
-                        deadline = loop.time() + effective_timeout
+                        deadline = self._clock() + effective_timeout
                         waited_for_permission = False
                     permission_budget.clear()
-                    remaining = deadline - loop.time()
+                    remaining = deadline - self._clock()
                     if not saw_event:
                         # A healthy stream emits session/message events
                         # immediately. No event at all means the stream is
                         # scoped wrong or dead: fail fast instead of waiting
                         # out the (possibly 20 min) idle deadline in silence.
-                        remaining = min(remaining, first_deadline - loop.time())
+                        remaining = min(remaining, first_deadline - self._clock())
                     if remaining <= 0:
                         if not saw_event:
                             self._raise_no_events(session_id, directory)
@@ -614,7 +624,7 @@ class OpenCodeServerBackend:
                         if item is _PERMISSION_SETTLED:
                             continue
                     else:
-                        item = await asyncio.wait_for(queue.get(), timeout=wait_timeout)
+                        item = await self._wait_for_item(queue, wait_timeout)
                 except TimeoutError:
                     if not saw_event:
                         self._raise_no_events(session_id, directory)
@@ -643,7 +653,7 @@ class OpenCodeServerBackend:
                     continue
 
                 saw_event = True
-                deadline = loop.time() + effective_timeout
+                deadline = self._clock() + effective_timeout
                 terminal = await self._process_event(
                     event,
                     session_id=session_id,
@@ -743,6 +753,89 @@ class OpenCodeServerBackend:
             with contextlib.suppress(asyncio.CancelledError):
                 await pump
 
+    async def _wait_for(self, awaitable: Awaitable[_T], *, timeout: float) -> _T:
+        """Race ``awaitable`` against a timeout (production: ``asyncio.wait_for``).
+
+        When a test injects ``sleep``, that sleeper is raced instead of real
+        time; its completion is treated exactly like a timeout.
+        """
+        if self._sleep is None:
+            return await asyncio.wait_for(awaitable, timeout=timeout)
+        target: asyncio.Future[_T] = asyncio.ensure_future(awaitable)
+        sleeper: asyncio.Future[None] | None = None
+        try:
+            # Let an already-ready awaitable finish before arming the seam.
+            await asyncio.sleep(0)
+            if target.done():
+                return target.result()
+            sleeper = asyncio.ensure_future(self._sleep(timeout))
+            waiters: set[asyncio.Future[Any]] = {target, sleeper}
+            done, _ = await asyncio.wait(
+                waiters,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if target in done:
+                return target.result()
+            raise TimeoutError
+        finally:
+            if sleeper is not None and not sleeper.done():
+                sleeper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sleeper
+            if not target.done():
+                target.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await target
+
+    async def _wait_for_item(
+        self,
+        queue: asyncio.Queue[object],
+        timeout: float | None,
+    ) -> object:
+        if self._sleep is None:
+            return await asyncio.wait_for(queue.get(), timeout=timeout)
+        if timeout is None:
+            return await queue.get()
+        getter: asyncio.Task[object] = asyncio.create_task(queue.get())
+        try:
+            done = await self._wait_first({getter}, timeout)
+            if not done:
+                raise TimeoutError
+            return getter.result()
+        finally:
+            if not getter.done():
+                getter.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await getter
+
+    async def _wait_first(
+        self,
+        waiters: set[asyncio.Future[Any]],
+        timeout: float | None,
+    ) -> set[asyncio.Future[Any]]:
+        """FIRST_COMPLETED wait; an injected ``sleep`` acts as the timeout."""
+        if timeout is None or self._sleep is None:
+            done, _ = await asyncio.wait(
+                waiters,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            return done
+        sleeper: asyncio.Future[None] = asyncio.ensure_future(self._sleep(timeout))
+        all_waiters: set[asyncio.Future[Any]] = {*waiters, sleeper}
+        try:
+            done, _ = await asyncio.wait(
+                all_waiters,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not sleeper.done():
+                sleeper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sleeper
+        done.discard(sleeper)
+        return done
+
     async def _wait_with_permission(
         self,
         queue: asyncio.Queue[object],
@@ -760,11 +853,7 @@ class OpenCodeServerBackend:
         getter: asyncio.Task[object] = asyncio.create_task(queue.get())
         waiters: set[asyncio.Future[Any]] = {getter, *pending}
         try:
-            done, _ = await asyncio.wait(
-                waiters,
-                timeout=timeout,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+            done = await self._wait_first(waiters, timeout)
         except BaseException:
             getter.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1165,7 +1254,7 @@ class OpenCodeServerBackend:
                     },
                 )
                 try:
-                    await asyncio.wait_for(stop.wait(), timeout=delay)
+                    await self._wait_for(stop.wait(), timeout=delay)
                     break
                 except TimeoutError:
                     pass

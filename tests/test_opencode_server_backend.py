@@ -163,6 +163,8 @@ class FakeClient:
             "abort": [],
         }
         self._release = asyncio.Event()
+        self.stream_started = asyncio.Event()
+        self.reply_event = asyncio.Event()
 
     def release(self) -> None:
         self._release.set()
@@ -185,6 +187,7 @@ class FakeClient:
     async def _stream(self, on_connect: Any) -> AsyncIterator[dict[str, Any]]:
         self.order.append("stream")
         self.stream_count += 1
+        self.stream_started.set()
         script = self.streams.pop(0) if self.streams else []
         if on_connect is not None:
             on_connect()
@@ -193,8 +196,8 @@ class FakeClient:
         for item in script:
             if isinstance(item, _Hang):
                 await self._release.wait()
-            elif isinstance(item, float):
-                await asyncio.sleep(item)
+            elif isinstance(item, asyncio.Event):
+                await item.wait()
             else:
                 yield item
 
@@ -241,6 +244,7 @@ class FakeClient:
     ) -> bool:
         self.replies.append((request_id, reply, message))
         self.directories["reply"].append(directory)
+        self.reply_event.set()
         return True
 
     async def abort(self, session_id: str, *, directory: str | None = None) -> bool:
@@ -270,6 +274,7 @@ class _FailingReplyClient(FakeClient):
     ) -> bool:
         self.reply_calls.append(request_id)
         self.directories["reply"].append(directory)
+        self.reply_event.set()
         if self._failures:
             raise self._failures.pop(0)
         return await super().reply_permission(
@@ -649,28 +654,90 @@ async def test_fallback_reads_last_assistant_message() -> None:
 # ── Timeout semantics ─────────────────────────────────────────────────────
 
 
-@pytest.mark.slow
-async def test_timeout_is_reset_by_every_event() -> None:
-    client = FakeClient(streams=[[_delta("a"), 0.6, _delta("b"), 0.6, _idle()]])
+class _FakeClock:
+    """Deterministic clock/sleep seam for deadline tests (no real waiting)."""
 
-    result = await _backend(client).execute(
-        prompt="x",
-        model="openai/gpt",
-        session_id=None,
-        timeout=1,
-    )
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+        self.sleep_calls: list[float] = []
+        self._call_event = asyncio.Event()
+        self._timeout_gate = asyncio.Event()
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleep_calls.append(seconds)
+        self._call_event.set()
+        await self._timeout_gate.wait()
+
+    async def wait_for_call(self, count: int, *, timeout: float = 1.0) -> None:
+        async def waiter() -> None:
+            while len(self.sleep_calls) < count:
+                self._call_event.clear()
+                if len(self.sleep_calls) >= count:
+                    return
+                await self._call_event.wait()
+
+        await asyncio.wait_for(waiter(), timeout=timeout)
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def expire(self) -> None:
+        self._timeout_gate.set()
+
+
+async def _yield_to_loop() -> None:
+    """Let the loop run a turn without using a real-time sleep."""
+    loop = asyncio.get_running_loop()
+    reached = asyncio.Event()
+    loop.call_soon(reached.set)
+    await reached.wait()
+
+
+async def _cancel_task(backend: OpenCodeServerBackend, task: asyncio.Task[Any]) -> None:
+    if task.done():
+        return
+    backend.cancel()
+    with contextlib.suppress(BaseException):
+        await asyncio.wait_for(task, timeout=1.0)
+
+
+async def test_timeout_is_reset_by_every_event() -> None:
+    clock = _FakeClock()
+    gate_a = asyncio.Event()
+    gate_b = asyncio.Event()
+    client = FakeClient(streams=[[_delta("a"), gate_a, _delta("b"), gate_b, _idle()]])
+    backend = _backend(client, timeout=1, clock=clock, sleep=clock.sleep)
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await clock.wait_for_call(2)
+        assert clock.sleep_calls[1] == pytest.approx(1.0)
+        clock.advance(0.6)
+        gate_a.set()
+        await clock.wait_for_call(3)
+        assert clock.sleep_calls[2] == pytest.approx(1.0)
+        clock.advance(0.6)
+        gate_b.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert result.timed_out is False
     assert result.stdout == "ab"
 
 
-@pytest.mark.slow
 async def test_idle_timeout_without_terminal_event_raises_and_aborts() -> None:
     """A silent turn must raise a typed error, never look frozen forever."""
+    clock = _FakeClock()
+    clock.expire()
     client = FakeClient(streams=[[_delta("a"), _Hang()]])
+    backend = _backend(client, timeout=1, clock=clock, sleep=clock.sleep)
 
     with pytest.raises(OpenCodeStreamError, match="no terminó"):
-        await _backend(client).execute(
+        await backend.execute(
             prompt="x",
             model="openai/gpt",
             session_id=None,
@@ -688,10 +755,7 @@ async def test_cancel_returns_cancelled_and_aborts() -> None:
     backend = _backend(client)
 
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
-    for _ in range(100):
-        if client.stream_count:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(client.stream_started.wait(), timeout=1.0)
     backend.cancel()
     result = await asyncio.wait_for(task, timeout=2)
 
@@ -751,16 +815,24 @@ async def test_connect_failure_retries_the_permission_reply_once_then_succeeds()
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
+    gate = asyncio.Event()
     client = _FailingReplyClient(
         [OpenCodeUnavailableError("sin conexión", retryable=True)],
-        streams=[[_permission(), 0.05, _idle()]],
+        streams=[[_permission(), gate, _idle()]],
     )
-
-    result = await _backend(
+    backend = _backend(
         client,
         permission_handler=handler,
         reply_retry_delay=0.0,
-    ).execute(prompt="x", model="openai/gpt", session_id=None)
+    )
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await _wait_for_replies(client, lambda: client.replies == [("per_1", "once", None)])
+        gate.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert client.reply_calls == ["per_1", "per_1"]
     assert client.replies == [("per_1", "once", None)]
@@ -775,20 +847,28 @@ async def test_connect_failure_twice_reports_the_explicit_not_accepted_state(
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
+    gate = asyncio.Event()
     client = _FailingReplyClient(
         [
             OpenCodeUnavailableError("sin conexión", retryable=True),
             OpenCodeUnavailableError("sigue sin conexión", retryable=True),
         ],
-        streams=[[_permission(), 0.05, _idle()]],
+        streams=[[_permission(), gate, _idle()]],
+    )
+    backend = _backend(
+        client,
+        permission_handler=handler,
+        reply_retry_delay=0.0,
     )
 
-    with caplog.at_level(logging.ERROR):
-        result = await _backend(
-            client,
-            permission_handler=handler,
-            reply_retry_delay=0.0,
-        ).execute(prompt="x", model="openai/gpt", session_id=None)
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        with caplog.at_level(logging.ERROR):
+            await _wait_for_replies(client, lambda: len(client.reply_calls) == 2)
+            gate.set()
+            result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert client.reply_calls == ["per_1", "per_1"]
     assert client.replies == []
@@ -808,16 +888,24 @@ async def test_read_timeout_is_never_retried_and_reports_not_accepted() -> None:
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
+    gate = asyncio.Event()
     client = _FailingReplyClient(
         [OpenCodeUnavailableError("read timeout", retryable=False)],
-        streams=[[_permission(), 0.05, _idle()]],
+        streams=[[_permission(), gate, _idle()]],
     )
-
-    result = await _backend(
+    backend = _backend(
         client,
         permission_handler=handler,
         reply_retry_delay=0.0,
-    ).execute(prompt="x", model="openai/gpt", session_id=None)
+    )
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await _wait_for_replies(client, lambda: len(client.reply_calls) == 1)
+        gate.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert client.reply_calls == ["per_1"]
     assert client.replies == []
@@ -827,23 +915,43 @@ async def test_read_timeout_is_never_retried_and_reports_not_accepted() -> None:
 async def test_permission_pauses_the_prompt_deadline() -> None:
     """A human wait must not consume ``OPENCODE_TIMEOUT`` (#2).
 
-    The prompt timeout (0.15s) is shorter than the time the handler takes
-    (0.2s). The old code cancelled the approval task at 0.15s: no reply was
-    sent and the turn failed. The deadline is now suspended while pending.
+    While the handler waits, the fake clock advances past the prompt timeout
+    (0.15s); the deadline is suspended while the permission is pending and is
+    restarted (fresh 0.15s) once the human answers.
     """
+    clock = _FakeClock()
+    asked = asyncio.Event()
+    answer = asyncio.Event()
+    stream_gate = asyncio.Event()
 
     async def handler(request: PermissionRequest) -> PermissionDecision:
-        await asyncio.sleep(0.2)
+        asked.set()
+        await answer.wait()
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), 0.3, _idle()]])
-
-    result = await _backend(
+    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    backend = _backend(
         client,
         permission_handler=handler,
         timeout=0.15,
         permission_timeout=0.5,
-    ).execute(prompt="x", model="openai/gpt", session_id=None)
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await asyncio.wait_for(asked.wait(), timeout=1.0)
+        await clock.wait_for_call(2)
+        assert clock.sleep_calls[1] == pytest.approx(0.5 + PERMISSION_GRACE)
+        clock.advance(1.0)  # > prompt timeout, < permission budget
+        answer.set()
+        await clock.wait_for_call(3)
+        assert clock.sleep_calls[2] == pytest.approx(0.15)
+        stream_gate.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert result.cancelled is False
     assert result.stdout == ""
@@ -853,19 +961,43 @@ async def test_permission_pauses_the_prompt_deadline() -> None:
 
 async def test_zero_permission_timeout_never_auto_rejects() -> None:
     """``0`` means the human has no deadline inside the turn (#2 / D4)."""
+    clock = _FakeClock()
+    asked = asyncio.Event()
+    answer = asyncio.Event()
+    stream_gate = asyncio.Event()
 
     async def handler(request: PermissionRequest) -> PermissionDecision:
-        await asyncio.sleep(0.2)
+        asked.set()
+        await answer.wait()
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), 0.3, _idle()]])
-
-    result = await _backend(
+    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    backend = _backend(
         client,
         permission_handler=handler,
         timeout=0.15,
         permission_timeout=0,
-    ).execute(prompt="x", model="openai/gpt", session_id=None)
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await asyncio.wait_for(asked.wait(), timeout=1.0)
+        clock.advance(10.0)
+        await _yield_to_loop()
+        await _yield_to_loop()
+        assert not task.done()
+        assert client.replies == []
+        assert len(clock.sleep_calls) == 1
+        assert clock.sleep_calls[0] == pytest.approx(0.15)
+
+        answer.set()
+        await _wait_for_replies(client, lambda: client.replies == [("per_1", "once", None)])
+        stream_gate.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert result.cancelled is False
     assert client.replies == [("per_1", "once", None)]
@@ -882,15 +1014,36 @@ async def test_permission_timeout_expiry_rejects_and_notifies_presenters() -> No
         async def resolve(self, request_id: str, decision: PermissionDecision) -> None:
             resolved.append((request_id, decision))
 
-    router = PermissionRouter(presenters=[_Presenter()], timeout=0.1)
-    client = FakeClient(streams=[[_permission(), 0.3, _idle()]])
+    async def expire_immediately(_: float) -> None:
+        return None
 
-    result = await _backend(
+    clock = _FakeClock()
+    stream_gate = asyncio.Event()
+    router = PermissionRouter(
+        presenters=[_Presenter()],
+        timeout=0.1,
+        sleep=expire_immediately,
+    )
+    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    backend = _backend(
         client,
         permission_handler=router.request_permission,
         timeout=0.5,
         permission_timeout=0.1,
-    ).execute(prompt="x", model="openai/gpt", session_id=None)
+        clock=clock,
+        sleep=clock.sleep,
+    )
+
+    task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
+    try:
+        await _wait_for_replies(
+            client,
+            lambda: client.replies == [("per_1", "reject", TIMEOUT_MESSAGE)],
+        )
+        stream_gate.set()
+        result = await asyncio.wait_for(task, timeout=1.0)
+    finally:
+        await _cancel_task(backend, task)
 
     assert result.stdout == ""
     assert client.replies == [("per_1", "reject", TIMEOUT_MESSAGE)]
@@ -898,16 +1051,6 @@ async def test_permission_timeout_expiry_rejects_and_notifies_presenters() -> No
     assert resolved[0][0] == "per_1"
     assert resolved[0][1].timed_out is True
     assert resolved[0][1].cancelled is False
-
-
-async def _wait_until(predicate: Callable[[], bool], *, timeout: float = 2.0) -> None:
-    """Poll a condition without assuming a fixed number of loop iterations."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while not predicate():
-        if loop.time() > deadline:
-            raise AssertionError("condition not met before the timeout")
-        await asyncio.sleep(0.005)
 
 
 async def _noop() -> None:
@@ -920,12 +1063,46 @@ class _RecordingPresenter:
     def __init__(self) -> None:
         self.shown: list[PermissionRequest] = []
         self.resolved: list[tuple[str, PermissionDecision]] = []
+        self.shown_event = asyncio.Event()
 
     async def show(self, request: PermissionRequest) -> None:
         self.shown.append(request)
+        self.shown_event.set()
 
     async def resolve(self, request_id: str, decision: PermissionDecision) -> None:
         self.resolved.append((request_id, decision))
+
+
+async def _wait_for_shown(
+    presenter: _RecordingPresenter,
+    count: int,
+    *,
+    timeout: float = 1.0,
+) -> None:
+    async def waiter() -> None:
+        while len(presenter.shown) < count:
+            presenter.shown_event.clear()
+            if len(presenter.shown) >= count:
+                return
+            await presenter.shown_event.wait()
+
+    await asyncio.wait_for(waiter(), timeout=timeout)
+
+
+async def _wait_for_replies(
+    client: FakeClient,
+    predicate: Callable[[], bool],
+    *,
+    timeout: float = 1.0,
+) -> None:
+    async def waiter() -> None:
+        while not predicate():
+            client.reply_event.clear()
+            if predicate():
+                return
+            await client.reply_event.wait()
+
+    await asyncio.wait_for(waiter(), timeout=timeout)
 
 
 async def _settle_pending_for_cleanup(
@@ -950,7 +1127,7 @@ async def test_terminal_event_with_one_pending_permission_ends_the_turn() -> Non
 
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
     try:
-        await _wait_until(lambda: router.pending_count == 1)
+        await _wait_for_shown(presenter, 1)
         started = asyncio.get_running_loop().time()
         client.release()
         result = await asyncio.wait_for(task, timeout=1)
@@ -999,7 +1176,7 @@ async def test_terminal_event_with_four_pending_permissions_ends_the_turn() -> N
 
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
     try:
-        await _wait_until(lambda: router.pending_count == len(request_ids))
+        await _wait_for_shown(presenter, len(request_ids))
         started = asyncio.get_running_loop().time()
         client.release()
         result = await asyncio.wait_for(task, timeout=1)
@@ -1061,11 +1238,11 @@ async def test_four_concurrent_permissions_are_all_resolved() -> None:
 
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
     try:
-        await _wait_until(lambda: router.pending_count == len(request_ids))
+        await _wait_for_shown(presenter, len(request_ids))
 
         # 1) Answer one dialog on its own.
         assert await router.resolve_from_ui("per_2", decisions["per_2"]) is True
-        await _wait_until(lambda: ("per_2", "once", None) in client.replies)
+        await _wait_for_replies(client, lambda: ("per_2", "once", None) in client.replies)
         assert not task.done(), "the turn must survive with dialogs still pending"
 
         # 2) Answer two dialogs in the same tick.
@@ -1074,17 +1251,18 @@ async def test_four_concurrent_permissions_are_all_resolved() -> None:
             router.resolve_from_ui("per_1", decisions["per_1"]),
         )
         assert list(resolved) == [True, True]
-        await _wait_until(
+        await _wait_for_replies(
+            client,
             lambda: (
                 ("per_1", "always", None) in client.replies
                 and ("per_4", "once", None) in client.replies
-            )
+            ),
         )
         assert not task.done(), "the turn must survive while per_3 is still pending"
 
         # 3) Answer the last one.
         assert await router.resolve_from_ui("per_3", decisions["per_3"]) is True
-        await _wait_until(lambda: ("per_3", "reject", None) in client.replies)
+        await _wait_for_replies(client, lambda: ("per_3", "reject", None) in client.replies)
 
         client.release()
         result = await asyncio.wait_for(task, timeout=2)
@@ -1145,7 +1323,7 @@ async def test_backend_cancel_notifies_the_router_presenters() -> None:
     )
 
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
-    await _wait_until(lambda: router.pending_count == 1)
+    await _wait_for_shown(presenter, 1)
 
     backend.cancel()
     result = await asyncio.wait_for(task, timeout=2)
@@ -1159,7 +1337,6 @@ async def test_backend_cancel_notifies_the_router_presenters() -> None:
     assert decision.timed_out is False
 
 
-@pytest.mark.slow
 async def test_backend_permission_budget_expiry_is_reported_as_expired(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1168,11 +1345,15 @@ async def test_backend_permission_budget_expiry_is_reported_as_expired(
     # The router waits forever: only the backend's own budget can fire.
     router = PermissionRouter(presenters=[presenter], timeout=0)
     client = FakeClient(streams=[[_permission(), _Hang()]])
+    clock = _FakeClock()
+    clock.expire()
     backend = _backend(
         client,
         permission_handler=router.request_permission,
         timeout=5,
         permission_timeout=0.1,
+        clock=clock,
+        sleep=clock.sleep,
     )
 
     with (
@@ -1265,11 +1446,22 @@ async def test_reconnect_backoff_reconciles_pending_permissions() -> None:
         permissions=[pending],
     )
 
+    reconnect_delays = 0
+
+    async def backoff_sleep(seconds: float) -> None:
+        """Let one reconnect backoff elapse; later waits park until cancelled."""
+        nonlocal reconnect_delays
+        if seconds <= 0.02 and reconnect_delays == 0:
+            reconnect_delays += 1
+            return
+        await asyncio.Event().wait()
+
     result = await _backend(
         client,
         permission_handler=handler,
         reconnect_initial=0.01,
         reconnect_max=0.02,
+        sleep=backoff_sleep,
     ).execute(prompt="x", model="openai/gpt", session_id=None)
 
     assert result.stdout == "recuperado"
@@ -1318,12 +1510,18 @@ async def test_fallback_and_permission_reply_use_the_same_workdir() -> None:
     assert client.directories["messages"] == [WORKDIR]
 
 
-@pytest.mark.slow
 async def test_abort_uses_the_workdir() -> None:
     client = FakeClient(streams=[[_delta("a"), _Hang()]])
+    clock = _FakeClock()
+    clock.expire()
 
     with pytest.raises(OpenCodeStreamError):
-        await _backend(client, first_event_timeout=5.0).execute(
+        await _backend(
+            client,
+            first_event_timeout=5.0,
+            clock=clock,
+            sleep=clock.sleep,
+        ).execute(
             prompt="x",
             model="openai/gpt",
             session_id=None,
@@ -1348,13 +1546,15 @@ class _NeverConnectClient(FakeClient):
         return self._never(on_connect)
 
     async def _never(self, on_connect: Any) -> AsyncIterator[dict[str, Any]]:
-        await asyncio.sleep(3600)
+        await asyncio.Event().wait()
         yield {}  # pragma: no cover
 
 
 async def test_sse_connect_timeout_raises_instead_of_hanging() -> None:
     client = _NeverConnectClient()
-    backend = _backend(client, connect_timeout=0.05)
+    clock = _FakeClock()
+    clock.expire()
+    backend = _backend(client, connect_timeout=0.05, clock=clock, sleep=clock.sleep)
 
     started = asyncio.get_running_loop().time()
     with pytest.raises(OpenCodeStreamError):
@@ -1367,13 +1567,15 @@ async def test_sse_connect_timeout_raises_instead_of_hanging() -> None:
 
 class _HangingCreateClient(FakeClient):
     async def create_session(self, title: str, *, directory: str | None = None) -> str:
-        await asyncio.sleep(3600)
+        await asyncio.Event().wait()
         return SID  # pragma: no cover
 
 
 async def test_create_session_timeout_raises_typed_error() -> None:
     client = _HangingCreateClient()
-    backend = _backend(client, request_timeout=0.05)
+    clock = _FakeClock()
+    clock.expire()
+    backend = _backend(client, request_timeout=0.05, clock=clock, sleep=clock.sleep)
 
     with pytest.raises(OpenCodeUnavailableError) as exc_info:
         await backend.execute(prompt="x", model="openai/gpt", session_id=None)
@@ -1392,12 +1594,14 @@ class _HangingPromptClient(FakeClient):
         directory: str | None = None,
     ) -> None:
         self.directories["prompt"].append(directory)
-        await asyncio.sleep(3600)
+        await asyncio.Event().wait()
 
 
 async def test_send_prompt_timeout_raises_typed_error() -> None:
     client = _HangingPromptClient(streams=[[_Hang()]])
-    backend = _backend(client, request_timeout=0.05)
+    clock = _FakeClock()
+    clock.expire()
+    backend = _backend(client, request_timeout=0.05, clock=clock, sleep=clock.sleep)
 
     with pytest.raises(OpenCodeUnavailableError) as exc_info:
         await backend.execute(prompt="x", model="openai/gpt", session_id=None, workdir=WORKDIR)
@@ -1408,7 +1612,9 @@ async def test_send_prompt_timeout_raises_typed_error() -> None:
 async def test_no_event_after_prompt_raises_stream_error() -> None:
     """The old backend waited the full idle timeout (1200s) in silence."""
     client = FakeClient(streams=[[_Hang()]])
-    backend = _backend(client, first_event_timeout=0.05)
+    clock = _FakeClock()
+    clock.expire()
+    backend = _backend(client, first_event_timeout=0.05, clock=clock, sleep=clock.sleep)
 
     started = asyncio.get_running_loop().time()
     with pytest.raises(OpenCodeStreamError):

@@ -32,8 +32,9 @@ The router only *decides*. The backend sends the decision to the server via
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from services.permissions import (
@@ -89,9 +90,17 @@ class PermissionRouter:
         self,
         presenters: Sequence[PermissionPresenter] = (),
         timeout: float = DEFAULT_TIMEOUT,
+        *,
+        sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
+        """``sleep`` is an additive, optional timeout seam for deterministic
+        deadline tests: when provided it is raced against the pending decision
+        instead of ``asyncio.wait_for``. Production leaves it ``None`` so the
+        default behavior is unchanged.
+        """
         self._presenters = list(presenters)
         self._timeout = timeout
+        self._sleep = sleep
         self._pending: dict[str, asyncio.Future[PermissionDecision]] = {}
         # The full request per id, kept while it waits for a decision. Populated
         # with the Future and cleaned in ``finally`` so ``pending_requests`` can
@@ -187,7 +196,7 @@ class PermissionRouter:
                 # 0 = wait for the human with no deadline. The turn is then
                 # bounded only by an explicit cancellation.
                 return await future
-            return await asyncio.wait_for(future, timeout=self._timeout)
+            return await self._wait_for_decision(future, self._timeout)
         except asyncio.CancelledError as exc:
             # The backend's own budget expiring is still a cancellation, but
             # the human actually timed out: carry both flags so the UIs show
@@ -279,6 +288,31 @@ class PermissionRouter:
                 # Do not cancel a half-sent UI message; let the broadcast end
                 # on its own (presenters are expected to be quick).
                 show_task.add_done_callback(_consume_task_result)
+
+    async def _wait_for_decision(
+        self,
+        future: asyncio.Future[PermissionDecision],
+        timeout: float,
+    ) -> PermissionDecision:
+        if self._sleep is None:
+            return await asyncio.wait_for(future, timeout=timeout)
+        sleeper: asyncio.Future[None] = asyncio.ensure_future(self._sleep(timeout))
+        waiters: set[asyncio.Future[Any]] = {future, sleeper}
+        try:
+            done, _ = await asyncio.wait(
+                waiters,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not sleeper.done():
+                sleeper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sleeper
+        if future in done:
+            return future.result()
+        if not future.done():
+            future.cancel()
+        raise TimeoutError
 
     async def resolve_from_ui(self, request_id: str, decision: PermissionDecision) -> bool:
         """Resolve a pending request. Returns ``False`` if unknown/already resolved.

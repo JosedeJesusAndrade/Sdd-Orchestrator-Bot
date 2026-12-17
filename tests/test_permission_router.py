@@ -27,6 +27,19 @@ from services.permissions import (
 SID = "ses_router_test"
 
 
+async def _yield_to_loop() -> None:
+    """Let the loop run a turn without using a real-time sleep."""
+    loop = asyncio.get_running_loop()
+    reached = asyncio.Event()
+    loop.call_soon(reached.set)
+    await reached.wait()
+
+
+async def _timeout_now(_: float) -> None:
+    """Deterministic timeout seam: expires immediately, no real wait."""
+    return None
+
+
 def _request(request_id: str = "per_1", *, session_id: str = SID) -> PermissionRequest:
     return PermissionRequest(
         id=request_id,
@@ -229,7 +242,7 @@ async def test_timeout_rejects_and_notifies_presenters(
 ) -> None:
     request = _request()
     presenter = RecordingPresenter()
-    router = PermissionRouter(presenters=[presenter], timeout=0.01)
+    router = PermissionRouter(presenters=[presenter], timeout=0.01, sleep=_timeout_now)
 
     with caplog.at_level(logging.INFO):
         decision = await asyncio.wait_for(router.request_permission(request), timeout=1.0)
@@ -317,13 +330,21 @@ async def test_zero_timeout_waits_indefinitely_for_the_human() -> None:
     """``OPENCODE_PERMISSION_TIMEOUT=0`` disables the auto-reject safety net."""
     request = _request()
     presenter = RecordingPresenter()
-    router = PermissionRouter(presenters=[presenter], timeout=0)
+    slept: list[float] = []
+
+    async def recording_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    router = PermissionRouter(presenters=[presenter], timeout=0, sleep=recording_sleep)
 
     task = asyncio.create_task(router.request_permission(request))
     await asyncio.wait_for(presenter.shown_event.wait(), timeout=1.0)
-    await asyncio.sleep(0.05)
+    await _yield_to_loop()
+    await _yield_to_loop()
 
     assert not task.done(), "a zero timeout must never auto-reject"
+    assert slept == [], "timeout=0 must never arm the timeout seam"
+    assert router.pending_count == 1
 
     assert await router.resolve_from_ui(request.id, PermissionDecision(reply="once")) is True
     assert await task == PermissionDecision(reply="once")
