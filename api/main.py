@@ -58,17 +58,39 @@ def build_config(core: CoreStack, settings: ApiSettings) -> uvicorn.Config:
     )
 
 
+def _close_active_connections(server: ServerLike) -> None:
+    """Close in-flight transports so shutdown cannot wait on a streaming response.
+
+    Uvicorn's ``shutdown()`` waits for every open connection to finish. An SSE
+    request never finishes on its own, so cancelling the serve task mid-stream
+    would hang until the client closed. Closing the transports triggers a clean
+    ``connection_lost``/``http.disconnect``, letting Starlette end the response
+    and uvicorn complete its graceful shutdown.
+    """
+    state = getattr(server, "server_state", None)
+    if state is None:
+        return
+    for connection in tuple(getattr(state, "connections", ())):
+        transport = getattr(connection, "transport", None)
+        close = getattr(transport, "close", None)
+        if callable(close):
+            with contextlib.suppress(Exception):
+                close()
+
+
 async def _serve_with_graceful_cancel(server: ServerLike) -> None:
     """Run ``server.serve()`` and close its sockets when the task is cancelled.
 
     Uvicorn's ``serve()`` skips ``shutdown()`` when ``main_loop()`` receives a
     ``CancelledError``, leaving the listening socket bound. Intercepting the
-    cancellation here runs the server's shutdown first and then re-raises so
+    cancellation here closes any in-flight connections (so streaming responses
+    cannot block shutdown) and runs the server's shutdown before re-raising, so
     the task still ends cancelled.
     """
     try:
         await server.serve()
     except asyncio.CancelledError:
+        _close_active_connections(server)
         shutdown = getattr(server, "shutdown", None)
         if callable(shutdown):
             with contextlib.suppress(Exception):
