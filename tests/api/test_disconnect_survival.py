@@ -213,6 +213,50 @@ async def test_disconnect_does_not_end_the_turn_early() -> None:
     assert sink.terminal is not None
 
 
+async def test_telegram_chat_turn_survives_disconnect_and_replays_terminal() -> None:
+    telegram_cid = ConversationKey("telegram:111")
+    broker = EventBroker()
+    sink = broker.sink_for(str(telegram_cid))
+    gate = asyncio.Event()
+    backend = FakeBackend(gate)
+    service = _service(backend)
+
+    view = ApiChatView(
+        telegram_cid,
+        "t-tg",
+        sink,
+        source_label="\U0001f4f1 Telegram",
+    )
+    result = await service.submit(telegram_cid, "chat-1", "hola", view, background=True)
+    assert result.accepted is True
+    view.session_id = result.session_id
+
+    _sink, subscription, _replay = broker.subscribe(str(telegram_cid))
+    await _wait_until(lambda: backend.started.is_set())
+    started = next(
+        event for event in sink.replay(0).events if event.type == "turn.started"
+    )
+    broker.unsubscribe(str(telegram_cid), subscription)
+    assert backend.cancelled is False
+
+    gate.set()
+    await _wait_until(lambda: not service.is_local_running(telegram_cid, "chat-1"))
+    assert sink.conversation == "telegram:111"
+    assert sink.terminal is not None
+    assert sink.terminal.type == "turn.completed"
+
+    _sink2, subscription2, replay = broker.subscribe(
+        str(telegram_cid), last_event_id=started.event_id
+    )
+    try:
+        types = [event.type for event in replay.events]
+        assert "turn.text" in types
+        assert types[-1] == "turn.completed"
+        assert all(event.conversation == "telegram:111" for event in replay.events)
+    finally:
+        broker.unsubscribe(str(telegram_cid), subscription2)
+
+
 async def test_sse_generator_disconnect_does_not_abort_and_replays_terminal() -> None:
     """Closing the real SSE generator mid-turn must not abort the turn.
 

@@ -18,7 +18,23 @@ from tests.seam_support import (
     loaded_modules,
 )
 
-_BOT_PATH = Path(__file__).resolve().parent.parent / "bot.py"
+_ROOT = Path(__file__).resolve().parent.parent
+_BOT_PATH = _ROOT / "bot.py"
+_API_MAIN_PATH = _ROOT / "api_main.py"
+
+_PRODUCTION_SCAN_FILES = (
+    _BOT_PATH,
+    _API_MAIN_PATH,
+    *sorted((_ROOT / "handlers").rglob("*.py")),
+    *sorted((_ROOT / "frontends" / "telegram").rglob("*.py")),
+    *sorted((_ROOT / "gateway").glob("*.py")),
+)
+
+_IN_PROCESS_ALLOWED = {(_ROOT / "gateway" / "in_process.py").resolve()}
+_LEGACY_PRESENTER_ALLOWED = {
+    (_ROOT / "frontends" / "telegram" / "permission_presenter.py").resolve(),
+    (_ROOT / "frontends" / "telegram" / "__init__.py").resolve(),
+}
 
 _BOT_FORBIDDEN_RUNTIME = (
     "api",
@@ -118,6 +134,47 @@ def test_bot_source_has_no_core_or_embedded_api_symbols() -> None:
 
     missing = sorted(_REQUIRED_HTTP_CLIENT_SYMBOLS - names)
     assert missing == [], f"bot.py is missing HTTP client wiring symbols: {missing}"
+
+
+def test_api_main_source_has_no_telegram_or_flet_imports() -> None:
+    tree = ast.parse(
+        _API_MAIN_PATH.read_text(encoding="utf-8"), filename=str(_API_MAIN_PATH)
+    )
+    modules = _imported_module_names(tree)
+    forbidden = sorted(
+        module
+        for module in modules
+        if module.split(".")[0] in {"telegram", "flet", "frontends", "handlers"}
+    )
+    assert forbidden == [], f"api_main.py imports frontend modules: {forbidden}"
+    names = _referenced_names(tree)
+    assert {"InProcessGateway", "TelegramPermissionPresenter"} & names == set()
+
+
+def test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter() -> None:
+    in_process_offenders: list[str] = []
+    presenter_offenders: list[str] = []
+    for path in _PRODUCTION_SCAN_FILES:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        modules = _imported_module_names(tree)
+        names = _referenced_names(tree)
+        if (
+            "InProcessGateway" in names or "gateway.in_process" in modules
+        ) and path.resolve() not in _IN_PROCESS_ALLOWED:
+            in_process_offenders.append(str(path.relative_to(_ROOT)))
+        if (
+            "TelegramPermissionPresenter" in names
+            and path.resolve() not in _LEGACY_PRESENTER_ALLOWED
+        ):
+            presenter_offenders.append(str(path.relative_to(_ROOT)))
+    assert in_process_offenders == [], (
+        "production modules reference InProcessGateway:\n"
+        + "\n".join(in_process_offenders)
+    )
+    assert presenter_offenders == [], (
+        "production modules reference TelegramPermissionPresenter:\n"
+        + "\n".join(presenter_offenders)
+    )
 
 
 def test_run_bot_is_guarded_by_main() -> None:

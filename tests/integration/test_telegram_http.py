@@ -27,6 +27,7 @@ from frontends.telegram.strings import TELEGRAM_STRINGS
 from frontends.telegram.token_store import ChatTokenCredentials, ChatTokenStore
 from gateway.http import HttpGateway
 from handlers.messages import handle_message
+from services.agent_sessions import Message
 from services.conversation import ConversationKey
 from services.health_service import HealthSnapshot
 from services.permissions import PermissionDecision, PermissionRequest
@@ -201,6 +202,9 @@ class _FakeSessionService:
 
 
 class _FakeConversations:
+    def __init__(self, messages: list[Any] | None = None) -> None:
+        self._messages = list(messages or [])
+
     async def messages(
         self,
         cid: object,
@@ -209,7 +213,7 @@ class _FakeConversations:
         before: int | None = None,
     ) -> list[Any]:
         del cid, handle, limit, before
-        return []
+        return list(self._messages)
 
 
 class _FakePromptService:
@@ -218,6 +222,7 @@ class _FakePromptService:
 
     def __init__(self, *, emit: bool = True) -> None:
         self.emit = emit
+        self.busy = False
         self.calls: list[dict[str, Any]] = []
 
     def active_turns(self, cid: object) -> int:
@@ -226,7 +231,11 @@ class _FakePromptService:
 
     async def reconcile(self, cid: object, session_name: str) -> ReconcileResult:
         del cid, session_name
-        return ReconcileResult(session_id="ses_a", server_status="idle", busy=False)
+        return ReconcileResult(
+            session_id="ses_a",
+            server_status="busy" if self.busy else "idle",
+            busy=self.busy,
+        )
 
     async def submit(
         self,
@@ -547,6 +556,181 @@ async def test_handle_message_submits_over_http_and_sse_renders_the_turn(
     assert sender.formatted == [(_CHAT_111, "respuesta")]
     assert sender.edits[-1][0] == _CHAT_111
     assert sender.edits[-1][2] == TELEGRAM_STRINGS.completed
+
+
+async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
+    tmp_path: Path,
+) -> None:
+    prompts = _FakePromptService(emit=False)
+    app, broker, _tokens, _store, tokens_path = _build(
+        tmp_path, prompt_service=prompts
+    )
+    chat_store = ChatTokenStore(tokens_path)
+    async with httpx.AsyncClient(
+        transport=_StreamingASGITransport(app), base_url="http://test"
+    ) as client:
+        sender_one = _RecordingSender()
+        container_one, pipelines_one = bot.build_bot_runtime(
+            client=client,
+            app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+            message_sender=cast(Any, sender_one),
+            bot_port=cast(Any, _FakePort()),
+            token_store=chat_store,
+            request_restart=lambda: None,
+            allowed_chat_ids=[_CHAT_111],
+            start_time=0.0,
+        )
+        pipeline_one = pipelines_one[_CHAT_111]
+        pump_one = asyncio.create_task(pipeline_one.pump.run())
+        sink = broker.sink_for(_CID_111)
+        try:
+            await _wait_subscribed(broker, _CID_111)
+            await handle_message(
+                make_update(FakeMessage("hola")), make_context(container_one)
+            )
+            prompts.busy = True
+            sink.append(
+                "turn.started",
+                {},
+                turn_id="t_inflight",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            await _wait_for(
+                lambda: sender_one.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
+            )
+        finally:
+            await _stop_pump(pipeline_one, pump_one)
+        assert len(prompts.calls) == 1
+
+        sender_two = _RecordingSender()
+        _container_two, pipelines_two = bot.build_bot_runtime(
+            client=client,
+            app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+            message_sender=cast(Any, sender_two),
+            bot_port=cast(Any, _FakePort()),
+            token_store=chat_store,
+            request_restart=lambda: None,
+            allowed_chat_ids=[_CHAT_111],
+            start_time=0.0,
+        )
+        pipeline_two = pipelines_two[_CHAT_111]
+        pump_two = asyncio.create_task(pipeline_two.pump.run())
+        try:
+            await _wait_subscribed(broker, _CID_111)
+            await _wait_for(
+                lambda: sender_two.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
+            )
+            sink.append(
+                "turn.text",
+                {"text": "respuesta"},
+                turn_id="t_inflight",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            sink.append(
+                "turn.completed",
+                {"text": TELEGRAM_STRINGS.completed},
+                turn_id="t_inflight",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            await _wait_for(
+                lambda: sender_two.formatted == [(_CHAT_111, "respuesta")]
+                and any(
+                    text == TELEGRAM_STRINGS.completed
+                    for _chat, _message_id, text in sender_two.edits
+                )
+            )
+        finally:
+            await _stop_pump(pipeline_two, pump_two)
+
+    assert len(prompts.calls) == 1
+    assert [call["text"] for call in prompts.calls] == ["hola"]
+
+
+async def test_bot_restart_after_terminal_recovers_result_without_resend(
+    tmp_path: Path,
+) -> None:
+    prompts = _FakePromptService(emit=False)
+    conversations = _FakeConversations(
+        [Message(id="m1", role="assistant", text="respuesta final", timestamp=0)]
+    )
+    app, broker, _tokens, _store, tokens_path = _build(
+        tmp_path,
+        prompt_service=prompts,
+        extra_core={"conversations_service": conversations},
+    )
+    chat_store = ChatTokenStore(tokens_path)
+    async with httpx.AsyncClient(
+        transport=_StreamingASGITransport(app), base_url="http://test"
+    ) as client:
+        container_one, pipelines_one = bot.build_bot_runtime(
+            client=client,
+            app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+            message_sender=cast(Any, _RecordingSender()),
+            bot_port=cast(Any, _FakePort()),
+            token_store=chat_store,
+            request_restart=lambda: None,
+            allowed_chat_ids=[_CHAT_111],
+            start_time=0.0,
+        )
+        pipeline_one = pipelines_one[_CHAT_111]
+        pump_one = asyncio.create_task(pipeline_one.pump.run())
+        sink = broker.sink_for(_CID_111)
+        try:
+            await _wait_subscribed(broker, _CID_111)
+            await handle_message(
+                make_update(FakeMessage("hola")), make_context(container_one)
+            )
+        finally:
+            await _stop_pump(pipeline_one, pump_one)
+        sink.append(
+            "turn.started",
+            {},
+            turn_id="t_done",
+            session_id="ses_a",
+            session_name="chat-1",
+        )
+        sink.append(
+            "turn.text",
+            {"text": "respuesta"},
+            turn_id="t_done",
+            session_id="ses_a",
+            session_name="chat-1",
+        )
+        sink.append(
+            "turn.completed",
+            {"text": TELEGRAM_STRINGS.completed},
+            turn_id="t_done",
+            session_id="ses_a",
+            session_name="chat-1",
+        )
+        assert len(prompts.calls) == 1
+
+        sender_two = _RecordingSender()
+        _container_two, pipelines_two = bot.build_bot_runtime(
+            client=client,
+            app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+            message_sender=cast(Any, sender_two),
+            bot_port=cast(Any, _FakePort()),
+            token_store=chat_store,
+            request_restart=lambda: None,
+            allowed_chat_ids=[_CHAT_111],
+            start_time=0.0,
+        )
+        pipeline_two = pipelines_two[_CHAT_111]
+        pump_two = asyncio.create_task(pipeline_two.pump.run())
+        try:
+            await _wait_subscribed(broker, _CID_111)
+            await _wait_for(
+                lambda: sender_two.formatted == [(_CHAT_111, "respuesta final")]
+            )
+        finally:
+            await _stop_pump(pipeline_two, pump_two)
+
+    assert len(prompts.calls) == 1
+    assert sender_two.plain == []
 
 
 async def test_permissions_reach_only_the_owner_chat_and_resolve_via_http(

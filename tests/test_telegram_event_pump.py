@@ -302,6 +302,92 @@ async def test_auth_and_transport_errors_do_not_kill_the_pump() -> None:
     assert len(sleeps) == 1
 
 
+async def test_invalid_cursor_reconnect_triggers_resync_and_pending_permissions() -> None:
+    gateway = _FakeGateway(
+        [
+            [_event("turn.started", 5), RuntimeError("connection dropped")],
+            [_event("resync", 0, payload={"reason": "unknown"}, turn_id=None)],
+        ]
+    )
+    gateway.state_result = _ns(busy=False, session=None, session_id=None)
+    gateway.sessions_result = _ns(sessions=[])
+    gateway.permissions_result = [_PendingPermission("per_after_restart")]
+    snapshots: list[ResyncSnapshot] = []
+    asked: list[str] = []
+    sleeps: list[float] = []
+
+    async def on_reconcile(snapshot: ResyncSnapshot) -> None:
+        snapshots.append(snapshot)
+
+    async def on_asked(payload: Mapping[str, Any]) -> None:
+        asked.append(str(payload["request_id"]))
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    pump = TelegramEventPump(
+        cast(GatewayClient, gateway),
+        on_reconcile=on_reconcile,
+        on_permission_asked=on_asked,
+        jitter=0.0,
+        sleep=sleep,
+        rand=lambda: 0.0,
+    )
+
+    await pump.run(max_cycles=2)
+
+    assert gateway.events_calls == [(None, None), (None, 5)]
+    assert [snapshot.reason for snapshot in snapshots] == ["startup", "unknown"]
+    assert snapshots[1].event is not None
+    assert snapshots[1].event.type == "resync"
+    assert "per_after_restart" in asked
+    assert pump.last_event_id == 5
+    assert pump.reconnects == 1
+    assert len(sleeps) == 1
+
+
+async def test_terminal_survives_reconnect_without_loss_or_duplication() -> None:
+    gateway = _FakeGateway(
+        [
+            [_event("turn.started", 1), RuntimeError("socket closed")],
+            [
+                _event("turn.started", 1),
+                _event("turn.progress", 2, payload={"text": "casi"}),
+                _event("turn.completed", 3, payload={"text": "listo"}),
+            ],
+        ]
+    )
+    turns: list[Event] = []
+    sleeps: list[float] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    pump = TelegramEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        jitter=0.0,
+        sleep=sleep,
+        rand=lambda: 0.0,
+    )
+
+    await pump.run(max_cycles=2)
+
+    assert gateway.events_calls == [(None, None), (None, 1)]
+    assert [event.type for event in turns] == [
+        "turn.started",
+        "turn.progress",
+        "turn.completed",
+    ]
+    assert [event.event_id for event in turns] == [1, 2, 3]
+    assert pump.last_event_id == 3
+    assert pump.reconnects == 1
+    assert len(sleeps) == 1
+
+
 async def test_stop_prevents_further_cycles() -> None:
     gateway = _FakeGateway([[_event("turn.started", 1)], [_event("turn.completed", 2)]])
     turns: list[Event] = []

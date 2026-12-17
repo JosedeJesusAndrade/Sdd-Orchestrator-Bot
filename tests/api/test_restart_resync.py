@@ -23,6 +23,8 @@ from api.keys import mint_conversation_key
 from api.sse import EventBroker, event_stream
 from api.tokens import TokenStore
 from services.agent_sessions import Message
+from services.conversation import ConversationKey
+from services.permissions import PermissionRequest
 from services.prompt_service import ReconcileResult
 from tests.api.support import auth, fake_core, make_settings
 
@@ -150,3 +152,92 @@ async def test_restart_empty_buffer_emits_resync_then_state_is_reconciled(
 
     # The REST path used a different token; the resync conversation is unaffected.
     assert str(cid) != _CID
+
+
+class FakePermissionRouter:
+    def __init__(self, pending: tuple[PermissionRequest, ...]) -> None:
+        self._pending = pending
+
+    def pending_requests(self) -> tuple[PermissionRequest, ...]:
+        return self._pending
+
+
+async def test_telegram_chat_restart_resync_reconciles_identity_state_and_permissions(
+    tmp_path: Path,
+) -> None:
+    telegram_cid = "telegram:111"
+    old_broker = EventBroker()
+    old_sink = old_broker.sink_for(telegram_cid)
+    for event_type in ("turn.started", "turn.text", "turn.completed"):
+        old_sink.append(event_type, {})
+    last_event_id = old_sink.last_event_id
+
+    new_broker = EventBroker()
+    sink, subscription, replay = new_broker.subscribe(
+        telegram_cid, last_event_id=last_event_id
+    )
+    try:
+        assert replay.resync_reason == "unknown"
+        clock = FakeClock()
+        agen = event_stream(
+            sink,
+            subscription,
+            last_event_id=last_event_id,
+            heartbeat=20.0,
+            retry_ms=3000,
+            clock=clock.time,
+            sleep=clock.sleep,
+            replay_result=replay,
+        )
+        try:
+            await anext(agen)
+            await anext(agen)
+            resync = _data(await anext(agen))
+        finally:
+            await agen.aclose()
+        assert resync is not None
+        assert resync["type"] == "resync"
+        assert resync["payload"]["reason"] == "unknown"
+    finally:
+        new_broker.unsubscribe(telegram_cid, subscription)
+
+    pending = PermissionRequest(
+        id="per_tg",
+        session_id="ses_tg",
+        permission="bash",
+        patterns=("ls",),
+        metadata={"command": "ls"},
+        always=(),
+        message_id=None,
+        call_id=None,
+    )
+    settings = make_settings(tmp_path)
+    store = TokenStore(settings.tokens_path)
+    token, _client_id = store.issue(identity=telegram_cid)
+    core = fake_core(
+        conversations_service=FakeConversations(),
+        prompt_service=FakePromptService(),
+        permission_router=FakePermissionRouter((pending,)),
+    )
+    app = create_app(
+        cast(Any, core), settings, broker=new_broker, token_store=store
+    )
+    app.state.session_conv_index.register(
+        "ses_tg", ConversationKey(telegram_cid)
+    )
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        messages = await client.get(
+            "/v1/conversations/ses_1/messages", headers=auth(token)
+        )
+        assert messages.status_code == 200
+        assert [item["id"] for item in messages.json()] == ["m1", "m2"]
+
+        state = await client.get("/v1/prompts/state", headers=auth(token))
+        assert state.status_code == 200
+        assert state.json()["busy"] is False
+
+        permissions = await client.get("/v1/permissions", headers=auth(token))
+        assert permissions.status_code == 200
+        assert [item["id"] for item in permissions.json()["requests"]] == ["per_tg"]

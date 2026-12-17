@@ -22,17 +22,19 @@ from __future__ import annotations
 # SessionConvIndex registration), telegram-as-api-client Phase 3A tasks
 # 3.1-3.2 (DTO-rendered Telegram view, HttpGateway extras + parity/error tests),
 # and Phase 3B tasks 3.3-3.6 (Telegram event pump, turn renderer, permission
-# consumer, container/handler wiring tests), and telegram-as-api-client Phase 4
+# consumer, container/handler wiring tests), telegram-as-api-client Phase 4
 # tasks 4.1-4.4 (api_main lifecycle, bot.py pure HTTP client, ASGI Telegram HTTP
-# integration, launchers/env guards):
-# unit=951, component=486, integration=452, architecture=44, static=46, e2e=4
-# (B=1889, G=90, E=4, T=1983).
+# integration, launchers/env guards), and Phase 5 tasks 5.1-5.5 (SSE
+# reconnect/resync/restart behavioral tests, extras parity and protocol guards,
+# migration/identity regression, InProcessGateway production-exclusion scans):
+# unit=956, component=488, integration=465, architecture=44, static=48, e2e=4
+# (B=1909, G=92, E=4, T=2005).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 951,
-    'component': 486,
-    'integration': 452,
+    'unit': 956,
+    'component': 488,
+    'integration': 465,
     'architecture': 44,
-    'static': 46,
+    'static': 48,
     'e2e': 4,
 }
 
@@ -258,7 +260,9 @@ OVERRIDES: dict[str, str] = {
     'tests/services/test_concurrency_guard.py::test_telegram_turn_occupies_a_global_slot': 'component',
     'tests/services/test_submit_active.py::test_submit_active_blank_bootstraps_the_default_session': 'integration',
     'tests/test_agent_sessions.py::test_agent_sessions_module_is_ptb_free': 'architecture',
+    'tests/test_bot_lazy_api.py::test_api_main_source_has_no_telegram_or_flet_imports': 'static',
     'tests/test_bot_lazy_api.py::test_bot_source_has_no_core_or_embedded_api_symbols': 'static',
+    'tests/test_bot_lazy_api.py::test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter': 'static',
     'tests/test_bot_lazy_api.py::test_run_bot_is_guarded_by_main': 'static',
     'tests/test_characterization_pr.py::test_pr_defaults_title_and_body_without_changelog': 'component',
     'tests/test_characterization_pr.py::test_pr_gh_failure_reports_without_returning_to_main': 'component',

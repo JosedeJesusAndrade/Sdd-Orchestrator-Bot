@@ -113,3 +113,34 @@ async def test_empty_source_is_a_noop(tmp_path: Path) -> None:
     result = await migrate_identity(store, client_id="client-1")
 
     assert result.outcome == "noop_no_source"
+
+
+async def test_migration_leaves_telegram_chat_history_untouched(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "sessions.json"
+    store = SessionStore(path)
+    telegram_key = ConversationKey("telegram:12345")
+    await store.set_bucket(ConversationKey(_SOURCE), _bucket("Legacy"))
+    await store.set_bucket(telegram_key, _bucket("Telegram"))
+    before = await store.get_bucket(telegram_key)
+
+    result = await migrate_identity(store, client_id="client-1")
+
+    assert result.outcome == "migrated"
+    assert await store.get_bucket(telegram_key) == before
+    assert await store.get_bucket(ConversationKey("api:telegram:12345")) is None
+
+
+async def test_migration_with_only_telegram_history_is_a_noop(tmp_path: Path) -> None:
+    path = tmp_path / "sessions.json"
+    store = SessionStore(path)
+    telegram_key = ConversationKey("telegram:12345")
+    await store.set_bucket(telegram_key, _bucket("Telegram"))
+    before = path.read_text(encoding="utf-8")
+
+    result = await migrate_identity(store, client_id="client-1")
+
+    assert result.outcome == "noop_no_source"
+    assert await store.get_bucket(telegram_key) == _bucket("Telegram")
+    assert path.read_text(encoding="utf-8") == before

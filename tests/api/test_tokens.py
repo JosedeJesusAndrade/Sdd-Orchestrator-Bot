@@ -197,6 +197,25 @@ def test_issue_without_identity_stores_null(tmp_path: Path) -> None:
     assert record.identity is None
 
 
+def test_legacy_and_chat_tokens_coexist_and_revoke_independently(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    legacy_token, legacy_client = store.issue(label="flet")
+    chat_token, chat_client = store.issue(identity="telegram:111")
+
+    records = {record.client_id: record for record in store.list()}
+    assert records[legacy_client].identity is None
+    assert records[chat_client].identity == "telegram:111"
+
+    assert store.revoke(chat_client) is True
+    assert store.lookup(chat_token) is None
+    legacy_record = store.lookup(legacy_token)
+    assert legacy_record is not None
+    assert legacy_record.client_id == legacy_client
+    assert legacy_record.revoked is False
+
+
 def test_invalid_identity_is_rejected(tmp_path: Path) -> None:
     store = _store(tmp_path)
     for invalid in ("", "telegram:", "telegram:abc", "api:123", "flet:local", "12345"):

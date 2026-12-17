@@ -209,6 +209,49 @@ async def test_reconcile_busy_recovers_placeholder_and_real_events_adopt_it() ->
     assert sender.formatted == []
 
 
+async def test_reconcile_busy_then_terminal_replay_adopts_orphan_placeholder() -> None:
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(sender, 111)
+    busy = ResyncSnapshot(
+        reason="startup",
+        state=_ns(busy=True, session="chat-1", session_id="ses_a"),
+        sessions=_ns(
+            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
+        ),
+        messages=(),
+        permissions=(),
+    )
+
+    await renderer.reconcile(busy)
+    await renderer.handle_event(
+        _event("turn.completed", turn_id="t_replayed", payload={})
+    )
+
+    assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
+    assert sender.edits == [(111, 1, TELEGRAM_STRINGS.completed)]
+    assert sender.formatted == []
+
+
+async def test_reconcile_busy_is_idempotent_across_restarts() -> None:
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(sender, 111)
+    busy = ResyncSnapshot(
+        reason="startup",
+        state=_ns(busy=True, session="chat-1", session_id="ses_a"),
+        sessions=_ns(
+            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
+        ),
+        messages=(),
+        permissions=(),
+    )
+
+    await renderer.reconcile(busy)
+    await renderer.reconcile(busy)
+
+    assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
+    assert sender.edits == []
+
+
 async def test_reconcile_terminal_delivers_last_assistant_message_once() -> None:
     sender = _FakeSender()
     renderer = TelegramTurnRenderer(sender, 111)

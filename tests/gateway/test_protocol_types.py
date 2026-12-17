@@ -11,7 +11,7 @@ import typing
 
 import pytest
 
-from gateway import client
+from gateway import client, dto, extras
 
 _CAPABILITY_PROTOCOLS: tuple[type, ...] = (
     client.SidebarCapability,
@@ -28,16 +28,18 @@ _CAPABILITY_PROTOCOLS: tuple[type, ...] = (
     client.TurnView,
     client.TurnStrings,
     client.ProgressHandle,
+    extras.TelegramExtras,
 )
 
 
 def _type_hints(protocol: type) -> dict[str, object]:
     """Collect class-level and per-method type hints for ``protocol``."""
-    hints: dict[str, object] = dict(typing.get_type_hints(protocol))
+    localns = {"dto": dto}
+    hints: dict[str, object] = dict(typing.get_type_hints(protocol, localns=localns))
     for name, member in vars(protocol).items():
         if name.startswith("__") or not callable(member):
             continue
-        hints.update(typing.get_type_hints(member))
+        hints.update(typing.get_type_hints(member, localns=localns))
     return hints
 
 

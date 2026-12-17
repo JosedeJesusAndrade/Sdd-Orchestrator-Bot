@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
+import pytest
 
 from api.app import create_app
 from api.tokens import TokenStore
@@ -22,6 +23,7 @@ from frontends.telegram.turn_renderer import (
     TelegramTurnView,
 )
 from gateway.auth import static_token_provider
+from gateway.errors import GatewayAuthError
 from gateway.http import HttpGateway
 from handlers.messages import handle_message
 from locales import get_strings
@@ -109,6 +111,40 @@ async def test_identity_is_preserved_across_submits(tmp_path: Path) -> None:
         f"telegram:{CHAT_ID}",
         f"telegram:{CHAT_ID}",
     ]
+
+
+async def test_chat_token_identity_is_pinned_and_legacy_token_keeps_api_key(
+    tmp_path: Path,
+) -> None:
+    prompts = _RecordingPrompts()
+    settings = make_settings(tmp_path)
+    store = TokenStore(settings.tokens_path)
+    legacy_token, legacy_client = store.issue(label="flet")
+    chat_token, chat_client = store.issue(identity=f"telegram:{CHAT_ID}")
+    core = fake_core(prompt_service=prompts)
+    app = create_app(
+        cast(Any, core), settings, token_store=store
+    )
+    http = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+    try:
+        legacy = HttpGateway(http, static_token_provider(legacy_token))
+        chat = HttpGateway(http, static_token_provider(chat_token))
+        await legacy.submit("desde flet")
+        await chat.submit("desde telegram")
+        assert [str(call[0]) for call in prompts.calls] == [
+            f"api:{legacy_client}",
+            f"telegram:{CHAT_ID}",
+        ]
+
+        store.revoke(chat_client)
+        with pytest.raises(GatewayAuthError):
+            await chat.submit("revocado")
+        await legacy.submit("sigue vivo")
+        assert str(prompts.calls[-1][0]) == f"api:{legacy_client}"
+    finally:
+        await http.aclose()
 
 
 async def test_busy_reason_renders_the_golden_copy(tmp_path: Path) -> None:

@@ -1,11 +1,12 @@
-"""``InProcessGateway`` — a ``GatewayClient`` over the shared ``CoreStack`` (P2).
+"""``InProcessGateway`` — an internal ``GatewayClient`` over the shared core.
 
-This is the adapter Telegram consumes. It fixes the conversation identity at
-construction (``telegram:{chat_id}``) — mirroring how the HTTP bearer token fixes
-``api:{client_id}`` — and maps every core result through the SAME ``from_core``
-constructors and :func:`gateway.errors.from_core_exception` the ``/v1`` routers
-use, so both adapters return identical DTOs and identical ``code``/``reason``
-errors (R-GW-03 / R-PARITY-01, LSP).
+Retained for tests, internal tooling and rollback only (R-TG-COMPAT-02): the
+production Telegram bot uses ``HttpGateway`` over ``/v1`` and never constructs
+this adapter. It fixes the conversation identity at construction (for example
+``telegram:{chat_id}`` or ``api:{client_id}``) and maps every core result through
+the SAME ``from_core`` constructors and :func:`gateway.errors.from_core_exception`
+the ``/v1`` routers use, so both adapters return identical DTOs and identical
+``code``/``reason`` errors (R-GW-03 / R-PARITY-01, LSP).
 
 It also implements the Telegram-only :class:`gateway.extras.TelegramExtras`
 (voice, ``/pr``, ``/update``, ``/new`` reset, health probe, ``/wdir``); those are

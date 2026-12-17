@@ -1,9 +1,9 @@
 """OCP: frontends depend on the Protocol, not on a concrete adapter.
 
 A new frontend reuses ``GatewayClient``; only the composition root assembles an
-adapter (``HttpGateway`` for Flet, ``InProcessGateway`` for Telegram). This scan
-fails if a frontend/handler imports a concrete adapter outside its allowed
-composition root (R-GW-05 / R-PARITY-02).
+adapter (``HttpGateway`` for Flet and for the Telegram per-chat HTTP factory).
+This scan fails if a frontend/handler imports a concrete adapter outside its
+allowed composition root (R-GW-05 / R-PARITY-02).
 """
 
 from __future__ import annotations
@@ -11,12 +11,15 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parent.parent
+_ROOT = Path(__file__).resolve().parent.parent.parent
 _SCAN_DIRS = (_ROOT / "flet_app", _ROOT / "frontends", _ROOT / "handlers")
 _CONCRETE = ("gateway.http", "gateway.in_process")
 #: Composition roots allowed to name a concrete adapter: Flet's entry point and
-#: (via ``bot.py``, which is not scanned) Telegram's entry point.
-_ALLOWED = {(_ROOT / "flet_app" / "main.py").resolve()}
+#: Telegram's per-chat HTTP gateway factory (``bot.py`` itself is not scanned).
+_ALLOWED = {
+    (_ROOT / "flet_app" / "main.py").resolve(),
+    (_ROOT / "frontends" / "telegram" / "container.py").resolve(),
+}
 
 
 def _imported_modules(path: Path) -> set[str]:
