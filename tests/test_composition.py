@@ -24,6 +24,7 @@ from persistence.sessions import (
     fetch_opencode_sessions,
     invalidate_opencode_sessions_cache,
 )
+from services.agent_sessions import ConversationSummary
 from services.ai_provider_factory import AIProviderFactory
 from services.composition import CoreStack, build_prompt_stack
 from services.conversations_service import ConversationsService
@@ -35,8 +36,9 @@ from services.opencode_server_backend import OpenCodeServerBackend
 from services.permission_router import PermissionRouter
 from services.permissions import NoOpPermissionPort
 from services.prompt_service import PromptService
-from services.session_service import SessionService, _default_session_stats
+from services.session_service import SessionService, default_session_stats
 from services.session_store import SessionStore
+from tests.conversation_keys import conv
 
 # ── Shape / typing ────────────────────────────────────────────────────
 
@@ -67,27 +69,82 @@ def test_core_stack_is_frozen(tmp_path: Path) -> None:
     core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
 
     with pytest.raises(dataclasses.FrozenInstanceError):
-        core.__setattr__("start_time", 0.0)
+        core.start_time = 0.0  # type: ignore[misc]
 
 
-def test_session_service_gets_the_history_catalog(tmp_path: Path) -> None:
+async def test_session_service_gets_the_history_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
-
-    catalog = core.session_service._catalog
-    assert isinstance(catalog, OpenCodeSessions)
     assert isinstance(core.agent_sessions, OpenCodeSessions)
-    assert catalog is core.agent_sessions
+
+    calls: list[str] = []
+    summary = ConversationSummary(
+        real_id="ses_1",
+        title="Adoptada",
+        created_at=0,
+        updated_at=0,
+        message_count=0,
+        directory="",
+        agent="",
+    )
+
+    async def fake_get_session(real_id: str) -> ConversationSummary | None:
+        calls.append(real_id)
+        return summary
+
+    monkeypatch.setattr(core.agent_sessions, "get_session", fake_get_session)
+    cid = conv(1)
+
+    await core.session_service.adopt(cid, "ses_1", "adoptada")
+
+    assert calls == ["ses_1"]
+    stored = await core.session_store.get_session(cid, "adoptada")
+    assert stored is not None
+    assert stored.real_id == "ses_1"
+    assert stored.title == "Adoptada"
 
 
-def test_conversations_service_shares_the_core_pieces(tmp_path: Path) -> None:
-    core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
+async def test_conversations_service_shares_the_core_pieces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    core = build_prompt_stack(
+        sessions_path=tmp_path / "sessions.json",
+        workdir=str(tmp_path),
+    )
+    cid = conv(1)
+    await core.session_store.create_session(cid, "viejo")
+    await core.session_store.create_session(cid, "activo")
 
-    assert core.conversations_service._agent_sessions is core.agent_sessions
-    assert core.conversations_service._session_service is core.session_service
-    assert core.conversations_service._session_store is core.session_store
+    directories: list[str | None] = []
+    summary = ConversationSummary(
+        real_id="ses_9",
+        title="Engine",
+        created_at=1,
+        updated_at=2,
+        message_count=0,
+        directory=str(tmp_path),
+        agent="",
+    )
+
+    async def fake_list_sessions(
+        directory: str | None = None, limit: int = 50
+    ) -> list[ConversationSummary]:
+        directories.append(directory)
+        return [summary]
+
+    monkeypatch.setattr(core.agent_sessions, "list_sessions", fake_list_sessions)
+
+    rows = await core.conversations_service.list_conversations(cid)
+
+    assert directories == [str(tmp_path)]
+    assert [row.name for row in rows if row.pending] == ["activo"]
+    assert any(row.real_id == "ses_9" for row in rows)
 
 
-def test_effective_workdir_resolver_is_built_on_the_core_seams(tmp_path: Path) -> None:
+async def test_effective_workdir_resolver_is_built_on_the_core_seams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     project = tmp_path / "project"
     core = build_prompt_stack(
         sessions_path=tmp_path / "sessions.json",
@@ -96,9 +153,37 @@ def test_effective_workdir_resolver_is_built_on_the_core_seams(tmp_path: Path) -
 
     assert isinstance(core.effective_workdir, EffectiveWorkdir)
     assert core.effective_workdir.fallback == project
-    assert core.effective_workdir._store is core.session_store
-    # OpenCodeSessions satisfies both protocols; the identity is what matters.
-    assert core.effective_workdir._catalog is core.agent_sessions  # type: ignore[comparison-overlap]
+
+    setting_cid = conv(1)
+    setting_dir = tmp_path / "setting"
+    await core.session_store.set_chat_setting(setting_cid, "workdir", str(setting_dir))
+    resolved = await core.effective_workdir.resolve(setting_cid)
+    assert resolved.path == setting_dir
+
+    catalog_cid = conv(2)
+    await core.session_store.create_session(catalog_cid, "default")
+    await core.session_store.update_session_id_for(catalog_cid, "default", "ses_1")
+    catalog_dir = tmp_path / "catalog"
+    summary = ConversationSummary(
+        real_id="ses_1",
+        title="Catalog",
+        created_at=0,
+        updated_at=0,
+        message_count=0,
+        directory=str(catalog_dir),
+        agent="",
+    )
+    seen: list[str] = []
+
+    async def fake_get_session(real_id: str) -> ConversationSummary | None:
+        seen.append(real_id)
+        return summary
+
+    monkeypatch.setattr(core.agent_sessions, "get_session", fake_get_session)
+    resolved_for = await core.effective_workdir.resolve_for(catalog_cid, "default")
+
+    assert seen == ["ses_1"]
+    assert resolved_for.path == catalog_dir
 
 
 def test_effective_workdir_is_injected_into_the_four_consumers(tmp_path: Path) -> None:
@@ -112,14 +197,46 @@ def test_effective_workdir_is_injected_into_the_four_consumers(tmp_path: Path) -
     assert core.session_service._effective_workdir is resolver
 
 
-def test_model_catalog_is_wired_to_the_core_seams(tmp_path: Path) -> None:
+async def test_model_catalog_is_wired_to_the_core_seams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     core = build_prompt_stack(sessions_path=tmp_path / "sessions.json")
 
     assert isinstance(core.model_catalog, OpenCodeModelCatalog)
-    assert core.model_catalog._store is core.session_store
-    assert [source.name for source in core.model_catalog._sources] == ["http", "cli", "aliases"]
-    http_source = core.model_catalog._sources[0]
-    assert getattr(http_source, "_client", None) is core.server_client
+    assert core.server_client is not None
+    cid = conv(1)
+    await core.session_store.set_model(cid, "prov/model-a")
+    payload: dict[str, object] = {
+        "providers": [
+            {
+                "id": "prov",
+                "name": "Prov",
+                "models": {
+                    "model-a": {
+                        "id": "model-a",
+                        "name": "Model A",
+                        "status": "active",
+                        "capabilities": {"output": {"text": True}},
+                    }
+                },
+            }
+        ]
+    }
+    calls: list[bool] = []
+
+    async def fake_list_providers() -> dict[str, object]:
+        calls.append(True)
+        return payload
+
+    monkeypatch.setattr(core.server_client, "list_providers", fake_list_providers)
+
+    snapshot = await core.model_catalog.list(cid)
+
+    assert calls == [True]
+    assert snapshot.source == "http"
+    assert snapshot.degraded is False
+    assert [option.id for option in snapshot.options] == ["prov/model-a"]
+    assert snapshot.options[0].is_default is True
 
 
 def test_model_catalog_skips_http_without_a_server_client(tmp_path: Path) -> None:
@@ -128,7 +245,11 @@ def test_model_catalog_skips_http_without_a_server_client(tmp_path: Path) -> Non
     assert [source.name for source in core.model_catalog._sources] == ["skip", "cli", "aliases"]
 
 
-def test_sessions_directory_is_injected(tmp_path: Path) -> None:
+async def test_sessions_directory_is_injected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import opencode.sessions as opencode_sessions
+
     project = tmp_path / "project"
     core = build_prompt_stack(
         sessions_path=tmp_path / "sessions.json",
@@ -137,7 +258,17 @@ def test_sessions_directory_is_injected(tmp_path: Path) -> None:
 
     agent = core.agent_sessions
     assert isinstance(agent, OpenCodeSessions)
-    assert agent._directory(None) == project.as_posix()
+    sqls: list[str] = []
+
+    async def fake_direct(sql: str, *, db_path: Path | None = None) -> list[dict[str, object]]:
+        sqls.append(sql)
+        return []
+
+    monkeypatch.setattr(opencode_sessions, "query_opencode_db_direct", fake_direct)
+
+    assert await agent.list_sessions() == []
+    assert sqls
+    assert f"s.directory = '{project.as_posix()}'" in sqls[0]
 
 
 # ── Provider registration (previously-untested coverage gap) ───────────
@@ -291,7 +422,7 @@ def test_session_service_gets_injected_infra_callables(tmp_path: Path) -> None:
 
     service = core.session_service
     assert service._fetch_sessions is fetch_opencode_sessions
-    assert service._session_stats is _default_session_stats
+    assert service._session_stats is default_session_stats
     assert service._invalidate is invalidate_opencode_sessions_cache
 
 

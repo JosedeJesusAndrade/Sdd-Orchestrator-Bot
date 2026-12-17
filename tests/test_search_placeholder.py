@@ -7,7 +7,6 @@ from typing import cast
 
 import flet as ft
 
-from flet_app.components import search_placeholder as module
 from flet_app.components.search_placeholder import (
     SEARCH_HINT,
     SearchPlaceholder,
@@ -47,11 +46,13 @@ def test_search_placeholder_builds_icon_hint_and_tap() -> None:
 
 def test_search_shimmer_sweeps_once_and_resets() -> None:
     placeholder = search_placeholder(lambda: None)
+    rest_offset = placeholder.shimmer.offset
 
     assert placeholder.played is False
     placeholder.sweep()
     assert placeholder.played is True
-    assert placeholder.shimmer.offset == module._SWEEP_OFFSET
+    assert placeholder.shimmer.offset != rest_offset
+    assert placeholder.shimmer.animate_offset is not None
 
     first_offset = placeholder.shimmer.offset
     placeholder.sweep()
@@ -59,4 +60,4 @@ def test_search_shimmer_sweeps_once_and_resets() -> None:
 
     placeholder.reset()
     assert placeholder.played is False
-    assert placeholder.shimmer.offset == module._REST_OFFSET
+    assert placeholder.shimmer.offset == rest_offset

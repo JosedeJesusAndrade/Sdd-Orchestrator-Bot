@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -201,12 +201,14 @@ async def test_start_passes_password_env_and_workdir(monkeypatch: pytest.MonkeyP
 
 async def test_start_is_idempotent_while_process_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _manager(password="secret")
-    manager._process = _FakeProcess()  # type: ignore[assignment]
     calls = _install_spawn(monkeypatch, _FakeProcess())
 
     await manager.start()
+    await asyncio.sleep(0)
+    assert len(calls) == 1
+    await manager.start()
 
-    assert calls == []
+    assert len(calls) == 1
 
 
 async def test_start_requires_password(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,29 +223,30 @@ async def test_start_requires_password(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_stop_is_noop_when_not_owned(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _manager(password="secret")
-    process = _FakeProcess()
-    manager._process = process  # type: ignore[assignment]
-    manager._owned = False
     calls = _install_spawn(monkeypatch, _KillProcess())
+
+    async def healthy() -> bool:
+        return True
+
+    monkeypatch.setattr(manager, "health", healthy)
+    await manager.ensure_running()
+    assert manager.is_owned is False
 
     await manager.stop()
 
-    assert process.terminated is False
     assert calls == []
+    assert manager.is_owned is False
 
 
 async def test_stop_terminates_owned_process(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(manager_module, "IS_WINDOWS", False)
     manager = _manager(password="secret")
     process = _FakeProcess()
-    manager._process = process  # type: ignore[assignment]
-    manager._owned = True
+    _install_spawn(monkeypatch, process)
 
-    async def fake_exec(*args: object, **kwargs: object) -> _KillProcess:
-        return _KillProcess()
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-
+    await manager.start()
+    await asyncio.sleep(0)
+    assert manager.is_owned is True
     await manager.stop()
 
     assert process.terminated is True
@@ -259,14 +262,22 @@ async def test_stop_kills_the_tree_on_windows(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(manager_module, "IS_WINDOWS", True)
     manager = _manager(password="secret")
     process = _FakeProcess(pid=777)
-    manager._process = process  # type: ignore[assignment]
-    manager._owned = True
-    calls = _install_spawn(monkeypatch, _KillProcess())
+    calls: list[tuple[object, ...]] = []
 
+    async def fake_exec(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        if args and args[0] == "taskkill":
+            return _KillProcess()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await manager.start()
+    await asyncio.sleep(0)
+    assert manager.is_owned is True
     await manager.stop()
 
     assert process.terminated is False
-    assert calls == [("taskkill", "/F", "/T", "/PID", "777")]
+    assert calls[-1] == ("taskkill", "/F", "/T", "/PID", "777")
     assert manager.is_owned is False
 
 
@@ -282,15 +293,23 @@ async def test_stop_survives_wait_timeout_on_windows(
     monkeypatch.setattr(manager_module, "IS_WINDOWS", True)
     manager = _manager(password="secret")
     process = _FakeProcess(pid=778, wait_timeout=True)
-    manager._process = process  # type: ignore[assignment]
-    manager._owned = True
-    calls = _install_spawn(monkeypatch, _KillProcess())
+    calls: list[tuple[object, ...]] = []
+
+    async def fake_exec(*args: object, **kwargs: object) -> object:
+        calls.append(args)
+        if args and args[0] == "taskkill":
+            return _KillProcess()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await manager.start()
+    await asyncio.sleep(0)
 
     with caplog.at_level(logging.ERROR):
         await manager.stop()
 
-    assert calls == [("taskkill", "/F", "/T", "/PID", "778")]
-    assert manager._process is cast(object, process)
+    assert calls[-1] == ("taskkill", "/F", "/T", "/PID", "778")
+    assert manager.pid == 778
     assert manager.is_owned is True
     events = [getattr(record, "event", "") for record in caplog.records]
     assert "opencode_server_stop_unconfirmed" in events
@@ -304,18 +323,20 @@ async def test_stop_keeps_ownership_when_taskkill_fails(
     monkeypatch.setattr(manager_module, "IS_WINDOWS", True)
     manager = _manager(password="secret")
     process = _FakeProcess(pid=779, wait_timeout=True)
-    manager._process = process  # type: ignore[assignment]
-    manager._owned = True
 
-    async def failing_exec(*args: object, **kwargs: object) -> object:
-        raise OSError("taskkill unavailable")
+    async def fake_exec(*args: object, **kwargs: object) -> object:
+        if args and args[0] == "taskkill":
+            raise OSError("taskkill unavailable")
+        return process
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", failing_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    await manager.start()
+    await asyncio.sleep(0)
 
     with caplog.at_level(logging.DEBUG):
         await manager.stop()
 
-    assert manager._process is cast(object, process)
+    assert manager.pid == 779
     assert manager.is_owned is True
     events = [getattr(record, "event", "") for record in caplog.records]
     assert "opencode_server_taskkill_failed" in events
@@ -450,12 +471,31 @@ async def test_ensure_running_forwards_directory_to_start(
 async def test_start_remembers_the_spawn_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(manager_module, "IS_WINDOWS", False)
     manager = _manager(password="secret", binary="opencode", directory=Path("C:/default"))
-    _install_spawn(monkeypatch, _FakeProcess())
+    cwds: list[str] = []
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        cwd = kwargs["cwd"]
+        assert isinstance(cwd, str)
+        cwds.append(cwd)
+        return _FakeProcess()
+
+    probes = iter([False, True])
+
+    async def health() -> bool:
+        return next(probes)
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(manager, "health", health)
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
 
     await manager.start(directory=Path("C:/conv/project"))
     await asyncio.sleep(0)
+    await manager.restart()
 
-    assert manager._spawn_directory == Path("C:/conv/project")
+    assert cwds == [str(Path("C:/conv/project")), str(Path("C:/conv/project"))]
 
 
 async def test_restart_respawns_in_the_remembered_directory(
@@ -468,12 +508,6 @@ async def test_restart_respawns_in_the_remembered_directory(
     """
     monkeypatch.setattr(manager_module, "IS_WINDOWS", False)
     manager = _manager(password="secret", binary="opencode", directory=Path("C:/default"))
-    manager._spawn_directory = Path("C:/conv/project")
-    probes = iter([False, True])
-
-    async def health() -> bool:
-        return next(probes)
-
     cwds: list[str] = []
 
     async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
@@ -482,16 +516,23 @@ async def test_restart_respawns_in_the_remembered_directory(
         cwds.append(cwd)
         return _FakeProcess()
 
+    probes = iter([False, True])
+
+    async def health() -> bool:
+        return next(probes)
+
     async def no_sleep(_delay: float) -> None:
         return None
 
-    monkeypatch.setattr(manager, "health", health)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(manager, "health", health)
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
 
+    await manager.start(directory=Path("C:/conv/project"))
+    await asyncio.sleep(0)
     await manager.restart()
 
-    assert cwds == [str(Path("C:/conv/project"))]
+    assert cwds[-1] == str(Path("C:/conv/project"))
 
 
 # -- Adoption log noise (#7) -----------------------------------------------

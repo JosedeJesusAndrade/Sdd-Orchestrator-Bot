@@ -18,7 +18,7 @@ from locales import es
 from services.ai_backend import AIBackendResult
 from services.chat_view import ConversationKey, CoreStrings
 from services.conversation import make_conversation_key
-from services.prompt_service import PromptService, ReconcileResult, SessionTurnKey
+from services.prompt_service import PromptService, ReconcileResult
 from services.session_store import SessionInfo
 from tests.conversation_keys import conv
 from tests.handler_fakes import CHAT_ID, FakeMessage, FakeSender, make_context, make_update
@@ -52,13 +52,16 @@ def _session(name: str, real_id: str | None = None) -> SessionInfo:
 
 
 class _Store:
+    def __init__(self, real_id: str | None = None) -> None:
+        self._real_id = real_id
+
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
-        return _session("default")
+        return _session("default", self._real_id)
 
     async def get_session(
         self, conversation_id: ConversationKey, name: str
     ) -> SessionInfo | None:
-        return _session(name)
+        return _session(name, self._real_id)
 
     async def get_model(self, conversation_id: ConversationKey) -> str:
         return "test/model"
@@ -77,6 +80,16 @@ class _Store:
         self, conversation_id: ConversationKey, name: str, real_id: str
     ) -> bool:
         return False
+
+
+class _IdleClient:
+    async def get_session_status(
+        self, session_id: str, *, directory: Any = None
+    ) -> str | None:
+        return "idle"
+
+    async def abort(self, session_id: str, *, directory: Any = None) -> bool:
+        return True
 
 
 class _BlockingBackend:
@@ -138,20 +151,17 @@ def _service(
     limit: int = 3,
     per_client_max_turns: int | None = None,
     backend: Any | None = None,
+    store: Any | None = None,
+    server_client: Any | None = None,
 ) -> PromptService:
     return PromptService(
-        session_store=cast(Any, _Store()),
+        session_store=cast(Any, store or _Store()),
         provider_factory=cast(Any, _Factory(backend or object())),
+        server_client=server_client,
         max_concurrent_turns=limit,
         parallel_enabled=True,
         per_client_max_turns=per_client_max_turns,
     )
-
-
-def _running(service: PromptService, *keys: SessionTurnKey) -> None:
-    task = cast(Any, asyncio.current_task())
-    for key in keys:
-        service._running[key] = task
 
 
 async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 2000) -> None:
@@ -162,88 +172,120 @@ async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 2000) ->
     raise AssertionError("condition was never met")
 
 
+async def _finish_turns(service: PromptService, backend: _BlockingBackend) -> None:
+    backend.release.set()
+    await _spin_until(lambda: service.total_active_turns() == 0)
+
+
 # ── Same session / global ceiling ─────────────────────────────────────
 
 
 async def test_same_session_is_session_busy() -> None:
-    service = _service()
-    _running(service, SessionTurnKey(conv(1), "chat-1"))
+    backend = _BlockingBackend()
+    service = _service(limit=2, backend=backend)
+    first = await service.submit(conv(1), "chat-1", "a", cast(Any, _View()), background=True)
+    assert first.accepted is True
+    await _spin_until(backend.started.is_set)
 
-    assert (
-        service._concurrency_guard(conv(1), SessionTurnKey(conv(1), "chat-1"))
-        == "session_busy"
-    )
+    second = await service.submit(conv(1), "chat-1", "b", cast(Any, _View()), background=True)
+
+    assert second.accepted is False
+    assert second.reason == "session_busy"
+    await _finish_turns(service, backend)
 
 
 async def test_distinct_clients_share_the_global_ceiling() -> None:
-    service = _service(limit=3)
-    _running(service, SessionTurnKey(conv("a"), "chat-1"))
-    service._server_busy[SessionTurnKey(conv("b"), "chat-2")] = True
-
-    assert service.total_active_turns() == 2
-    # A third DISTINCT session (any client) still fits.
-    assert service._concurrency_guard(conv("c"), SessionTurnKey(conv("c"), "chat-3")) is None
-
-    _running(service, SessionTurnKey(conv("c"), "chat-3"))
+    backend = _BlockingBackend()
+    service = _service(limit=3, backend=backend)
+    for conversation_id, name in (
+        (conv("a"), "chat-1"),
+        (conv("b"), "chat-2"),
+        (conv("c"), "chat-3"),
+    ):
+        accepted = await service.submit(
+            conversation_id, name, "p", cast(Any, _View()), background=True
+        )
+        assert accepted.accepted is True
     assert service.total_active_turns() == 3
-    # The fourth DISTINCT session exceeds the shared ceiling.
-    assert (
-        service._concurrency_guard(conv("d"), SessionTurnKey(conv("d"), "chat-4"))
-        == "concurrency_limit"
-    )
+    await _spin_until(lambda: backend.calls == 3)
+
+    # A fourth DISTINCT session exceeds the shared ceiling.
+    rejected = await service.submit(conv("d"), "chat-4", "p", cast(Any, _View()), background=True)
+    assert rejected.accepted is False
+    assert rejected.reason == "concurrency_limit"
+    await _finish_turns(service, backend)
 
 
 # ── Stale cleanup ─────────────────────────────────────────────────────
 
 
 async def test_stale_server_busy_false_does_not_count_or_block() -> None:
-    service = _service(limit=1)
-    stale = SessionTurnKey(conv(1), "chat-1")
-    service._server_busy[stale] = False
-
-    assert service.total_active_turns() == 0
-    assert service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-2")) is None
-
-    service._server_busy[stale] = True
-    assert service.total_active_turns() == 1
-    assert (
-        service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-2"))
-        == "concurrency_limit"
+    backend = _BlockingBackend()
+    service = _service(
+        limit=1,
+        backend=backend,
+        store=_Store("ses_1"),
+        server_client=_IdleClient(),
     )
+    stale = conv(1)
+
+    # A stale idle server status does not count or block a new turn.
+    result = await service.reconcile(stale, "default")
+    assert result.busy is False
+    assert service.is_running(stale, "default") is False
+    assert service.total_active_turns() == 0
+
+    accepted = await service.submit(conv(2), "chat-2", "a", cast(Any, _View()), background=True)
+    assert accepted.accepted is True
+    await _spin_until(backend.started.is_set)
+    assert service.total_active_turns() == 1
+
+    # A live turn does count and fills the single global slot.
+    rejected = await service.submit(conv(2), "chat-3", "b", cast(Any, _View()), background=True)
+    assert rejected.accepted is False
+    assert rejected.reason == "concurrency_limit"
+    await _finish_turns(service, backend)
 
 
 # ── Optional per-client sub-cap (decorator) ───────────────────────────
 
 
 async def test_sub_cap_off_only_the_global_limit_applies() -> None:
-    service = _service(limit=5, per_client_max_turns=None)
-    _running(
-        service,
-        SessionTurnKey(conv("a"), "c1"),
-        SessionTurnKey(conv("a"), "c2"),
-        SessionTurnKey(conv("a"), "c3"),
-        SessionTurnKey(conv("a"), "c4"),
-    )
+    backend = _BlockingBackend()
+    service = _service(limit=5, per_client_max_turns=None, backend=backend)
+    for index in range(1, 5):
+        accepted = await service.submit(
+            conv("a"), f"c{index}", "p", cast(Any, _View()), background=True
+        )
+        assert accepted.accepted is True
+    assert service.active_turns(conv("a")) == 4
 
     # Same client, a fifth session: admitted (global still has one slot).
-    assert service._concurrency_guard(conv("a"), SessionTurnKey(conv("a"), "c5")) is None
+    fifth = await service.submit(conv("a"), "c5", "p", cast(Any, _View()), background=True)
+    assert fifth.accepted is True
+    await _spin_until(lambda: backend.calls == 5)
+    await _finish_turns(service, backend)
 
 
 async def test_sub_cap_on_limits_a_single_client() -> None:
-    service = _service(limit=5, per_client_max_turns=2)
-    _running(
-        service,
-        SessionTurnKey(conv("a"), "c1"),
-        SessionTurnKey(conv("a"), "c2"),
-    )
+    backend = _BlockingBackend()
+    service = _service(limit=5, per_client_max_turns=2, backend=backend)
+    for index in ("c1", "c2"):
+        accepted = await service.submit(
+            conv("a"), index, "p", cast(Any, _View()), background=True
+        )
+        assert accepted.accepted is True
 
     # Client A hit its sub-cap even though the global ceiling has room.
-    assert (
-        service._concurrency_guard(conv("a"), SessionTurnKey(conv("a"), "c3"))
-        == "concurrency_limit"
-    )
+    rejected = await service.submit(conv("a"), "c3", "p", cast(Any, _View()), background=True)
+    assert rejected.accepted is False
+    assert rejected.reason == "concurrency_limit"
+
     # Another client still uses the remainder of the global budget.
-    assert service._concurrency_guard(conv("b"), SessionTurnKey(conv("b"), "c1")) is None
+    other = await service.submit(conv("b"), "c1", "p", cast(Any, _View()), background=True)
+    assert other.accepted is True
+    await _spin_until(lambda: backend.calls == 3)
+    await _finish_turns(service, backend)
 
 
 # ── Atomic guard + reservation ────────────────────────────────────────
@@ -273,9 +315,7 @@ async def test_two_concurrent_submits_cannot_double_claim_the_last_slot(
     assert len(rejected) == 1
     assert rejected[0].reason == "concurrency_limit"
 
-    tasks = list(service._running.values())
-    backend.release.set()
-    await asyncio.gather(*tasks)
+    await _finish_turns(service, backend)
 
 
 # ── Telegram is subject to the same GLOBAL slot ───────────────────────
@@ -314,10 +354,16 @@ async def test_telegram_turn_occupies_a_global_slot() -> None:
 async def test_telegram_is_rejected_when_the_global_slot_is_full() -> None:
     backend = _BlockingBackend()
     service = _service(limit=1, backend=backend)
-    _running(service, SessionTurnKey(conv("someone-else"), "x"))
+    occupying = await service.submit(
+        conv("someone-else"), "x", "a", cast(Any, _View()), background=True
+    )
+    assert occupying.accepted is True
+    await _spin_until(backend.started.is_set)
+    calls_before = backend.calls
 
     msg = FakeMessage("hola")
     await handle_message(make_update(msg), make_context(_container(service)))
 
     assert any(es.CONCURRENCY_LIMIT in text for text in msg.reply_texts)
-    assert backend.calls == 0
+    assert backend.calls == calls_before
+    await _finish_turns(service, backend)

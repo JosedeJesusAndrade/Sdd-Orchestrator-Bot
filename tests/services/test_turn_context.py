@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -104,15 +105,78 @@ class _Resolver:
         )
 
 
-def _service(store: _Store, resolver: _Resolver | None = None) -> PromptService:
+def _service(
+    store: _Store,
+    resolver: _Resolver | None = None,
+    *,
+    limit: int = 1,
+    parallel: bool = False,
+) -> PromptService:
     return PromptService(
         session_store=store,
         provider_factory=object(),  # type: ignore[arg-type]
         effective_workdir=resolver,  # type: ignore[arg-type]
+        max_concurrent_turns=limit,
+        parallel_enabled=parallel,
     )
 
 
-async def test_turn_context_is_frozen_and_snapshots_settings() -> None:
+async def _captured(
+    service: PromptService,
+    cid: ConversationKey,
+    session_name: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    turn_id: str | None = None,
+) -> TurnContext:
+    captured: list[TurnContext] = []
+
+    async def fake_execute(ctx: TurnContext, prompt_text: str, view: Any) -> str:
+        captured.append(ctx)
+        return ""
+
+    monkeypatch.setattr(service, "execute", fake_execute)
+    result = await service.submit(cid, session_name, "hola", object(), turn_id=turn_id)  # type: ignore[arg-type]
+    assert result.accepted is True
+    assert len(captured) == 1
+    return captured[0]
+
+
+class _Park:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def execute(self, ctx: TurnContext, prompt_text: str, view: Any) -> str:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        return ""
+
+
+def _park(service: PromptService, monkeypatch: pytest.MonkeyPatch) -> _Park:
+    park = _Park()
+    monkeypatch.setattr(service, "execute", park.execute)
+    return park
+
+
+async def _wait_for(predicate: Callable[[], bool], *, attempts: int = 2000) -> None:
+    for _ in range(attempts):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition was never met")
+
+
+async def _drain(service: PromptService, park: _Park) -> None:
+    park.release.set()
+    await _wait_for(lambda: service.total_active_turns() == 0)
+
+
+async def test_turn_context_is_frozen_and_snapshots_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = _Store(
         [_session("chat-1", "ses_1")],
         settings={"provider": "prov", "agent": "ag", "timeout": "99"},
@@ -121,7 +185,7 @@ async def test_turn_context_is_frozen_and_snapshots_settings() -> None:
     resolver = _Resolver({"chat-1": "C:/wA"})
     service = _service(store, resolver)
 
-    ctx = await service._capture_turn_context(conv(1), "chat-1")
+    ctx = await _captured(service, conv(1), "chat-1", monkeypatch)
 
     assert isinstance(ctx, TurnContext)
     assert ctx.session_name == "chat-1"
@@ -140,118 +204,152 @@ async def test_turn_context_is_frozen_and_snapshots_settings() -> None:
     assert ctx.provider == "prov"
 
     with pytest.raises(dataclasses.FrozenInstanceError):
-        ctx.__setattr__("model", "hacked")
+        ctx.model = "hacked"  # type: ignore[misc]
 
 
-async def test_capture_resolves_origin_workdir_and_settings() -> None:
+async def test_capture_resolves_origin_workdir_and_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = _Store([_session("chat-2", "ses_2")], settings={"provider": "p"})
     resolver = _Resolver({"chat-2": "C:/wB"})
     service = _service(store, resolver)
 
-    ctx = await service._capture_turn_context(conv(7), "chat-2")
+    ctx = await _captured(service, conv(7), "chat-2", monkeypatch)
 
     assert resolver.calls == ["chat-2"]
     assert ctx.workdir == str(Path("C:/wB"))
     assert ctx.real_id == "ses_2"
 
 
-async def test_capture_allows_a_null_real_id_draft() -> None:
+async def test_capture_allows_a_null_real_id_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = _Store([_session("chat-3", None)])
     service = _service(store)
 
-    ctx = await service._capture_turn_context(conv(1), "chat-3")
+    ctx = await _captured(service, conv(1), "chat-3", monkeypatch)
 
     assert ctx.real_id is None
     assert ctx.session_name == "chat-3"
 
 
-async def test_capture_preserves_an_explicit_turn_id() -> None:
+async def test_capture_preserves_an_explicit_turn_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store = _Store([_session("chat-1", None)])
     service = _service(store)
 
-    ctx = await service._capture_turn_context(conv(1), "chat-1", turn_id="turn_fixed")
+    ctx = await _captured(service, conv(1), "chat-1", monkeypatch, turn_id="turn_fixed")
 
     assert ctx.turn_id == "turn_fixed"
 
 
-async def test_maps_are_keyed_per_session() -> None:
+async def test_maps_are_keyed_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     cid = conv(1)
-    service = _service(_Store())
+    store = _Store([_session("chat-1"), _session("chat-2")])
+    service = _service(store)
+    park = _park(service, monkeypatch)
 
-    service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    accepted = await service.submit(cid, "chat-1", "hola", object(), background=True)  # type: ignore[arg-type]
+    assert accepted.accepted is True
+    await _wait_for(lambda: park.calls == 1)
 
     assert service.is_local_running(cid, "chat-1") is True
     assert service.is_local_running(cid, "chat-2") is False
     assert service.is_running(cid, "chat-1") is True
     assert service.is_running(cid, "chat-2") is False
+    await _drain(service, park)
 
 
-async def test_running_sessions_isolates_per_session() -> None:
+async def test_running_sessions_isolates_per_session(monkeypatch: pytest.MonkeyPatch) -> None:
     cid = conv(1)
-    service = _service(_Store())
+    store = _Store([_session("chat-1"), _session("chat-3")])
+    service = _service(store, limit=3, parallel=True)
+    park = _park(service, monkeypatch)
 
-    service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
-    service._running[SessionTurnKey(cid, "chat-3")] = asyncio.current_task()  # type: ignore[assignment]
-    service._running[SessionTurnKey(conv(2), "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    for conversation_id, name in (
+        (cid, "chat-1"),
+        (cid, "chat-3"),
+        (conv(2), "chat-1"),
+    ):
+        accepted = await service.submit(
+            conversation_id, name, "hola", object(), background=True  # type: ignore[arg-type]
+        )
+        assert accepted.accepted is True
+    await _wait_for(lambda: park.calls == 3)
 
     assert service.running_sessions(cid) == frozenset({"chat-1", "chat-3"})
     assert service.any_running(cid) is True
     assert service.any_running(conv(2)) is True
     assert service.any_running(conv(3)) is False
+    await _drain(service, park)
 
 
-async def test_concurrency_guard_is_global_and_per_session() -> None:
+async def test_concurrency_guard_is_global_and_per_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cid = conv(1)
-    service = _service(_Store())  # default limit is 1 (serial)
-    service._running[SessionTurnKey(cid, "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
+    store = _Store([_session("chat-1"), _session("chat-2")])
+    service = _service(store)  # default limit is 1 (serial)
+    park = _park(service, monkeypatch)
+    accepted = await service.submit(cid, "chat-1", "a", object(), background=True)  # type: ignore[arg-type]
+    assert accepted.accepted is True
+    await _wait_for(lambda: park.calls == 1)
 
     # Same session is always ``session_busy``; a DISTINCT session at the limit
     # (default 1) is ``concurrency_limit``. The ceiling is GLOBAL, so a session
     # of ANOTHER client is also limited now (P1b / R-LIMIT-01).
-    assert (
-        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-1"))
-        == "session_busy"
+    same = await service.submit(cid, "chat-1", "b", object(), background=True)  # type: ignore[arg-type]
+    assert same.accepted is False
+    assert same.reason == "session_busy"
+    distinct = await service.submit(cid, "chat-2", "c", object(), background=True)  # type: ignore[arg-type]
+    assert distinct.accepted is False
+    assert distinct.reason == "concurrency_limit"
+    other_client = await service.submit(
+        conv(2), "chat-1", "d", object(), background=True  # type: ignore[arg-type]
     )
-    assert (
-        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-2"))
-        == "concurrency_limit"
-    )
-    assert (
-        service._concurrency_guard(conv(2), SessionTurnKey(conv(2), "chat-1"))
-        == "concurrency_limit"
-    )
+    assert other_client.accepted is False
+    assert other_client.reason == "concurrency_limit"
     # The per-client VIEWS stay scoped to their own conversation.
     assert service.active_turns(cid) == 1
     assert service.active_keys(cid) == {SessionTurnKey(cid, "chat-1")}
     assert service.active_keys(conv(2)) == set()
+    await _drain(service, park)
 
 
-async def test_concurrency_guard_admits_distinct_sessions_under_limit() -> None:
+async def test_concurrency_guard_admits_distinct_sessions_under_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cid = conv(1)
-    service = PromptService(
-        session_store=_Store(),
-        provider_factory=object(),  # type: ignore[arg-type]
-        max_concurrent_turns=3,
-        parallel_enabled=True,
+    store = _Store(
+        [
+            _session("chat-1"),
+            _session("chat-2"),
+            _session("chat-3"),
+            _session("chat-4"),
+        ]
     )
-    service._server_busy[SessionTurnKey(cid, "chat-1")] = True
-    service._reserved.add(SessionTurnKey(cid, "chat-2"))
+    service = _service(store, limit=3, parallel=True)
+    park = _park(service, monkeypatch)
+    for name in ("chat-1", "chat-2"):
+        accepted = await service.submit(cid, name, "a", object(), background=True)  # type: ignore[arg-type]
+        assert accepted.accepted is True
+    await _wait_for(lambda: park.calls == 2)
 
-    # Two slots in use (one server-busy, one reserved) out of three.
+    # Two slots in use out of three.
     assert service.active_turns(cid) == 2
     assert service.max_concurrent_turns == 3
     assert service.parallel_enabled is True
-    assert service._concurrency_guard(cid, SessionTurnKey(cid, "chat-3")) is None
-    # The reserved key itself is busy; reserving another distinct one hits 3.
-    assert (
-        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-2"))
-        == "session_busy"
-    )
-    service._running[SessionTurnKey(cid, "chat-3")] = asyncio.current_task()  # type: ignore[assignment]
-    assert (
-        service._concurrency_guard(cid, SessionTurnKey(cid, "chat-4"))
-        == "concurrency_limit"
-    )
+    busy = await service.submit(cid, "chat-2", "b", object(), background=True)  # type: ignore[arg-type]
+    assert busy.accepted is False
+    assert busy.reason == "session_busy"
+    third = await service.submit(cid, "chat-3", "c", object(), background=True)  # type: ignore[arg-type]
+    assert third.accepted is True
+    await _wait_for(lambda: park.calls == 3)
+    full = await service.submit(cid, "chat-4", "d", object(), background=True)  # type: ignore[arg-type]
+    assert full.accepted is False
+    assert full.reason == "concurrency_limit"
+    await _drain(service, park)
 
 
 async def test_active_session_names_includes_reserved_and_server_busy() -> None:
@@ -270,20 +368,32 @@ async def test_active_session_names_includes_reserved_and_server_busy() -> None:
     assert service.active_session_names(conv(2)) == frozenset()
 
 
-async def test_total_active_turns_unions_every_conversation() -> None:
-    service = PromptService(
-        session_store=_Store(),
-        provider_factory=object(),  # type: ignore[arg-type]
-        max_concurrent_turns=3,
-        parallel_enabled=True,
+async def test_total_active_turns_unions_every_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store(
+        [
+            _session("chat-1"),
+            _session("chat-2"),
+            _session("chat-3"),
+        ]
     )
-    service._running[SessionTurnKey(conv(1), "chat-1")] = asyncio.current_task()  # type: ignore[assignment]
-    service._server_busy[SessionTurnKey(conv(2), "chat-2")] = True
-    service._reserved.add(SessionTurnKey(conv(3), "chat-3"))
-    service._server_busy[SessionTurnKey(conv(4), "chat-4")] = False
+    service = _service(store, limit=3, parallel=True)
+    park = _park(service, monkeypatch)
+    for conversation_id, name in (
+        (conv(1), "chat-1"),
+        (conv(2), "chat-2"),
+        (conv(3), "chat-3"),
+    ):
+        accepted = await service.submit(
+            conversation_id, name, "a", object(), background=True  # type: ignore[arg-type]
+        )
+        assert accepted.accepted is True
+    await _wait_for(lambda: park.calls == 3)
 
     assert service.total_active_turns() == 3
     assert service.active_turns(conv(1)) == 1
+    await _drain(service, park)
 
 
 async def test_server_busy_is_tracked_per_session() -> None:
@@ -364,7 +474,9 @@ def test_turn_context_rejects_non_positive_timeout(timeout: int) -> None:
         )
 
 
-async def test_capture_sanitizes_empty_model_and_non_positive_timeout() -> None:
+async def test_capture_sanitizes_empty_model_and_non_positive_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from core_config import DEFAULT_MODEL, OPENCODE_TIMEOUT
 
     store = _Store(
@@ -374,7 +486,7 @@ async def test_capture_sanitizes_empty_model_and_non_positive_timeout() -> None:
     )
     service = _service(store)
 
-    ctx = await service._capture_turn_context(conv(1), "chat-1")
+    ctx = await _captured(service, conv(1), "chat-1", monkeypatch)
 
     assert ctx.model == DEFAULT_MODEL
     assert ctx.timeout == OPENCODE_TIMEOUT
@@ -386,15 +498,17 @@ async def test_capture_rejects_an_unknown_explicit_session_name() -> None:
     service = _service(store)
 
     with pytest.raises(SessionNotFoundError):
-        await service._capture_turn_context(conv(1), "ghost")
+        await service.submit(conv(1), "ghost", "hola", object())  # type: ignore[arg-type]
 
 
-async def test_capture_blank_name_falls_back_to_active() -> None:
+async def test_capture_blank_name_falls_back_to_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Only a blank/None name resolves the active session (no silent fallback)."""
     store = _Store([_session("chat-1", "ses_1")])
     service = _service(store)
 
-    ctx = await service._capture_turn_context(conv(1), "")
+    ctx = await _captured(service, conv(1), "", monkeypatch)
 
     assert ctx.session_name == "chat-1"
     assert ctx.real_id == "ses_1"

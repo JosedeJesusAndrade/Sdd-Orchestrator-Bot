@@ -9,7 +9,10 @@ formatting/fallback logic).
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
+import weakref
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,7 +21,7 @@ from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.strings import TELEGRAM_STRINGS
 from services.ai_backend import AIBackendResult
 from services.chat_view import ChatView, ConversationKey, CoreStrings, ProgressHandle
-from services.prompt_service import PromptService, SessionTurnKey
+from services.prompt_service import PromptService
 from services.session_service import SessionService
 from services.session_store import SessionInfo, SessionStore
 from tests.conversation_keys import conv
@@ -156,10 +159,18 @@ class FakeChatView:
         return handle
 
 
-async def _execute(service: PromptService, cid: ConversationKey, text: str, view: Any) -> str:
-    """Capture the origin context (blank name = active), then execute the turn."""
-    ctx = await service._capture_turn_context(cid, "")
-    return await service.execute(ctx, text, view)
+async def _execute(service: PromptService, cid: ConversationKey, text: str, view: Any) -> None:
+    """Submit through the public active-session pipeline, then execute the turn."""
+    submission = await service.submit_active(cid, text, view)
+    assert submission.accepted is True
+
+
+async def _spin_until(predicate: Callable[[], bool], *, attempts: int = 2000) -> None:
+    for _ in range(attempts):
+        if predicate():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition was never met")
 
 
 # ── P1a tracer: Telegram text enters via submit_active -> submit ───────
@@ -225,9 +236,9 @@ async def test_success_lifecycle_start_update_send_finish(monkeypatch) -> None:
     )
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
 
-    result = await _execute(service, conv(123), "hi", view)
+    await _execute(service, conv(123), "hi", view)
 
-    assert result == "Hello from the engine"
+    assert any("Hello from the engine" in text for text in view.sent)
     assert view.started == ["\u23f3 OpenCode procesando..."]
 
     handle = view.handles[0]
@@ -247,9 +258,8 @@ async def test_failure_lifecycle_errors_without_send_or_finish() -> None:
     )
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
 
-    result = await _execute(service, conv(1), "x", view)
+    await _execute(service, conv(1), "x", view)
 
-    assert result == ""
     handle = view.handles[0]
     assert handle.errors and handle.errors[0].startswith("\u274c Error:")
     assert handle.finished == []
@@ -260,11 +270,15 @@ async def test_cancel_before_execution_calls_error_cancelado() -> None:
     view = FakeChatView()
     backend = FakeBackend(AIBackendResult(stdout="should not run", returncode=0))
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
-    service._cancel.add(SessionTurnKey(conv(7), "default"))
+    submission = await service.submit(conv(7), "default", "x", view, background=True)
+    assert submission.accepted is True
+    assert service.cancel(conv(7), "default") is True
+    await _spin_until(
+        lambda: bool(view.handles)
+        and bool(view.handles[0].errors)
+        and service.total_active_turns() == 0
+    )
 
-    result = await _execute(service, conv(7), "x", view)
-
-    assert result == ""
     handle = view.handles[0]
     assert handle.errors == ["\u23f9\ufe0f Cancelado."]
     assert view.sent == []
@@ -282,11 +296,15 @@ async def test_cancel_before_execution_stops_progress_task(monkeypatch) -> None:
     view = FakeChatView()
     backend = FakeBackend(AIBackendResult(stdout="must not run", returncode=0))
     service = PromptService(session_store=FakeStore(), provider_factory=FakeFactory(backend))
-    service._cancel.add(SessionTurnKey(conv(7), "default"))
+    submission = await service.submit(conv(7), "default", "x", view, background=True)
+    assert submission.accepted is True
+    assert service.cancel(conv(7), "default") is True
+    await _spin_until(
+        lambda: bool(view.handles)
+        and bool(view.handles[0].errors)
+        and service.total_active_turns() == 0
+    )
 
-    result = await _execute(service, conv(7), "x", view)
-
-    assert result == ""
     handle = view.handles[0]
     assert handle.errors == ["\u23f9\ufe0f Cancelado."]
 
@@ -329,10 +347,9 @@ async def test_string_conversation_id_end_to_end(tmp_path) -> None:
         session_service=SessionService(store),
     )
 
-    result = await _execute(service, conv("flet-user-42"), "hi", view)
+    await _execute(service, conv("flet-user-42"), "hi", view)
 
-    assert result == "ok"
-    assert view.sent, "response delivered via the view"
+    assert any("ok" in text for text in view.sent), "response delivered via the view"
 
     # The string id round-tripped through SessionStore with no int coercion
     # and was persisted under its own key.
@@ -508,6 +525,7 @@ class _RecordingBackend:
 
     def __init__(self, **_kwargs: object) -> None:
         self.cancelled = False
+        self.prompt: str | None = None
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         if not _RecordingBackend.block:
@@ -524,6 +542,7 @@ class _RecordingBackend:
         source_label: str = "",
         timeout: float | None = None,
     ) -> AIBackendResult:
+        self.prompt = prompt
         self.started.set()
         await self.release.wait()
         return AIBackendResult(stdout=f"ok:{prompt}", returncode=0)
@@ -545,31 +564,34 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
     _RecordingBackend.block = True
     factory = AIProviderFactory(default_provider="opencode")
     factory.register("opencode", _RecordingBackend)
-    service = PromptService(session_store=FakeStore(), provider_factory=factory)
+    service = PromptService(
+        session_store=FakeStore(),
+        provider_factory=factory,
+        max_concurrent_turns=2,
+        parallel_enabled=True,
+    )
 
     view_a = FakeChatView()
     view_b = FakeChatView()
-    ctx_a = await service._capture_turn_context(conv(101), "default")
-    ctx_b = await service._capture_turn_context(conv(202), "default")
-    task_a = asyncio.create_task(service.execute(ctx_a, "alpha", view_a))
-    task_b = asyncio.create_task(service.execute(ctx_b, "beta", view_b))
+    first = await service.submit(conv(101), "default", "alpha", view_a, background=True)
+    second = await service.submit(conv(202), "default", "beta", view_b, background=True)
+    assert first.accepted is True
+    assert second.accepted is True
 
     try:
         # Wait until BOTH conversations have their own started backend in flight.
-        for _ in range(200):
-            if len(_RecordingBackend.instances) == 2 and all(
-                b.started.is_set() for b in _RecordingBackend.instances
-            ):
-                break
-            await asyncio.sleep(0.01)
-        else:
-            raise AssertionError("both conversations did not start concurrently")
+        await _spin_until(
+            lambda: len(_RecordingBackend.instances) == 2
+            and all(b.started.is_set() for b in _RecordingBackend.instances)
+        )
 
-        backend_a = service._backends[SessionTurnKey(conv(101), "default")]
-        backend_b = service._backends[SessionTurnKey(conv(202), "default")]
+        backend_a = next(b for b in _RecordingBackend.instances if b.prompt == "alpha")
+        backend_b = next(b for b in _RecordingBackend.instances if b.prompt == "beta")
         assert backend_a is not backend_b, "each conversation must own its backend instance"
         assert isinstance(backend_a, _RecordingBackend)
         assert isinstance(backend_b, _RecordingBackend)
+        weak_a = weakref.ref(backend_a)
+        weak_b = weakref.ref(backend_b)
 
         # Cancel ONLY conversation 101.
         assert service.cancel(conv(101), "default") is True
@@ -580,7 +602,7 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
         # Let both finish; A is marked cancelled, B completes normally.
         backend_a.release.set()
         backend_b.release.set()
-        await asyncio.gather(task_a, task_b)
+        await _spin_until(lambda: service.total_active_turns() == 0)
     finally:
         _RecordingBackend.block = False
 
@@ -588,7 +610,13 @@ async def test_f3_each_conversation_gets_own_backend_and_isolated_cancel() -> No
     assert view_a.sent == []
     assert view_b.sent, "the untouched conversation must still deliver"
     assert view_b.handles[0].finished == ["\u2705 Completado."]
-    assert service._backends == {}, "per-conversation backends must be released"
+
+    _RecordingBackend.instances = []
+    del backend_a, backend_b
+    await asyncio.sleep(0)
+    gc.collect()
+    assert weak_a() is None, "per-conversation backends must be released"
+    assert weak_b() is None, "per-conversation backends must be released"
 
 
 async def test_f3_backend_released_after_execution() -> None:
@@ -596,6 +624,7 @@ async def test_f3_backend_released_after_execution() -> None:
     from services.ai_provider_factory import AIProviderFactory
 
     _RecordingBackend.instances = []
+    _RecordingBackend.block = False
     factory = AIProviderFactory(default_provider="opencode")
     factory.register("opencode", _RecordingBackend)
     service = PromptService(session_store=FakeStore(), provider_factory=factory)
@@ -603,7 +632,12 @@ async def test_f3_backend_released_after_execution() -> None:
     view = FakeChatView()
     await _execute(service, conv(1), "x", view)
 
-    assert service._backends == {}, "the backend must be released after the prompt"
+    assert len(_RecordingBackend.instances) == 1
+    backend_ref = weakref.ref(_RecordingBackend.instances[0])
+    _RecordingBackend.instances = []
+    await asyncio.sleep(0)
+    gc.collect()
+    assert backend_ref() is None, "the backend must be released after the prompt"
 
 
 # ── F8: partial delivery is a failure + placeholder never sticks ──────

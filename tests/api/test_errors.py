@@ -9,7 +9,6 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-import api.errors as errors_module
 from api.app import create_app
 from api.errors import ApiError, map_exception
 from services.agent_sessions import InvalidSessionIdError
@@ -73,7 +72,19 @@ def test_settings_errors_map_to_422() -> None:
 
 def test_invalid_model_is_mapped_explicitly() -> None:
     """S4: register InvalidModelError by name, not only via MRO inheritance."""
-    assert InvalidModelError in errors_module._MAPPED_EXCEPTION_TYPES
+    app = create_app(fake_core())  # type: ignore[arg-type]
+
+    @app.get("/invalid-model")
+    async def invalid_model() -> None:
+        raise InvalidModelError("nope/nope")
+
+    with TestClient(app) as client:
+        response = client.get("/invalid-model")
+
+    assert response.status_code == 422
+    body = response.json()
+    assert body["error"]["code"] == "invalid_value"
+    assert body["error"]["kind"] == "settings"
     _assert(
         map_exception(InvalidModelError("nope/nope")),
         422,

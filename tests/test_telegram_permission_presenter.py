@@ -184,13 +184,18 @@ async def test_show_fans_out_and_stores_every_message_id() -> None:
     request = _request()
 
     await presenter.show(request)
-
     assert [call["chat_id"] for call in bot.sent] == [1, 2, 3]
-    assert presenter._sent[request.id] == [
-        (1, 101, format_permission_request(request)),
-        (2, 102, format_permission_request(request)),
-        (3, 103, format_permission_request(request)),
+
+    # Every sent message id is remembered: resolve edits all three messages.
+    await presenter.resolve(request.id, PermissionDecision(reply="once"))
+
+    original = format_permission_request(request)
+    assert [(edit["chat_id"], edit["message_id"]) for edit in bot.edits] == [
+        (1, 101),
+        (2, 102),
+        (3, 103),
     ]
+    assert all(edit["text"] == f"{original}\n\n{RESULT_PERMITTED}" for edit in bot.edits)
 
 
 async def test_show_continues_when_one_chat_fails(caplog: pytest.LogCaptureFixture) -> None:
@@ -261,7 +266,10 @@ async def test_click_racing_the_send_still_edits_the_message() -> None:
     assert edit["text"] == f"{format_permission_request(request)}\n\n{RESULT_PERMITTED}"
     assert isinstance(edit["reply_markup"], InlineKeyboardMarkup)
     assert len(edit["reply_markup"].inline_keyboard) == 0
-    assert request.id not in presenter._sent
+
+    # Consumed: resolving again is a no-op.
+    await presenter.resolve(request.id, PermissionDecision(reply="reject"))
+    assert len(bot.edits) == 1
 
 
 async def test_click_during_the_first_send_resolves_every_later_message() -> None:
@@ -285,8 +293,16 @@ async def test_click_during_the_first_send_resolves_every_later_message() -> Non
     assert [edit["message_id"] for edit in bot.edits] == [101, 102, 103]
     assert all(edit["text"].endswith(RESULT_REJECTED) for edit in bot.edits)
     assert all(len(edit["reply_markup"].inline_keyboard) == 0 for edit in bot.edits)
-    assert request.id not in presenter._sent
-    assert presenter._deferred == {}
+
+    # Consumed and no stale deferred decision leaks into a reused request id.
+    await presenter.resolve(request.id, PermissionDecision(reply="once"))
+    assert len(bot.edits) == 3
+    sent_before = len(bot.sent)
+    await presenter.show(request)
+    assert len(bot.sent) == sent_before + 3
+    assert len(bot.edits) == 3
+    await presenter.resolve(request.id, PermissionDecision(reply="once"))
+    assert len(bot.edits) == 6
 
 
 # ── resolve() ─────────────────────────────────────────────────────────────
@@ -335,7 +351,9 @@ async def test_resolve_edits_message_and_removes_keyboard(
         assert len(edit["reply_markup"].inline_keyboard) == 0
 
     # Consumed: a second resolve (e.g. timeout after a click) is a no-op.
-    assert request.id not in presenter._sent
+    edits_before = len(bot.edits)
+    await presenter.resolve(request.id, PermissionDecision(reply="once"))
+    assert len(bot.edits) == edits_before
 
 
 async def test_resolve_unknown_request_is_a_noop() -> None:

@@ -46,7 +46,7 @@ def test_registry_isolates_columns_per_session() -> None:
     assert registry.column_for("chat-1") is column_a
 
 
-def test_view_for_is_lazy_and_cached_per_session() -> None:
+async def test_view_for_is_lazy_and_cached_per_session() -> None:
     registry, _ = _registry()
 
     view_a = registry.view_for("chat-1")
@@ -56,7 +56,9 @@ def test_view_for_is_lazy_and_cached_per_session() -> None:
     assert view_a is not view_b
     assert view_a.session_name == "chat-1"
     assert view_b.session_name == "chat-2"
-    assert view_a._column is registry.column_for("chat-1")
+    await view_a.send("turno de chat-1")
+    assert len(registry.column_for("chat-1").controls) == 1
+    assert registry.column_for("chat-2").controls == []
     assert set(registry.known()) == {"chat-1", "chat-2"}
 
 
@@ -94,7 +96,7 @@ def test_set_conversation_mounts_only_displayed() -> None:
     assert "chat-1" in registry.known()
 
 
-def test_reset_clears_a_sessions_turns_and_rebuilds_its_view() -> None:
+async def test_reset_clears_a_sessions_turns_and_rebuilds_its_view() -> None:
     registry, _ = _registry()
 
     column = registry.column_for("chat-1")
@@ -106,4 +108,5 @@ def test_reset_clears_a_sessions_turns_and_rebuilds_its_view() -> None:
     assert column.controls == []
     rebuilt = registry.view_for("chat-1")
     assert rebuilt is not first_view
-    assert rebuilt._column is column
+    await rebuilt.send("turno nuevo")
+    assert len(column.controls) == 1

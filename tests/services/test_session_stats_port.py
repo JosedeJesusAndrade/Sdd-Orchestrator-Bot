@@ -7,18 +7,17 @@ before any SQL so untrusted ids never reach a query.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from services.session_service import (
     SessionService,
-    _default_fetch_sessions,
-    _default_invalidate_sessions_cache,
-    _default_session_stats,
     default_session_stats,
 )
 from services.session_store import SessionStore
+from tests.conversation_keys import conv
 
 _INVALID_IDS = [None, "", "bad id", "bad-id", "drop;table", "'; DROP TABLE x; --"]
 _VALID_ID = "ses_abc123"
@@ -73,7 +72,7 @@ async def test_default_stats_runs_zero_sql_for_invalid_ids(
 
     monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
-    assert await _default_session_stats(real_id) == {}
+    assert await default_session_stats(real_id) == {}
     assert queries == []
 
 
@@ -88,7 +87,7 @@ async def test_default_stats_queries_a_valid_id(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
 
-    result = await _default_session_stats(_VALID_ID)
+    result = await default_session_stats(_VALID_ID)
 
     assert result == {"message_count": 3}
     assert len(queries) == 2
@@ -98,15 +97,54 @@ async def test_default_stats_queries_a_valid_id(monkeypatch: pytest.MonkeyPatch)
 # ── defaults preserved when nothing is injected ───────────────────────
 
 
-def test_default_callables_are_wired_when_not_injected() -> None:
-    service = _service()
+async def test_default_callables_are_wired_when_not_injected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from opencode import client as opencode_client
+    from persistence import sessions as persistence_sessions
 
-    assert service._fetch_sessions is _default_fetch_sessions
-    assert service._session_stats is _default_session_stats
-    assert service._invalidate is _default_invalidate_sessions_cache
+    store = SessionStore(tmp_path / "sessions.json")
+    service = SessionService(store)
+
+    async def fake_fetch() -> list[dict[str, Any]]:
+        return [{"id": "ses_1", "title": "T", "updated": ""}]
+
+    monkeypatch.setattr(persistence_sessions, "fetch_opencode_sessions", fake_fetch)
+    discovered = await service.discover(conv(1))
+    assert [item.id for item in discovered] == ["ses_1"]
+
+    invalidated: list[bool] = []
+    monkeypatch.setattr(
+        persistence_sessions,
+        "invalidate_opencode_sessions_cache",
+        lambda: invalidated.append(True),
+    )
+    await service.create(conv(1), "chat")
+    assert invalidated == [True]
+
+    async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+        if "COUNT(*)" in sql:
+            return [{"count": 4}]
+        return [{"time_created": None, "model": None}]
+
+    monkeypatch.setattr(opencode_client, "query_opencode_db", fake_query)
+    assert await service.enrich(_VALID_ID) == {"message_count": 4}
 
 
-def test_default_session_stats_exposes_a_public_alias() -> None:
-    """S2: composition injects the PUBLIC name; the private one stays an alias."""
-    assert default_session_stats is _default_session_stats
-    assert _service()._session_stats is default_session_stats
+async def test_default_session_stats_exposes_a_public_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S2: the public default is the one wired when nothing is injected."""
+    calls: list[str] = []
+
+    async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append(sql)
+        if "COUNT(*)" in sql:
+            return [{"count": 5}]
+        return []
+
+    monkeypatch.setattr("opencode.client.query_opencode_db", fake_query)
+
+    assert await default_session_stats(_VALID_ID) == {"message_count": 5}
+    assert await _service().enrich(_VALID_ID) == {"message_count": 5}
+    assert len(calls) == 4

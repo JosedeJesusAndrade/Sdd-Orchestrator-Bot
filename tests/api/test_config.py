@@ -79,15 +79,9 @@ def test_api_defaults() -> None:
 
 def test_max_concurrent_turns_valid_range_is_accepted() -> None:
     # 1..8 are valid; unset (None) keeps the default silently.
-    assert core_config._bounded_int(
-        "API_MAX_CONCURRENT_TURNS", "1", 3, minimum=1, maximum=8
-    ) == 1
-    assert core_config._bounded_int(
-        "API_MAX_CONCURRENT_TURNS", "8", 3, minimum=1, maximum=8
-    ) == 8
-    assert core_config._bounded_int(
-        "API_MAX_CONCURRENT_TURNS", None, 3, minimum=1, maximum=8
-    ) == 3
+    assert core_config.normalize_max_concurrent_turns("1") == 1
+    assert core_config.normalize_max_concurrent_turns("8") == 8
+    assert core_config.normalize_max_concurrent_turns(None) == 3
 
 
 def test_max_concurrent_turns_invalid_falls_back_and_warns(
@@ -96,9 +90,7 @@ def test_max_concurrent_turns_invalid_falls_back_and_warns(
     with caplog.at_level(logging.WARNING, logger="opencode_bot"):
         # 0 and 9 are out of range; "x" is not an int. All -> default 3 + WARN.
         for raw in ("0", "9", "x"):
-            assert core_config._bounded_int(
-                "API_MAX_CONCURRENT_TURNS", raw, 3, minimum=1, maximum=8
-            ) == 3
+            assert core_config.normalize_max_concurrent_turns(raw) == 3
     assert len(_warn_events(caplog)) == 3
 
 

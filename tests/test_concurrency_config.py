@@ -7,6 +7,7 @@ that all four agree on the SAME effective value for the same input.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any, cast
@@ -16,9 +17,9 @@ import pytest
 import core_config
 import services.composition as composition
 from services.composition import build_prompt_stack
-from services.concurrency import GlobalLimitPolicy, PerClientCapPolicy
 from services.engine_capacity import cap_limit
 from services.prompt_service import PromptService
+from tests.conversation_keys import conv
 
 
 def _expected(value: object) -> int:
@@ -89,25 +90,90 @@ def test_normalize_per_client_invalid_string_is_off_and_warns(
     )
 
 
-def test_composition_defaults_the_sub_cap_off(
+class _Park:
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def execute(self, ctx: Any, prompt: str, view: Any) -> str:
+        self.calls += 1
+        await self.release.wait()
+        return ""
+
+
+def _park(service: PromptService, monkeypatch: pytest.MonkeyPatch) -> _Park:
+    park = _Park()
+    monkeypatch.setattr(service, "execute", park.execute)
+    return park
+
+
+async def _drain(service: PromptService, park: _Park) -> None:
+    park.release.set()
+    for _ in range(2000):
+        if service.total_active_turns() == 0:
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("condition was never met")
+
+
+async def test_composition_defaults_the_sub_cap_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(composition, "API_PER_CLIENT_MAX_CONCURRENT_TURNS", None)
+    monkeypatch.setattr(composition, "API_MAX_CONCURRENT_TURNS", 5)
     core = build_prompt_stack(
         sessions_path=tmp_path / "sessions.json",
         engine_capacity_path="",
     )
+    park = _park(core.prompt_service, monkeypatch)
+    cid = conv(1)
+    assert core.prompt_service.max_concurrent_turns == 5
 
-    assert isinstance(core.prompt_service._concurrency_policy, GlobalLimitPolicy)
+    # No per-client sub-cap: three sessions of the SAME client are admitted
+    # (only the global ceiling applies).
+    for name in ("s1", "s2", "s3"):
+        await core.session_store.create_session(cid, name)
+    for name in ("s1", "s2", "s3"):
+        accepted = await core.prompt_service.submit(
+            cid, name, "hola", object(), background=True  # type: ignore[arg-type]
+        )
+        assert accepted.accepted is True
+    await _drain(core.prompt_service, park)
 
 
-def test_composition_wires_the_sub_cap_decorator(
+async def test_composition_wires_the_sub_cap_decorator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(composition, "API_PER_CLIENT_MAX_CONCURRENT_TURNS", 2)
+    monkeypatch.setattr(composition, "API_MAX_CONCURRENT_TURNS", 5)
     core = build_prompt_stack(
         sessions_path=tmp_path / "sessions.json",
         engine_capacity_path="",
     )
+    park = _park(core.prompt_service, monkeypatch)
+    cid = conv(1)
+    other_cid = conv(2)
+    for name in ("s1", "s2", "s3"):
+        await core.session_store.create_session(cid, name)
+    await core.session_store.create_session(other_cid, "s1")
 
-    assert isinstance(core.prompt_service._concurrency_policy, PerClientCapPolicy)
+    for name in ("s1", "s2"):
+        accepted = await core.prompt_service.submit(
+            cid, name, "hola", object(), background=True  # type: ignore[arg-type]
+        )
+        assert accepted.accepted is True
+
+    # Same client over its sub-cap is rejected even though the global limit
+    # still has room.
+    rejected = await core.prompt_service.submit(
+        cid, "s3", "hola", object(), background=True  # type: ignore[arg-type]
+    )
+    assert rejected.accepted is False
+    assert rejected.reason == "concurrency_limit"
+
+    # Another client still uses the remainder of the global budget.
+    other = await core.prompt_service.submit(
+        other_cid, "s1", "hola", object(), background=True  # type: ignore[arg-type]
+    )
+    assert other.accepted is True
+    await _drain(core.prompt_service, park)

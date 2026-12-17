@@ -98,15 +98,31 @@ async def test_create_uses_the_injected_runners() -> None:
     assert gh.calls[0][1][:2] == ("pr", "create")
 
 
-def test_subprocess_runner_accepts_a_dynamic_resolver(
+async def test_subprocess_runner_accepts_a_dynamic_resolver(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolved = {"calls": 0}
+    executables: list[str] = []
 
     def _resolve() -> str:
         resolved["calls"] += 1
         return "gh"
 
+    class _FakeProcess:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b""
+
+    async def fake_exec(*args: object, **kwargs: object) -> _FakeProcess:
+        executables.append(str(args[0]))
+        return _FakeProcess()
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
     runner = SubprocessCommandRunner(_resolve)
-    assert runner._resolve() == "gh"
+
+    result = await runner.run("C:/repo", "pr", "status")
+
+    assert executables == ["gh"]
     assert resolved["calls"] == 1
+    assert result == CommandResult(returncode=0, stdout="", stderr="")

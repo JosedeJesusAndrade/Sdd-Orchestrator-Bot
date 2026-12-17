@@ -24,7 +24,11 @@ from flet_app.flet_chat_view import render_history
 from flet_app.resilience import BUSY_NOTICE, busy_notice
 from frontends.telegram.strings import TELEGRAM_STRINGS
 from services.agent_sessions import Message
-from services.prompt_service import PromptService, ReconcileResult, SessionTurnKey
+from services.prompt_service import (
+    PromptService,
+    ReconcileResult,
+    TurnContext,
+)
 from services.session_store import SessionInfo, SessionStore
 from tests.conversation_keys import conv
 
@@ -164,6 +168,7 @@ class _RaisingBackend:
     def __init__(self) -> None:
         self.started = asyncio.Event()
         self._stop = asyncio.Event()
+        self.cancelled = 0
 
     async def execute(self, **kwargs: Any) -> None:
         self.started.set()
@@ -171,7 +176,21 @@ class _RaisingBackend:
         raise RuntimeError("Aborted")
 
     def cancel(self) -> None:
+        self.cancelled += 1
         self._stop.set()
+
+
+def _ctx(conversation_id: Any, real_id: str | None = SID) -> TurnContext:
+    return TurnContext(
+        conversation_id=conversation_id,
+        session_name="default",
+        real_id=real_id,
+        workdir=None,
+        model="test/model",
+        provider="opencode",
+        agent="sdd-orchestrator",
+        timeout=1,
+    )
 
 
 class _RaisingFactory:
@@ -205,22 +224,27 @@ def _service(
 
 async def test_disconnect_with_running_prompt_aborts_the_server_turn() -> None:
     client = _Client(status="busy")
-    service = _service(client)
+    backend = _RaisingBackend()
+    service = PromptService(
+        session_store=_FakeStore(),
+        provider_factory=_RaisingFactory(backend),  # type: ignore[arg-type]
+        effective_workdir=_Workdir(),  # type: ignore[arg-type]
+        server_client=client,  # type: ignore[arg-type]
+    )
     key = conv(1)
-    turn = SessionTurnKey(key, "default")
-    backend = _Backend()
-    # Simulate an in-flight prompt owned by this process.
-    service._running[turn] = asyncio.current_task()  # type: ignore[assignment]
-    service._backends[turn] = backend  # type: ignore[assignment]
+    task = asyncio.create_task(service.execute(_ctx(key), "hola", _View()))
+    await backend.started.wait()
 
     handled = await service.abort_on_disconnect(key, "default")
 
     assert handled is True
     assert backend.cancelled == 1
     assert client.aborted == [SID]
-    # The server-abort clears the cached busy flag; ``_running`` is cleared by
-    # the execute() finally when the cancelled task unwinds.
-    assert service._server_busy.get(turn) is False
+    with pytest.raises(RuntimeError):
+        await task
+    # The server-abort and the unwinding prompt leave the turn fully idle.
+    assert service.is_running(key, "default") is False
+    assert service.total_active_turns() == 0
 
 
 async def test_disconnect_abort_logs_info_not_error(
@@ -242,8 +266,7 @@ async def test_disconnect_abort_logs_info_not_error(
     view: Any = _View()
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
-        ctx = await service._capture_turn_context(key, "default")
-        task = asyncio.create_task(service.execute(ctx, "hola", view))
+        task = asyncio.create_task(service.execute(_ctx(key), "hola", view))
         await backend.started.wait()
         await service.abort_on_disconnect(key, "default")
         with pytest.raises(RuntimeError):
@@ -329,15 +352,26 @@ async def test_reconcile_resets_local_when_abort_fails_and_server_stays_busy(
 
 async def test_reconcile_keeps_a_live_local_turn_untouched() -> None:
     client = _Client(status="busy")
-    service = _service(client)
+    backend = _RaisingBackend()
+    service = PromptService(
+        session_store=_FakeStore(),
+        provider_factory=_RaisingFactory(backend),  # type: ignore[arg-type]
+        effective_workdir=_Workdir(),  # type: ignore[arg-type]
+        server_client=client,  # type: ignore[arg-type]
+    )
     key = conv(1)
-    service._running[SessionTurnKey(key, "default")] = asyncio.current_task()  # type: ignore[assignment]
+    task = asyncio.create_task(service.execute(_ctx(key), "hola", _View()))
+    await backend.started.wait()
 
     result = await service.reconcile(key, "default")
 
     assert result.busy is True
     assert result.aborted_stale is False
     assert client.aborted == []
+
+    service.cancel(key, "default")
+    with pytest.raises(RuntimeError):
+        await task
 
 
 async def test_reconcile_with_idle_server_is_clean(
