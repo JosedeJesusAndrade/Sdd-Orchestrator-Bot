@@ -349,3 +349,92 @@ y overrides de nodos borrados eliminados.
   (`test_real_services_flow.py` + `test_server_teardown.py`) → **7 passed in
   8.89s**; `ENV_EXISTS=True BAK_LEFT=False`.
 - Sin commits/push; sin bot/Flet/engine.
+
+## Phase 2 — Dedupe de characterization (tarea 6.1, 2026-12-16)
+
+Inventario 1:1 completo: `docs/pyramid-audit/characterization-dedupe-inventory.md`
+(100 filas old nodeid → decisión → covering behavior test → tier → justificación).
+Dedupe conservador: se eliminaron solo 4 tests `component` de
+`tests/test_characterization_session_routing.py` cuya aserción/comportamiento
+exacto ya estaba cubierto por tests de comportamiento ejecutables; los 96
+supervivientes conservan su tier del mapa vigente y sus aserciones originales.
+
+- Eliminados (4, todos `component` → covering behavior `unit`):
+  - `test_characterization_session_routing.py::test_delete_keeps_the_opencode_history`
+    → `tests/test_session_service.py::test_delete_keeps_opencode_history_and_returns_the_outcome`
+    (mismo `DeleteOutcome`/store/no-subprocess; el covering test además verifica
+    `store.sessions == []` e invalidación de caché).
+  - `test_characterization_session_routing.py::test_subcommand_is_case_insensitive[LIST|List|lIsT]`
+    (3 nodos) → `tests/test_session_commands.py::test_parser_is_case_insensitive[LIST|List|lIsT]`
+    (mismos parámetros; dispatch `list` cubierto por
+    `test_dispatch_list_returns_the_snapshot` y por el handler conservado
+    `test_list_dispatches_to_list_with_discovered`).
+- Kept: 96 (22 config, 19 pr, 15 session_info, 14 session_routing, 12 voice,
+  14 wdir), con justificación por test en el inventario (render/copia única de
+  handler, edge cases, wiring handler→store, logs únicos, etc.). No se
+  debilitó ninguna aserción ni se modificó ningún otro archivo de test.
+- Tiers de los 6 archivos (mapa vigente): antes 12 unit + 88 component + 0
+  integration; después **12 unit + 84 component + 0 integration** (los
+  supervivientes conservan su tier). Nota: el desglose histórico
+  `57 component / 31 integration / 12 unit` corresponde al audit previo a la
+  política (a), que liberó los 31 `integration` FS-only a `component`.
+- `tests/pyramid_classification.py`: `SNAPSHOT_COUNTS` component `468 → 464`;
+  sin overrides nuevos para nodos eliminados (no existían); el default de
+  `test_characterization_session_routing.py` sigue `component`.
+
+### Conteos before → after (tarea 6.1)
+
+| Métrica | Antes (Phase 1d) | Después (6.1) | Diff |
+|---|---:|---:|---:|
+| `unit` | 884 | 884 | 0 |
+| `component` | 468 | 464 | -4 |
+| `integration` | 394 | 394 | 0 |
+| `architecture` | 44 | 44 | 0 |
+| `static` | 37 | 37 | 0 |
+| `e2e` | 4 | 4 | 0 |
+| `B` | 1746 | 1742 | -4 |
+| `G` | 81 | 81 | 0 |
+| `E` | 4 | 4 | 0 |
+| `T` | 1831 | 1827 | -4 |
+| `unit / B` | 884/1746 = 50.63% | **884/1742 = 50.75% PASS** | +0.12 pp |
+| `component / B` | 468/1746 = 26.80% WARN | **464/1742 = 26.64% WARN** | -0.16 pp |
+| `integration / B` | 394/1746 = 22.57% | **394/1742 = 22.62% PASS** | +0.05 pp |
+| Gate `(unit+component)/B` | 1352/1746 = 77.43% PASS | **1348/1742 = 77.38% PASS** | -0.05 pp |
+| `G/T` | 81/1831 = 4.42% PASS | **81/1827 = 4.43% PASS** | +0.01 pp |
+| `E/T` | 4/1831 = 0.22% PASS | **4/1827 = 0.22% PASS** | 0.00 pp |
+
+- Bandas/gates: `unit` 50.75% PASS; `component` 26.64% WARN guía (no
+  bloqueante); `integration` 22.62% PASS; gate duro 77.38% PASS (≥75%);
+  guardrails 4.43% PASS (≤5%); e2e 0.22% PASS (≤2%). Sin manipular marcadores.
+- `python scripts/test_metrics.py --check`: **exit 0**.
+
+### Verificación local (2026-12-16, `.venv\Scripts\python.exe`, Python 3.13.2)
+
+- `pytest tests/ --collect-only -q --strict-markers`: **1827 tests collected in
+  11.95s**; 1 categoría por test (guard verde).
+- Selecciones: fast `-m "not slow and not integration and not architecture and
+  not e2e"` **1381/1827 (446 deselected)**; `-m integration` **394/1827**;
+  `-m architecture` **44/1827**; `-m e2e` **4/1827**.
+- Guard `pytest tests/test_pyramid_metrics.py -q`: **3 passed, 1 warning in
+  4.01s** (warning guía component 464/1742 = 26.64%).
+- `python scripts/test_metrics.py --check`: **exit 0**: unit 50.75% PASS;
+  component 26.64% WARN; integration 22.62% PASS; gate 1348/1742 = 77.38% PASS;
+  guardrails 81/1827 = 4.43% PASS; e2e 4/1827 = 0.22% PASS.
+- 6 archivos characterization: **96 passed in 7.17s**.
+- Cobertura preservada (nodos covering ejecutables): `test_session_service.py::test_delete_keeps_opencode_history_and_returns_the_outcome`,
+  `test_session_commands.py::test_parser_is_case_insensitive` (3 params),
+  `test_session_commands.py::test_dispatch_list_returns_the_snapshot`,
+  `test_characterization_session_routing.py::test_list_dispatches_to_list_with_discovered`
+  → **6 passed in 7.33s**.
+- Full `pytest -q`: **1821 passed, 6 skipped, 1 warning in 142.55s** (2 skipped
+  preexistentes + 4 e2e skipped por defecto; 1 warning guía component).
+- Hermeticidad (sin `.env`): `.env` renombrado temporalmente y restaurado;
+  6 characterization + `test_session_service.py` + `test_session_commands.py`
+  → **187 passed in 3.96s**; `HERMETIC_EXIT=0 ENV_EXISTS_AFTER=True
+  BAK_LEFT=False`.
+- `ruff check .` → `All checks passed!`; `mypy . --strict` → `Success: no issues
+  found in 369 source files`.
+- Sin commits/push; sin bot/Flet/engine; sin cambios de código de producto.
+- Nota de tracking: `docs/` está en `.gitignore` (`/docs/`), así que
+  `docs/pyramid-audit/characterization-dedupe-inventory.md` y `summary.md`
+  requieren force-add por el orquestador.

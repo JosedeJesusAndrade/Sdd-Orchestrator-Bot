@@ -13,13 +13,15 @@ from __future__ import annotations
 
 # Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests), 3.3
 # (batched import-boundary probes + seam_support helper test), Phase 1c
-# tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows)
-# and Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests):
-# unit=884, component=468, integration=394, architecture=44, static=37, e2e=4
-# (B=1746, G=81, E=4, T=1831) over 186 audited test files + guard + 2 e2e files.
+# tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows),
+# Phase 1d tasks 5.1-5.4 (opt-in e2e harness/smoke tests) and Phase 2 task 6.1
+# (characterization dedupe: 4 component tests removed from session_routing,
+# covered by test_session_service/test_session_commands):
+# unit=884, component=464, integration=394, architecture=44, static=37, e2e=4
+# (B=1742, G=81, E=4, T=1827) over 186 audited test files + guard + 2 e2e files.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
-    'component': 468,
+    'component': 464,
     'integration': 394,
     'architecture': 44,
     'static': 37,

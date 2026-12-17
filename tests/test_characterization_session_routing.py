@@ -7,7 +7,6 @@ typed ``parse_session_command`` + ``dispatch`` pair.
 
 from __future__ import annotations
 
-import asyncio
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -16,7 +15,7 @@ import pytest
 from frontends.telegram.keys import telegram_key
 from handlers.sessions import session_command
 from locales import get_strings
-from services.session_service import DeleteOutcome, SessionListSnapshot, SessionService
+from services.session_service import SessionListSnapshot, SessionService
 from services.session_store import SessionInfo, SessionStore
 from tests.handler_fakes import (
     CHAT_ID,
@@ -195,35 +194,6 @@ async def test_delete_dispatches_to_delete(monkeypatch: pytest.MonkeyPatch) -> N
     assert "Sesión `other` eliminada" in msg.reply_texts[-1]
 
 
-async def test_delete_keeps_the_opencode_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    """P4 / flag #6: the characterization of ``/session delete`` is now app-only.
-
-    Before P4 the service spawned ``opencode session delete <id>``; this test
-    pins the new contract: ``DeleteOutcome(opencode_kept=True, opencode_id)``
-    and ZERO history-deletion subprocesses.
-    """
-    monkeypatch.setattr("persistence.sessions.invalidate_opencode_sessions_cache", lambda: None)
-    exec_calls: list[tuple[Any, ...]] = []
-
-    async def fake_exec(*args: Any, **kwargs: Any) -> None:
-        exec_calls.append(args)
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-
-    store = _FakeStore()
-    service = SessionService(cast(SessionStore, store))
-
-    outcome = await service.delete(KEY, "other")
-
-    assert outcome == DeleteOutcome(
-        deleted_name="other",
-        opencode_kept=True,
-        opencode_id="ses_x",
-    )
-    assert store.deleted == [(KEY, "other")]
-    assert exec_calls == []
-
-
 async def test_delete_without_name_shows_usage() -> None:
     service = _FakeSessionService()
     store = _FakeStore()
@@ -299,14 +269,3 @@ async def test_unknown_subcommand_reports_it() -> None:
 
     assert msg.reply_texts == [get_strings().SESSION_UNKNOWN_SUB.format(sub="frobnicate")]
     assert service.calls == []
-
-
-@pytest.mark.parametrize("raw", ["LIST", "List", "lIsT"])
-async def test_subcommand_is_case_insensitive(raw: str) -> None:
-    service = _FakeSessionService()
-    store = _FakeStore()
-    msg = FakeMessage()
-
-    await _run(msg, service, store, [raw])
-
-    assert service.calls == [("list", KEY)]
