@@ -11,14 +11,15 @@ static guard tests in tests/test_pyramid_metrics.py (accounted for by the guard)
 
 from __future__ import annotations
 
-# Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests) and
-# 3.3 (batched import-boundary probes + seam_support helper test):
-# unit=884, component=468, integration=389, architecture=44, static=37, e2e=0
-# (B=1741, G=81, E=0, T=1822) over 184 audited test files + guard file.
+# Current snapshot after tasks 3.8 (dedupe/merge), 3.9 (teardown tests), 3.3
+# (batched import-boundary probes + seam_support helper test) and Phase 1c
+# tasks 4.0/4.1/4.2 (mid-stream cancellation teardown + real_service_stack flows):
+# unit=884, component=468, integration=394, architecture=44, static=37, e2e=0
+# (B=1746, G=81, E=0, T=1827) over 186 audited test files + guard file.
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 884,
     'component': 468,
-    'integration': 389,
+    'integration': 394,
     'architecture': 44,
     'static': 37,
     'e2e': 0,
@@ -94,6 +95,8 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/gateway/test_protocol_types.py': 'unit',
     'tests/gateway/test_sse_parser.py': 'unit',
     'tests/integration/test_flet_http.py': 'integration',
+    'tests/integration/test_real_services_flow.py': 'integration',
+    'tests/integration/test_server_teardown.py': 'integration',
     'tests/integration/test_telegram_gateway.py': 'component',
     'tests/services/test_concurrency_guard.py': 'unit',
     'tests/services/test_permission_pending.py': 'unit',

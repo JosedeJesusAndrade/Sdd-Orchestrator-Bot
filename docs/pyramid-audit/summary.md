@@ -240,3 +240,112 @@ y overrides de nodos borrados eliminados.
   `pyproject.toml`; `dev` solo contiene `ruff`, `mypy`, `pytest`,
   `pytest-asyncio` (no hay referencias a `pytest-cov` en `dependencies` ni en
   `dev`/`gui`).
+
+## Phase 1c — Integración con servicios reales + checkpoint Phase 4 (2026-12-16)
+
+### CI — cache de pip
+
+- `.github/workflows/ci.yml` (jobs `fast`, `integration`, `architecture`, `test`
+  matriz) y `.github/workflows/nightly.yml` (jobs `e2e`, `coverage`):
+  `actions/setup-python@v5` ahora usa `cache: 'pip'` +
+  `cache-dependency-path: pyproject.toml`; se eliminó el paso
+  `python -m pip install --upgrade pip` (el pip bundled de setup-python es
+  suficiente para `pip install -e ".[dev,gui]"`).
+- Objetivo: recortar el costo de install/setup (~17s) para acercar el job
+  `architecture` a <30s (pytest local/CI ~10s; presupuesto formal ≤60s). No se
+  puede medir GitHub Actions localmente; configuración YAML preservada, jobs
+  sin cambios de lógica.
+
+### Tarea 4.0 — Cancelación mid-stream (precondición P1)
+
+- `api/main.py`: `_close_active_connections(server)` cierra los transports de
+  `server.server_state.connections` en `_serve_with_graceful_cancel` antes de
+  `server.shutdown()`. Sin esto, el `shutdown()` de uvicorn espera a que termine
+  cada conexión abierta y una respuesta SSE en vuelo bloquea el apagado
+  indefinidamente.
+- `tests/integration/test_server_teardown.py`: tercer test
+  `test_cancelling_server_mid_stream_closes_port_and_leaves_no_task` abre un SSE
+  real (`GET /v1/events` autenticado), confirma `event: hello`, cancela la task
+  `api_server` con cota de 5s y verifica cierre/rebind del puerto, 0 tasks
+  `api_server` pendientes, 0 hijos de multiprocessing, 0 excepciones no
+  manejadas en el loop y 0 logs ERROR durante el teardown. Sin sleeps fijos.
+
+### Tareas 4.1 / 4.2 — `real_service_stack` y flujos
+
+- `tests/integration/real_service_stack.py`: fixture `real_service_stack`
+  (async, scope función) construye servicios REALES sobre `tmp_path`:
+  `SessionStore(tmp_path/"sessions.json")`, `SessionService` (catálogo stub,
+  fetch/stats/cache stub), `EffectiveWorkdir`, `WorkdirService(root=tmp_path/"work",
+  home=tmp_path)`, `SettingsService`, `PromptService`, `_ScriptedBackend`
+  (fake `AIBackend` con `supports_live_progress=True`, `execute` devuelve
+  `AIBackendResult(stdout=..., session_id="ses_scripted1")`, `cancel`),
+  `create_app`, `TokenStore` con token emitido, y `HttpGateway` sobre un
+  transporte ASGI in-process con streaming real (reemplazo de
+  `httpx.ASGITransport`, que bufferiza el body y no soporta SSE infinito).
+  Expone `store`, servicios, `app`, `http`, `gateway`, `token`, `cid`,
+  `backend`, `session_path`, `work_root`, `initial_workdir`, `target_workdir`.
+  `tests/integration/conftest.py` registra la fixture. Hermético: solo
+  `tmp_path`, sin `.env`, sin motor/red/bot/Flet.
+- `tests/integration/test_real_services_flow.py` (4 tests, `integration`):
+  1. `prompt submit → SSE terminal`: `gateway.submit` + stream SSE hasta
+     `turn.completed`; `turn.text` contiene el stdout del backend; sesión
+     persiste `real_id` y `prompt_count=1`; `session_details` coincide.
+  2. `session switch`: crear `alpha`/`beta`, `switch_session("alpha")`,
+     `list_sessions`/`session_details` y `SessionStore` fresco confirman el
+     puntero activo persistido.
+  3. `settings/workdir`: `set_setting("timeout", 120)`, `select_workdir`,
+     `get_settings`, `workdir` summary (current/workdir/recent) y relectura con
+     un `SessionStore` nuevo confirman persistencia.
+  4. `SSE replay`: captura el `event_id` terminal, reconecta con
+     `last_event_id=terminal.event_id-1` y verifica que el terminal se
+     reproduce con mismo `type`/`event_id`/`turn_id`.
+- Sin sleeps fijos: lecturas de stream con `asyncio.wait_for(..., timeout=5.0)`
+  y heartbeat SSE configurado a 0.01s en la fixture.
+
+### Checkpoint obligatorio Phase 4 — antes → después
+
+| Métrica | Antes | Después | Diff |
+|---|---:|---:|---:|
+| `unit` | 884 | 884 | 0 |
+| `component` | 468 | 468 | 0 |
+| `integration` | 389 | 394 | +5 (4.0 +1, 4.2 +4) |
+| `architecture` | 44 | 44 | 0 |
+| `static` | 37 | 37 | 0 |
+| `e2e` | 0 | 0 | 0 |
+| `B` | 1741 | 1746 | +5 |
+| `G` | 81 | 81 | 0 |
+| `T` | 1822 | 1827 | +5 |
+| `integration / B` | 22.34% | **22.57%** | +0.23 pp |
+| Buffer a 25% de B | 46 tests / 2.66 pp | **42 tests / 2.43 pp** | -4 |
+| Gate `(unit+component)/B` | 77.66% PASS | **77.43% PASS** | -0.23 pp |
+| `G/T` | 4.45% PASS | **4.43% PASS** | -0.02 pp |
+| `T` | 1822 | 1827 | +5 |
+
+- `integration` sigue dentro de guía (≤25% de B); gate duro ≥75% PASS;
+  guardrails G/T ≤5% PASS; e2e 0% PASS. `component` = 26.80% WARN de guía (no
+  bloqueante, igual que antes). No se necesitó decisión ni ajuste de marcadores.
+- Phase 4 agregó 5 tests `integration` en total (1 de 4.0 + 4 de 4.2), dentro
+  del rango esperado 4–8.
+
+### Verificación local (2026-12-16, `.venv\Scripts\python.exe`, Python 3.13.2)
+
+- Nuevos tests: `test_server_teardown.py` + `test_real_services_flow.py` → **7
+  passed in 9.34s**.
+- `pytest tests/ -m integration -q --durations=15` → **393 passed, 1 skipped,
+  1433 deselected in 58.14s** (≤120s OK).
+- `pytest tests/ -m "architecture or static" -q` → **81 passed, 1746 deselected,
+  1 warning in 43.23s**.
+- `pytest tests/ --collect-only -q --strict-markers` → **1827 tests collected in
+  7.74s**.
+- Guard `pytest tests/test_pyramid_metrics.py -q` → **3 passed, 1 warning in
+  3.27s** (warning guía component 26.80%).
+- `python scripts/test_metrics.py --check` → **exit 0**: unit 884 50.63% PASS;
+  component 468 26.80% WARN; integration 394 22.57% PASS; gate 1352/1746 77.43%
+  PASS; guardrails 81/1827 4.43% PASS; e2e 0%.
+- `ruff check .` → `All checks passed!`; `mypy . --strict` → `Success: no issues
+  found in 365 source files`.
+- Full `pytest -q` → **1825 passed, 2 skipped, 1 warning in 92.78s**.
+- Hermeticidad: `.env` renombrado temporalmente y restaurado; nuevos tests
+  (`test_real_services_flow.py` + `test_server_teardown.py`) → **7 passed in
+  8.89s**; `ENV_EXISTS=True BAK_LEFT=False`.
+- Sin commits/push; sin bot/Flet/engine.
