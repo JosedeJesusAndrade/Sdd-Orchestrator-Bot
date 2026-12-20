@@ -1,15 +1,17 @@
-"""Gateway DTOs — a single-source re-export of :mod:`api.schemas` (R-GW-02).
+"""Gateway DTOs — a single-source re-export of :mod:`contracts.schemas` (R-GW-02).
 
-Every DTO a frontend consumes is the *identical* object exposed by the API: these
-are plain aliases (``gateway.dto.X is api.schemas.X``), never copies, so a change
-to the contract cannot drift between the HTTP transport and the in-process
-gateway (R-PARITY-03). ``tests/gateway/test_dto_source.py`` enforces the identity
-for EVERY model and fails if a new DTO is added without being re-exported here.
+Every DTO a frontend consumes is the *identical* object exposed by the HTTP
+wire contract: these are plain aliases (``gateway.dto.X is contracts.schemas.X
+is api.schemas.X``), never copies, so a change to the contract cannot drift
+between the HTTP transport and the in-process gateway (R-PARITY-03). The leaf
+``contracts`` package keeps this module free of the ``api`` transport stack.
+``tests/gateway/test_dto_source.py`` enforces the identity for EVERY model and
+fails if a new DTO is added without being re-exported here.
 """
 
 from __future__ import annotations
 
-from api.schemas import (
+from contracts.schemas import (
     AdoptSessionResponse,
     AncestorsResponse,
     ChatSettingsOut,

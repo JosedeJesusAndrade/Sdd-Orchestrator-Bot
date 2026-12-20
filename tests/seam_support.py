@@ -71,7 +71,7 @@ import sys
 import traceback
 
 _PROJECT_ROOTS = {
-    "api", "api_main", "bot", "core_config", "telegram_config",
+    "api", "api_main", "bot", "contracts", "core_config", "telegram_config",
     "data", "examples", "flet_app", "formatting", "frontends",
     "gateway", "handlers", "locales", "opencode", "persistence",
     "scripts", "services", "tests", "utils",

@@ -68,12 +68,19 @@ from __future__ import annotations
 # Plus g3 W-01 fix (Flet ephemeral cursor exclusion + coalesced durable cursor
 # persistence; +3 unit, +1 component): unit=1061, component=494, integration=478,
 # architecture=44, static=52, e2e=4 (B=2033, G=96, E=4, T=2133).
+# Plus apk-build-readiness P1 (static APK build-config guard; +10 static):
+# unit=1061, component=494, integration=478, architecture=44, static=62, e2e=4
+# (B=2033, G=106, E=4, T=2143).
+# Plus apk-build-readiness P2 (contracts leaf + lazy api identity/closure guards:
+# +2 unit in test_dto_source, +9 architecture in test_client_import_closure):
+# unit=1063, component=494, integration=478, architecture=53, static=62, e2e=4
+# (B=2035, G=115, E=4, T=2154).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1061,
+    'unit': 1063,
     'component': 494,
     'integration': 478,
-    'architecture': 44,
-    'static': 52,
+    'architecture': 53,
+    'static': 62,
     'e2e': 4,
 }
 
@@ -169,6 +176,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/services/test_turn_context.py': 'unit',
     'tests/test_admin_handler.py': 'component',
     'tests/test_agent_sessions.py': 'unit',
+    'tests/test_apk_build_config.py': 'static',
     'tests/test_authorized.py': 'component',
     'tests/test_backend_timeout.py': 'unit',
     'tests/test_bot_lazy_api.py': 'architecture',
@@ -183,6 +191,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_chat_shell.py': 'component',
     'tests/test_chat_token_store.py': 'unit',
     'tests/test_chat_view.py': 'component',
+    'tests/test_client_import_closure.py': 'architecture',
     'tests/test_closeout.py': 'static',
     'tests/test_commands_cancel_open.py': 'component',
     'tests/test_component_tokens.py': 'static',

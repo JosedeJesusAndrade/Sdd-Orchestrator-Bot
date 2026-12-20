@@ -1,7 +1,8 @@
 [project]
 name = "sdd-orchestrator-telegram-bot"
 version = "0.1.0"
-description = "Telegram bot bridge for SDD Orchestrator with OpenCode CLI"
+description = "SDD Orchestrator — APK-first gateway with Telegram fallback"
+keywords = ["sdd", "orchestrator", "apk", "android", "flet", "telegram"]
 requires-python = ">=3.11"
 dependencies = [
     "python-telegram-bot>=21.0",
@@ -25,6 +26,9 @@ dev = [
 gui = [
     "flet==1.0.3",
 ]
+workshop = [
+    "flet[cli,desktop,web]==1.0.3",
+]
 nightly = [
     "pytest-cov==6.0.0",
 ]
@@ -33,6 +37,7 @@ nightly = [
 packages = [
     "api",
     "api.routers",
+    "contracts",
     "formatting",
     "flet_app",
     "flet_app.components",
@@ -51,7 +56,7 @@ packages = [
     "tmp",
     "utils",
 ]
-py-modules = ["api_main", "bot", "core_config", "telegram_config", "get_chat_id"]
+py-modules = ["api_main", "bot", "core_config", "main", "telegram_config", "get_chat_id"]
 
 [tool.ruff]
 target-version = "py311"
@@ -123,18 +128,71 @@ markers = [
     "slow: orthogonal slow test (>1s) excluded from the fast subset",
 ]
 
-# --- APK Android (precondiciones; ver docs/flet-apk.md) ---
+# --- APK Android (config activa; ver docs/flet-apk.md) ---
 # El build real (`flet build apk`/`aab`) NO se ejecuta en CI; requiere Flutter y
-# Android SDK. El APK comparte `flet_app` con Flet desktop/web y guarda
+# Android SDK. El APK comparte `flet_app` con el taller dev-only de Flet y guarda
 # token/estado/cursor bajo FLET_APP_STORAGE_DATA (nunca en el bundle read-only).
-#
-# HTTP en claro SOLO para desarrollo/LAN. En producción se prefiere TLS.
-# Descomentar únicamente en el entorno de desarrollo (no habilitar cleartext por
-# defecto):
-# [tool.flet.android.manifest_application]
+[tool.flet]
+org = "com.sddorchestrator"
+product = "SDD Orchestrator"
+bundle_id = "com.sddorchestrator.app"
+artifact = "sdd-orchestrator"
+# build_version se toma de [project].version (0.1.0)
+build_number = 1
+
+[tool.flet.android]
+# Flet 1.0.3 no autoagrega `flet` cuando [project].dependencies no está vacío.
+dependencies = ["flet==1.0.3"]
+split_per_abi = true
+
+[tool.flet.android.manifest_application]
+# Debe ser string ("false") para el manifest Android.
+allowBackup = "false"
+# HTTP en claro SOLO para desarrollo/LAN; en producción se prefiere TLS.
+# Descomentar únicamente en el entorno de desarrollo (no habilitar cleartext
+# por defecto):
 # usesCleartextTraffic = "true"
-#
-# Permisos adicionales (INTERNET es permiso default de Flet; voz/micrófono
-# RECORD_AUDIO queda para un seguimiento futuro, fuera de alcance actual):
-# [tool.flet.android.permission]
-# RECORD_AUDIO = "Microphone access for voice notes"
+
+# Bug de plantilla Flet 1.0.3 (jni 1.0.0): requiere jni ^1.3.0.
+[tool.flet.flutter.pubspec.dependency_overrides]
+jni = "^1.3.0"
+
+# `exclude` de Flet 1.0.3 usa rutas relativas exactas (sin globs).
+[tool.flet.app]
+exclude = [
+    "api",
+    "api_main.py",
+    "bot.py",
+    "frontends",
+    "handlers",
+    "opencode",
+    "persistence",
+    "data",
+    "tmp",
+    "tests",
+    "docs",
+    "examples",
+    "scripts",
+    "requirements.txt",
+    "sdd_orchestrator_telegram_bot.egg-info",
+    "pyproject.toml",
+    "README.md",
+    "DOCUMENTACION.md",
+    "launcher.bat",
+    "run_bot.bat",
+    "run_workshop.bat",
+    ".env",
+    ".env.local",
+    ".env.example",
+    "sessions.json",
+    "sessions.json.bak",
+    "sessions.json.lock",
+    "bot.log",
+    "bot.log.1",
+    "bot.log.2",
+    "bot.log.3",
+]
+
+# Permisos adicionales: INTERNET es permiso default de Flet. Voz/micrófono
+# (RECORD_AUDIO) queda para un seguimiento futuro, fuera de alcance actual; no
+# añadir [tool.flet.android.permission] peligrosos.

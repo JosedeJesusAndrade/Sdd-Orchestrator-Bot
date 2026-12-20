@@ -24,30 +24,33 @@ La lógica de render, streaming (`turn.delta`/`turn.text`/terminales), idempoten
 
 Precondiciones locales (fuera de CI):
 
-- Flet CLI (`flet==1.0.3` en el extra `gui`).
-- Flutter SDK y Android SDK (con platform/build-tools y un JDK compatible). Verifica el entorno con `flutter doctor`.
+- **Entry raíz:** `main.py` en la raíz del repo (shim delgado que delega en `flet_app.main` y ejecuta `ft.run(main)`). Flet 1.0.3 exige `<stem>.py` en la raíz del `package_app_path`; `main.py` está en `py-modules` y no se mueve ni renombra `flet_app/`, `gateway/`, `services/`, `core_config.py`, `utils/` ni `locales/`.
+- **Python 3.13** (`--python-version 3.13`), alineado con el `.venv` de desarrollo; `requires-python` del proyecto sigue siendo `>=3.11`.
+- **Flet CLI del `.venv`:** `.venv\Scripts\flet.exe` con `flet==1.0.3` (extras `gui`/`workshop`). **No** uses el `flet` global del `PATH` (puede ser 0.82.2, incompatible con este build).
+- **Flutter 3.44.8** (la versión con la que Flet 1.0.3 fue probado), **JDK 17** y **Android SDK** (platform/build-tools). Verifica el entorno con `flutter doctor`.
 - Acceso a `pypi.org` y `pypi.flet.dev` para resolver dependencias al empaquetar.
 
-Ejemplos de build (ejecutar desde la raíz del repo):
+Configuración de build en `pyproject.toml` (ya activa; no hace falta repetirla en la CLI):
 
-```bash
+- `[tool.flet]`: `org = "com.sddorchestrator"`, `product = "SDD Orchestrator"`, `bundle_id = "com.sddorchestrator.app"`, `artifact = "sdd-orchestrator"`, `build_number = 1`; la versión (`build_version`) sale de `[project].version` (`0.1.0`).
+- `[tool.flet.android]`: `dependencies = ["flet==1.0.3"]` (Flet no autoagrega `flet` si `[project].dependencies` no está vacío) y `split_per_abi = true`.
+- `[tool.flet.flutter.pubspec.dependency_overrides]`: `jni = "^1.3.0"` (corrige el `jni: 1.0.0` de la plantilla Flet 1.0.3).
+- `[tool.flet.android.manifest_application]`: `allowBackup = "false"` (string; verificar en el manifest del APK).
+- `[tool.flet.app].exclude`: lista exacta de rutas relativas (sin globs): `api`, `api_main.py`, `bot.py`, `frontends`, `handlers`, `opencode`, `persistence`, `data`, `tmp`, `tests`, `docs`, `examples`, `scripts`, `requirements.txt`, `sdd_orchestrator_telegram_bot.egg-info`, `pyproject.toml`, `README.md`, `DOCUMENTACION.md`, launchers `.bat`, `.env*`, `sessions.json*` fijos (`sessions.json`, `.bak`, `.lock`), `bot.log` y rotaciones `bot.log.1..3`. Flet 1.0.3 no soporta globs en `exclude`.
+- **Assets:** no hay `assets/` propio; aplican el icono y splash **default** de Flet (no bloquean el build). Si más adelante se aporta branding, van en `assets/icon.png`/splash.
+
+Ejemplos de build (ejecutar desde la raíz del repo con el `flet.exe` del `.venv`):
+
+```powershell
 # APK por ABI (un APK por arquitectura; reduce tamaño)
-flet build apk --split-per-abi \
-  --product "Sdd Orchestrator" \
-  --org "com.example" \
-  --bundle-id "com.example.sddorchestrator" \
-  --build-number 1 \
-  --build-version 1.0.0
+.venv\Scripts\flet.exe build apk --split-per-abi --python-version 3.13
 
 # AAB para publicación
-flet build aab \
-  --product "Sdd Orchestrator" \
-  --org "com.example" \
-  --bundle-id "com.example.sddorchestrator"
+.venv\Scripts\flet.exe build aab --python-version 3.13
 ```
 
 - `--split-per-abi` también puede declararse en `pyproject.toml` con `[tool.flet.android] split_per_abi = true`; la bandera CLI tiene prioridad.
-- `--product`, `--org` y `--bundle-id` definen metadatos; `--build-number` y `--build-version` fijan la versión.
+- `--product`, `--org` y `--bundle-id` pueden pasarse por CLI, pero la config activa de `[tool.flet]` ya define la identidad; `--build-number` y `--build-version` pueden sobrescribir la versión de `pyproject.toml`.
 - Permisos extra con `[tool.flet.android.permission]` en `pyproject.toml` o `--android-permissions` en la CLI. `INTERNET` es permiso default de Flet. Voz/micrófono (`RECORD_AUDIO`) queda para un seguimiento futuro, fuera de alcance hoy.
 - Firma con `--android-signing-key-*` (por ejemplo `--android-signing-key-store`, `--android-signing-key-store-password`, `--android-signing-key-alias`, `--android-signing-key-password`) o variables de entorno equivalentes (`FLET_ANDROID_SIGNING_*`). El keystore y las contraseñas viven **fuera del repositorio**; nunca se commitean.
 - `flet clean` borra los artefactos temporales de `build/` (incluido `build/flutter`).

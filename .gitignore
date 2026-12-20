@@ -35,6 +35,15 @@ data/engine_validation_report.json
 .DS_Store
 Thumbs.db
 
+# Flet / Android build artifacts
+build/
+.flet/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+
 # Local design references
 examples/
 
