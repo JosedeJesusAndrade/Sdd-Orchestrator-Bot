@@ -112,6 +112,8 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 
 Tokens de chat (Telegram): `POST /v1/admin/chat-tokens` emite un token hash-only con identidad fijada `telegram:{chat_id}` y devuelve el secreto una sola vez. `DELETE /v1/admin/chat-tokens/{client_id}` lo revoca; la siguiente petición con ese token responde `401`. El CLI loopback equivalente es `scripts/provision_chat_token.py issue <chat_id>` / `revoke <client_id>`; el bot guarda el token por chat en `data/telegram_tokens.json`. Los tokens de pairing de Flet/APK conservan `api:{client_id}` sin re-pairing.
 
+El código de pairing (`POST /v1/pairing/code`) es loopback-admin: un cliente remoto como el APK no llama a esa ruta desde el dispositivo. El APK canjea un código entregado fuera de banda por `POST /v1/pairing/exchange` o arranca con un token pre-provisionado en almacenamiento escribible; el flujo completo está en [`../flet-apk.md`](../flet-apk.md).
+
 ### 4.2 Salud y métricas
 
 | Método y ruta | Auth | Respuesta | Estados |
@@ -181,7 +183,13 @@ Un fallo real de historial responde `503 history_unavailable`, nunca `200 []`; u
 - Con `backend="server"` se admiten hasta `max_concurrent_turns` sesiones **distintas** en paralelo. El techo es **GLOBAL del proceso** (process-wide): lo comparten todos los clientes y los otros frontends in-process, no es un cupo por conversación. Un prompt en otra sesión con cupo responde `202`; la **misma** sesión responde `409 busy` con `reason="session_busy"`; al exceder el límite global responde `409 busy` con `reason="concurrency_limit"`. En ambos casos hay `Retry-After` y **no** se encola. El límite efectivo es `min(API_MAX_CONCURRENT_TURNS, engine.supported_turns)`. Con `backend="cli"` el límite efectivo es `1` (serial).
 - `GET /v1/prompts/state?session=` devuelve el estado de **esa** sesión; sin `session` devuelve el agregado compatible (`busy` booleano).
 - `POST /v1/prompts/cancel {session}` cancela **solo** esa sesión (sin `session`, la activa) y es idempotente.
-- `client_msg_id` aporta idempotencia dentro de la ventana configurada: un reintento devuelve el mismo `turn_id` sin lanzar un segundo prompt.
+- `client_msg_id` aporta idempotencia persistente en SQLite (`API_STATE_DB`, default `data/api_state.db`, separada de `API_TOKENS_PATH`). La entrada `(cid, client_msg_id)` guarda `turn_id`, `status`, `created_at`, `updated_at` y `expires_at`; la vigencia es `API_IDEMPOTENCY_WINDOW` (default `600` s, configurable).
+  - **Reserva atómica:** la reserva ocurre antes de `submit`. Dos peticiones concurrentes con el mismo `client_msg_id` producen un solo turno; la duplicada responde `202` con el `turn_id` y el `status` persistidos sin segundo submit.
+  - **Estados persistidos:** `running` → `completed` \| `error` \| `cancelled` según el evento terminal. Un reintento posterior devuelve el estado real persistido.
+  - **Reinicio:** un reintento dentro de la ventana tras reiniciar el API devuelve el mismo `turn_id`/estado sin crear un turno nuevo. Las entradas `running` huérfanas del proceso anterior se transicionan a `error` al inicializar el store (barrido único), lo que evita doble submit y un `running` eterno.
+  - **Expiración:** una entrada con `expires_at` vencido se comporta como nueva y se poda de forma perezosa (al reservar/consultar) y en tareas periódicas (~60 s).
+  - **Rechazo limpio:** si `submit` responde `409 busy` o `403` denegado, la reserva `running` recién creada se elimina (`delete_if_running`) para no dejar un estado fantasma.
+  - **Fail-open:** si la DB de estado falla, el servidor registra el fallo y opera con el store en memoria; un fallo de persistencia de idempotencia nunca produce `5xx`.
 - `source_label` y `strings` son campos **aditivos opcionales**: Telegram los envía para conservar su etiqueta (`"📱 Telegram"`) y su copy; los clientes existentes que los omiten mantienen el copy por defecto (`"API"`/`API_STRINGS`) y la misma forma de respuesta.
 - `ReconcileResult`: `session_id`, `server_status`, `aborted_stale`, `busy`.
 
@@ -275,10 +283,24 @@ Respuesta `text/event-stream`. Al conectar, el servidor envía:
 
 1. `retry: <API_SSE_RETRY_MS>` (pista de backoff del cliente).
 2. Un evento `hello`.
-3. Replay de eventos posteriores a `Last-Event-ID` (si el id sigue en el buffer) **o** un `resync` (si el id es desconocido, hay hueco o el buffer se desbordó).
+3. Replay de eventos durables posteriores a `Last-Event-ID` desde el event-log persistente (y el buffer en memoria) **o** un `resync` según las reglas de §5.1.1.
 4. Eventos en vivo y un heartbeat `: hb <id>` cada `API_SSE_HEARTBEAT` segundos.
 
 El stream está acotado a la conversación del cliente autenticado: un token de chat `telegram:{chat_id}` solo recibe eventos de esa conversación y no hay broadcast entre chats. Con `?session=<handle>` se filtran **replay y eventos en vivo** por `session_name` (o `session_id`); los marcos de control `hello` y `resync` **siempre pasan** (no se filtran). Sin `?session` el cliente recibe el stream completo de la conversación. Cerrar la conexión **no** cancela el turno. La conexión es solo transporte: no ejecuta `reconcile` por sí misma; el cliente obtiene la verdad del servidor con `GET /v1/prompts/state?session=` al (re)conectar.
+
+#### 5.1.1 Event-log durable, retención y replay
+
+- **Persistencia:** los eventos durables se guardan por conversación en SQLite (`API_STATE_DB`, la misma DB que la idempotencia) con `(conversation, event_id, type, payload, created_at)`. Tipos durables: `turn.started`, `turn.text`, `turn.completed`, `turn.cancelled`, `turn.error`, `permission.asked`, `permission.resolved`. `hello`, `resync`, `turn.progress` y `turn.delta` **no** se persisten ni se replayan.
+- **IDs monótonos:** `event_id` es estrictamente creciente por conversación y se restaura tras reiniciar el API desde el cursor persistido y el máximo `event_id` durable; los IDs nuevos nunca reutilizan valores históricos.
+- **Retención:** por conversación se retienen como máximo `API_EVENT_LOG_MAX_EVENTS` eventos durables (default `512`, rango `1-100000`) y con antigüedad máxima `API_EVENT_LOG_TTL_SECONDS` (default `86400` s = 24 h, rango `1-31536000`). La poda corre al escribir, al arrancar y periódicamente (~60 s); actualiza el `floor` (`evicted_upto`) al mayor `event_id` durable eliminado.
+- **Reglas de replay (`last_event_id` = L, cursor = mayor id emitido, floor = mayor durable podado):**
+  1. Sin `Last-Event-ID` no hay replay ni `resync`.
+  2. `L < 0` o `L > cursor` → `resync` con `reason="unknown"`.
+  3. `L < floor` → `resync` con `reason="expired"` (fuera de retención/TTL).
+  4. `floor <= L <= cursor` → replay ordenado de eventos durables con `event_id > L` hasta el snapshot de la conexión y luego stream en vivo, sin `resync`. Un `Last-Event-ID` que apunta a un evento efímero (`turn.delta`/`turn.progress`) o transitorio dentro de esa ventana se acepta sin falso `unknown`; recibe los durables posteriores y continúa en vivo.
+- **Sin duplicados:** el replay fusiona persistencia y buffer en memoria deduplicando por `event_id`; los eventos con id mayor al snapshot llegan una sola vez por la cola en vivo. El replay se sirve tras reiniciar el API si el ID sigue retenido.
+- **Fail-open:** si falla la escritura durable, el evento se despacha en vivo, se registra el fallo y el sink degrada a memoria; si el replay no puede servirse desde el log (lectura caída o degradación), el servidor emite `resync` (`unknown` u `overflow` según el caso) en lugar de un `5xx` o de colgar el stream.
+- **Razones de `resync`:** `expired` (fuera de retención/TTL) y `unknown` (nunca visto, inválido o futuro) son propias del event-log durable; `overflow` y `backpressure` se conservan para saturación del buffer vivo y evicción sin persistencia.
 
 **Replay multi-terminal (P2).** Con varios turnos concurrentes el sink conserva
 un terminal por `turn_id`. `replay(Last-Event-ID)` devuelve **todos** los
@@ -312,20 +334,51 @@ event: turn.progress
 data: {"v":1,"type":"turn.progress","event_id":42,...}
 ```
 
-- `event_id` es estrictamente creciente por conversación.
+- `event_id` es estrictamente creciente por conversación y se restaura tras reiniciar el API desde el event-log persistente. Los eventos efímeros (`turn.delta`, `turn.progress`) consumen `event_id` de la misma secuencia, pero no se persisten ni se replayan.
 - Cada evento de turno lleva `session_id`, `turn_id` y `session_name` (nullable en marcos de control), para atribuir el progreso/respuesta a la sesión de origen.
-- El progreso (`turn.progress`) se **coalesce** por turno: solo se emite la última actualización de cada `turn_id`; los intermedios se descartan y el progreso de un turno nunca pisa el de otro.
+- El progreso (`turn.progress`) se **coalesce** por turno: solo se emite la última actualización de cada `turn_id`; los intermedios se descartan y el progreso de un turno nunca pisa el de otro. `turn.progress` es solo-cola, no se persiste y no se replaya.
 - Cada turno entrega **exactamente un** evento terminal (`turn.completed`, `turn.cancelled`, `turn.error`) identificado por su `turn_id`. Los terminales nunca se descartan bajo backpressure; si el buffer solo contiene terminales se emite un `resync` y el replay los recupera.
+
+#### 5.2.1 Streaming incremental `turn.delta` (efímero)
+
+`turn.delta` es un evento aditivo sobre el sobre `v:1` con payload `{turn_id, seq, delta, kind}`:
+
+```json
+{
+  "v": 1,
+  "type": "turn.delta",
+  "event_id": 43,
+  "conversation": "api:4f9a2c1b7e03",
+  "turn_id": "t-8d1c0a2f9b3e",
+  "session_id": "ses_abc123",
+  "session_name": "chat-1",
+  "ts": "2026-12-01T17:04:11.480Z",
+  "payload": {
+    "turn_id": "t-8d1c0a2f9b3e",
+    "seq": 1,
+    "delta": "Hola ",
+    "kind": "text"
+  }
+}
+```
+
+- `kind` es siempre `"text"`; el razonamiento del agente nunca se emite en `turn.delta`.
+- `seq` es estrictamente creciente por `turn_id`, empieza en `1` y avanza una vez por cada `turn.delta` emitido (unidad de coalescing). Puede haber huecos si un suscriptor lento descarta deltas; el cliente reconcilia con `turn.text`.
+- **Coalescing:** los deltas se agrupan dentro de `API_STREAM_DELTA_FLUSH_MS` (default `50` ms; `0` emite cada delta de inmediato; rango `0-1000`) concatenando el texto en orden. Los deltas pendientes se vacían antes de `turn.text` y del terminal, y no se emite ningún delta después del terminal.
+- **Efímero:** `turn.delta` consume `event_id` de la secuencia de la conversación, pero **no** entra al buffer de replay, **no** se persiste en SQLite y **no** aparece en replays tras reiniciar. `turn.text` sigue siendo la fuente autoritativa del texto final.
+- **Backpressure:** ante suscriptor lento se descartan solo deltas no terminales (sin bloquear el turno ni desalojar eventos durables o terminales); el cliente recibe `turn.text` y el terminal y reconcilia el texto.
+- **Compatibilidad:** un cliente antiguo que ignora `turn.delta` sigue completando el turno con `turn.progress`, `turn.text` y el terminal sin cambios. El backend `cli` no emite `turn.delta`.
 
 ### 5.3 Vocabulario de eventos
 
 | `type` | `payload` | Significado |
 |---|---|---|
 | `hello` | `{conversation, heartbeat_s, retry_ms}` | Apertura del stream. |
-| `resync` | `{reason, last_event_id}` | El cliente debe re-consultar historial y estado. `reason` ∈ `unknown` \| `overflow` \| `backpressure`. |
+| `resync` | `{reason, last_event_id}` | El cliente debe re-consultar historial y estado. `reason` ∈ `expired` \| `unknown` \| `overflow` \| `backpressure`. `expired`: fuera de retención/TTL; `unknown`: nunca visto/inválido/futuro; `overflow`/`backpressure`: saturación del buffer vivo o replay degradado. |
 | `turn.started` | `{}` | Comienza un turno. |
-| `turn.progress` | `{text, coalesced: true}` | Progreso coalescido (solo cola). |
-| `turn.text` | `{text}` | Texto final del asistente (evento discreto). |
+| `turn.progress` | `{text, coalesced: true}` | Progreso coalescido (solo cola; efímero, sin replay ni persistencia). |
+| `turn.delta` | `{turn_id, seq, delta, kind: "text"}` | Texto incremental visible (efímero: no se persiste ni se replaya; `seq` creciente por turno desde 1). |
+| `turn.text` | `{text}` | Texto final autoritativo del asistente (evento discreto). |
 | `turn.completed` | `{text}` | Turno completado (terminal). |
 | `turn.cancelled` | `{text}` | Turno cancelado (terminal). |
 | `turn.error` | `{kind: "turn_error", detail}` | Turno fallido (terminal). |
@@ -333,9 +386,30 @@ data: {"v":1,"type":"turn.progress","event_id":42,...}
 | `permission.resolved` | `{request_id, reply, timed_out, via}` | El permiso se resolvió. `via` ∈ `ui` \| `timeout` \| `cancel` \| `turn_ended`. |
 | `status.changed` | `{busy, server_status, session_id}` | **Reservado** en v1 y **descartado junto con R-SSE-09**: no se emite al conectar; el cliente usa `GET /v1/prompts/state`. |
 
+Tipos durables persistidos y replayables: `turn.started`, `turn.text`, `turn.completed`, `turn.cancelled`, `turn.error`, `permission.asked` y `permission.resolved`. Tipos efímeros o transitorios (no persistidos ni replayados): `hello`, `resync`, `turn.progress` y `turn.delta`.
+
+### 5.4 Configuración de streaming y persistencia
+
+Todos los knobs se leen de forma defensiva (valor inválido o fuera de rango → default + WARN, sin fail-fast) y están documentados en `.env.example`.
+
+| Variable | Default | Rango / notas |
+|---|---|---|
+| `API_STATE_DB` | `data/api_state.db` | SQLite de estado (idempotencia + event-log SSE durable), separada de `API_TOKENS_PATH` (`data/api_tokens.db`). Vacío/ausente → default. |
+| `API_IDEMPOTENCY_WINDOW` | `600` s | Vigencia de entradas `(cid, client_msg_id)`; las expiradas se tratan como nuevas. |
+| `API_EVENT_LOG_MAX_EVENTS` | `512` | Máximo de eventos durables retenidos por conversación; rango `1-100000`. |
+| `API_EVENT_LOG_TTL_SECONDS` | `86400` s (24 h) | Antigüedad máxima de eventos durables; rango `1-31536000`. |
+| `API_STREAM_DELTA_FLUSH_MS` | `50` ms | Ventana de coalescing de `turn.delta`; `0` = emisión inmediata; rango `0-1000`. |
+| `FLET_STREAM_MAX_FPS` | `20` fps | Tope de `page.update()` en Flet desktop/web y APK; rango `1-60`. |
+| `TELEGRAM_STREAM_EDIT_INTERVAL_S` | `1.0` s | Intervalo mínimo entre ediciones de la burbuja en Telegram; rango `0.05-30.0`. |
+
+- `API_STATE_DB` usa SQLite single-writer con WAL y `busy_timeout`, y el I/O corre fuera del event loop (executor de un hilo) para no bloquear peticiones ni SSE.
+- **Fail-open:** un fallo de SQLite se registra y degrada a memoria (idempotencia en memoria / event-log en vivo); nunca convierte una respuesta HTTP en `5xx`.
+- **Clientes:** Flet desktop/web y el APK comparten el mismo código `flet_app` (mismos `turn.delta`/`turn.text`/terminales, idempotencia y throttle `FLET_STREAM_MAX_FPS`); la diferencia es el runtime (Python en la PC frente a Python en el dispositivo). El APK es el cliente principal; su build, red, almacenamiento y pairing fuera de banda se documentan en [`../flet-apk.md`](../flet-apk.md).
+
 ## 6. Referencias
 
 - [`tls-reverse-proxy.md`](./tls-reverse-proxy.md) — despliegue con TLS.
 - [`pairing.md`](./pairing.md) — flujo de alta de dispositivos.
 - [`engine-validation.md`](./engine-validation.md) — arnés solo-server y degradación del límite.
 - [`target-architecture.md`](./target-architecture.md) — arquitectura objetivo y follow-on.
+- [`../flet-apk.md`](../flet-apk.md) — cliente APK Android: build, red, almacenamiento, pairing y ciclo de vida.

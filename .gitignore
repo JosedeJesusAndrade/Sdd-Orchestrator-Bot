@@ -40,7 +40,8 @@ examples/
 
 # External agent artifacts (not ours)
 docs/architecture-flow.svg
-/docs/
+/docs/*
+!/docs/flet-apk.md
 /data/
 /sessions.json.bak-*
 /sessions.json.lock

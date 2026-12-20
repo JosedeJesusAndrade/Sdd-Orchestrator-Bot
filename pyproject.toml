@@ -122,3 +122,19 @@ markers = [
     "e2e: opt-in end-to-end engine harness test (RUN_ENGINE_HARNESS=1)",
     "slow: orthogonal slow test (>1s) excluded from the fast subset",
 ]
+
+# --- APK Android (precondiciones; ver docs/flet-apk.md) ---
+# El build real (`flet build apk`/`aab`) NO se ejecuta en CI; requiere Flutter y
+# Android SDK. El APK comparte `flet_app` con Flet desktop/web y guarda
+# token/estado/cursor bajo FLET_APP_STORAGE_DATA (nunca en el bundle read-only).
+#
+# HTTP en claro SOLO para desarrollo/LAN. En producción se prefiere TLS.
+# Descomentar únicamente en el entorno de desarrollo (no habilitar cleartext por
+# defecto):
+# [tool.flet.android.manifest_application]
+# usesCleartextTraffic = "true"
+#
+# Permisos adicionales (INTERNET es permiso default de Flet; voz/micrófono
+# RECORD_AUDIO queda para un seguimiento futuro, fuera de alcance actual):
+# [tool.flet.android.permission]
+# RECORD_AUDIO = "Microphone access for voice notes"

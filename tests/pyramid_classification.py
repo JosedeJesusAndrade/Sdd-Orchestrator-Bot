@@ -62,12 +62,15 @@ from __future__ import annotations
 # client streaming HTTP integration, knob/env tests): unit=1058,
 # component=493, integration=478, architecture=44, static=51, e2e=4
 # (B=2029, G=95, E=4, T=2128).
+# Plus g3 F7 docs guard (APK doc preconditions/no-secrets check, +1 static):
+# unit=1058, component=493, integration=478, architecture=44, static=52, e2e=4
+# (B=2029, G=96, E=4, T=2129).
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 1058,
     'component': 493,
     'integration': 478,
     'architecture': 44,
-    'static': 51,
+    'static': 52,
     'e2e': 4,
 }
 

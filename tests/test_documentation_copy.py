@@ -18,7 +18,9 @@ _API_DOCS = (
     "docs/api/pairing.md",
     "docs/api/target-architecture.md",
     "docs/api/tls-reverse-proxy.md",
+    "docs/flet-apk.md",
 )
+_APK_DOC = "docs/flet-apk.md"
 
 
 def _read(relative_path: str) -> str:
@@ -117,3 +119,46 @@ def test_docs_have_no_stale_in_process_or_embedded_api_claims() -> None:
         text = path.read_text(encoding="utf-8")
         for needle in stale:
             assert needle not in text, f"{name} still claims stale architecture: {needle}"
+
+
+def test_flet_apk_doc_covers_preconditions_without_secrets() -> None:
+    path = _REPO_ROOT / _APK_DOC
+    assert path.is_file(), "docs/flet-apk.md missing"
+    text = path.read_text(encoding="utf-8")
+    for needle in (
+        "flet build apk",
+        "flet build aab",
+        "build/flutter",
+        "serious_python package",
+        "--split-per-abi",
+        "--android-signing-key-",
+        "flet clean",
+        "flet run --android",
+        "FLET_APP_STORAGE_DATA",
+        "FLET_APP_STORAGE_CACHE",
+        "FLET_APP_STORAGE_TEMP",
+        "API_BASE_URL",
+        "127.0.0.1",
+        "--base-url",
+        "INTERNET",
+        "usesCleartextTraffic",
+        "/v1/pairing/exchange",
+        "/v1/pairing/code",
+        "flet_client.json",
+        "Last-Event-ID",
+        "client_msg_id",
+        "keystore",
+        "no se ejecuta en CI",
+    ):
+        assert needle in text, f"flet-apk.md missing: {needle}"
+
+    assert _VOSEO.search(text) is None, "Voseo rioplatense en docs/flet-apk.md"
+    assert not re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text)
+    assert not re.search(r"\d{8,10}:[A-Za-z0-9_-]{30,}", text)
+
+    pyproject = _read("pyproject.toml")
+    assert "usesCleartextTraffic" in pyproject
+    active_lines = [
+        line for line in pyproject.splitlines() if not line.lstrip().startswith("#")
+    ]
+    assert not any("usesCleartextTraffic" in line for line in active_lines)
