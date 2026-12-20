@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
+from flet_app.data.effects import EffectScheduler
 from gateway.client import Event, GatewayClient
+from gateway.errors import GatewayAuthError
 from gateway.sse import HELLO_EVENT, RESYNC_EVENT, backoff_delay
 
 logger = logging.getLogger(__name__)
@@ -45,6 +48,7 @@ PayloadHandler = Callable[[Mapping[str, Any]], Awaitable[None]]
 ResyncHandler = Callable[[Event], Awaitable[None]]
 Sleeper = Callable[[float], Awaitable[None]]
 EventIdHandler = Callable[[int], None]
+AuthErrorHandler = Callable[[], Awaitable[None] | None]
 
 
 class _Cancelable(Protocol):
@@ -158,6 +162,8 @@ class FletEventPump:
         jitter: float = 0.5,
         sleep: Sleeper = asyncio.sleep,
         rand: Callable[[], float] = random.random,
+        effect_scheduler: EffectScheduler | None = None,
+        on_auth_error: AuthErrorHandler | None = None,
     ) -> None:
         self._gateway = gateway
         self._on_turn = on_turn
@@ -174,6 +180,12 @@ class FletEventPump:
         self._last_event_id: int | None = initial_last_event_id
         self._reconnects = 0
         self._reconnect_requested = asyncio.Event()
+        self._effect_scheduler = effect_scheduler
+        self._on_auth_error = on_auth_error
+        self._paused = False
+        self._pause_requested = asyncio.Event()
+        self._resume_event = asyncio.Event()
+        self._auth_stopped = False
 
     @property
     def last_event_id(self) -> int | None:
@@ -194,12 +206,41 @@ class FletEventPump:
         """
         self._reconnect_requested.set()
 
+    async def pause(self) -> None:
+        """Close the active stream and sleep the loop (background lifecycle).
+
+        Idempotent: while paused no connection is opened and no backoff/network
+        traffic happens. State (``Last-Event-ID``) is preserved for ``resume``.
+        """
+        self._paused = True
+        self._pause_requested.set()
+        self._resume_event.clear()
+
+    async def resume(self) -> None:
+        """Wake from pause and reconnect from ``Last-Event-ID`` (idempotent).
+
+        Equivalent to :meth:`trigger_reconnect`: the foreground loop reconnects
+        immediately without aborting an in-flight turn.
+        """
+        self._paused = False
+        self._pause_requested.clear()
+        self._resume_event.set()
+        self._reconnect_requested.set()
+
     async def run(self, *, max_cycles: int | None = None) -> None:
         """Consume the stream forever (or ``max_cycles`` connections for tests)."""
         cycles = 0
         while max_cycles is None or cycles < max_cycles:
+            if self._paused:
+                self._reconnect_requested.clear()
+                await self._resume_event.wait()
+                self._resume_event.clear()
+                if self._paused:
+                    continue
+                self._reconnects += 1
             cycles += 1
             self._reconnect_requested.clear()
+            self._auth_stopped = False
             try:
                 await self._consume_connection()
             except asyncio.CancelledError:
@@ -208,8 +249,13 @@ class FletEventPump:
                 # A transport/stream failure must NOT abort the turn; reconnect.
                 logger.warning("SSE stream failed; reconnecting", exc_info=True)
 
+            if self._auth_stopped:
+                return
             if max_cycles is not None and cycles >= max_cycles:
                 return
+
+            if self._paused:
+                continue
 
             if self._reconnect_requested.is_set():
                 self._reconnect_requested.clear()
@@ -231,50 +277,101 @@ class FletEventPump:
                 rand=self._rand,
             )
             self._reconnects += 1
-            await self._sleep(delay)
+            await self._sleep_with_pause(delay)
+
+    async def _await_sleep(self, delay: float) -> None:
+        await self._sleep(delay)
+
+    async def _sleep_with_pause(self, delay: float) -> None:
+        """Backoff sleep that wakes immediately when the app is paused."""
+        if self._paused:
+            return
+        sleep_task: asyncio.Task[None] = asyncio.create_task(self._await_sleep(delay))
+        pause_task: asyncio.Task[bool] = asyncio.create_task(
+            self._pause_requested.wait()
+        )
+        try:
+            await asyncio.wait(
+                {sleep_task, pause_task}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for task in (sleep_task, pause_task):
+                if not task.done():
+                    task.cancel()
+            for task in (sleep_task, pause_task):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     async def _consume_connection(self) -> None:
         iterator = self._gateway.events(
             session=self._session, last_event_id=self._last_event_id
         ).__aiter__()
         reconnect_task = asyncio.create_task(self._reconnect_requested.wait())
+        pause_task = asyncio.create_task(self._pause_requested.wait())
         next_task: asyncio.Task[Event] | None = None
         try:
-            while True:
-                next_task = asyncio.create_task(_next_event(iterator))
-                done, _pending = await asyncio.wait(
-                    {next_task, reconnect_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if reconnect_task in done:
-                    if next_task in done and not next_task.cancelled():
-                        with contextlib.suppress(StopAsyncIteration):
-                            event = next_task.result()
-                            if self._track(event):
-                                await self._dispatch(event)
-                    else:
-                        next_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError):
-                            await next_task
+            try:
+                while True:
+                    next_task = asyncio.create_task(_next_event(iterator))
+                    done, _pending = await asyncio.wait(
+                        {next_task, reconnect_task, pause_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if reconnect_task in done or pause_task in done:
+                        if next_task in done and not next_task.cancelled():
+                            with contextlib.suppress(StopAsyncIteration):
+                                event = next_task.result()
+                                if self._track(event):
+                                    await self._dispatch(event)
+                        else:
+                            next_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await next_task
+                        next_task = None
+                        return
+                    try:
+                        event = next_task.result()
+                    except StopAsyncIteration:
+                        return
                     next_task = None
-                    return
-                try:
-                    event = next_task.result()
-                except StopAsyncIteration:
-                    return
-                next_task = None
-                if not self._track(event):
-                    continue
-                await self._dispatch(event)
+                    if not self._track(event):
+                        continue
+                    await self._dispatch(event)
+            except GatewayAuthError:
+                await self._notify_auth_error()
+                self._auth_stopped = True
+                return
         finally:
             reconnect_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await reconnect_task
+            pause_task.cancel()
+            for task in (reconnect_task, pause_task):
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             if next_task is not None and not next_task.done():
                 next_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await next_task
             await _close_iterator(iterator)
+
+    async def _notify_auth_error(self) -> None:
+        """Invoke the injected 401 handler once (fail-open if it raises)."""
+        handler = self._on_auth_error
+        if handler is None:
+            logger.warning(
+                "SSE auth error without handler; stopping pump",
+                extra={"event": "flet_sse_auth_error_unhandled"},
+            )
+            return
+        try:
+            outcome = handler()
+            if inspect.isawaitable(outcome):
+                await outcome
+        except Exception:
+            logger.warning(
+                "SSE auth error handler failed",
+                extra={"event": "flet_sse_auth_handler_failed"},
+                exc_info=True,
+            )
 
     def _track(self, event: Event) -> bool:
         # ``hello``/``resync`` are per-connection control frames and
@@ -307,7 +404,11 @@ class FletEventPump:
         elif event_type == "permission.resolved":
             await self._on_permission_resolved(event.payload)
         elif event_type == RESYNC_EVENT:
-            await self._on_resync(event)
+            scheduler = self._effect_scheduler
+            if scheduler is not None:
+                scheduler.submit("resync", lambda: self._on_resync(event))
+            else:
+                await self._on_resync(event)
         # ``hello`` and unknown events are intentionally ignored.
 
 

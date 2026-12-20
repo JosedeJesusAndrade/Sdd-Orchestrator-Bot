@@ -75,11 +75,22 @@ from __future__ import annotations
 # +2 unit in test_dto_source, +9 architecture in test_client_import_closure):
 # unit=1063, component=494, integration=478, architecture=53, static=62, e2e=4
 # (B=2035, G=115, E=4, T=2154).
+# Plus apk-build-readiness P3 (client config store, runtime detection,
+# onboarding exchange-only/prepare_client/screens: +25 unit, +21 component
+# [20 in test_flet_onboarding + 1 workshop case in test_flet_apk_storage]):
+# unit=1088, component=515, integration=478, architecture=53, static=62, e2e=4
+# (B=2081, G=115, E=4, T=2200).
+# Plus apk-build-readiness P4 (storage-safe logging, sidebar snapshot cache,
+# startup budget, serial effect scheduler, pump pause/resume/auth stop:
+# +24 unit, +1 component in test_flet_apk_storage, +2 architecture
+# [test_storage_safety subprocess probes]):
+# unit=1112, component=516, integration=478, architecture=55, static=62, e2e=4
+# (B=2106, G=117, E=4, T=2227).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1063,
-    'component': 494,
+    'unit': 1112,
+    'component': 516,
     'integration': 478,
-    'architecture': 53,
+    'architecture': 55,
     'static': 62,
     'e2e': 4,
 }
@@ -219,9 +230,12 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_flet_data_controllers.py': 'component',
     'tests/test_flet_disconnect_ast.py': 'static',
     'tests/test_flet_disconnect_wiring.py': 'static',
+    'tests/test_flet_event_effects.py': 'unit',
     'tests/test_flet_event_pump.py': 'unit',
     'tests/test_flet_gateway_sources_drift.py': 'static',
     'tests/test_flet_lifecycle.py': 'integration',
+    'tests/test_flet_lifecycle_policy.py': 'unit',
+    'tests/test_flet_onboarding.py': 'component',
     'tests/test_flet_permission_presenter.py': 'component',
     'tests/test_flet_render.py': 'component',
     'tests/test_flet_stream_render.py': 'component',
@@ -273,8 +287,10 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_settings_service.py': 'unit',
     'tests/test_sidebar_tile.py': 'component',
     'tests/test_source_label.py': 'unit',
+    'tests/test_startup_budget.py': 'unit',
     'tests/test_status_service.py': 'unit',
     'tests/test_status_strip.py': 'component',
+    'tests/test_storage_safety.py': 'unit',
     'tests/test_switch_mid_turn.py': 'integration',
     'tests/test_telegram_adapter.py': 'component',
     'tests/test_telegram_busy_copy.py': 'unit',
@@ -375,6 +391,19 @@ OVERRIDES: dict[str, str] = {
     'tests/test_flet_data_controllers.py::test_toggle_flips_the_cached_snapshot': 'unit',
     'tests/test_flet_data_controllers.py::test_toggle_is_synchronous': 'unit',
     'tests/test_flet_data_controllers.py::test_toggle_preserves_loaded_data': 'unit',
+    'tests/test_flet_onboarding.py::test_config_path_resolution_uses_storage_then_dev_fallback': 'unit',
+    'tests/test_flet_onboarding.py::test_config_store_save_is_atomic_and_load_is_tolerant': 'unit',
+    'tests/test_flet_onboarding.py::test_detect_runtime_explicit_override_and_storage_fallback': 'unit',
+    'tests/test_flet_onboarding.py::test_detect_runtime_fails_closed_to_apk_with_storage': 'unit',
+    'tests/test_flet_onboarding.py::test_resolve_bootstrap_apk_has_no_loopback_default_and_invalid_falls_back_to_onboarding': 'unit',
+    'tests/test_flet_onboarding.py::test_resolve_bootstrap_preseed_token_without_url_needs_url_only': 'unit',
+    'tests/test_flet_onboarding.py::test_resolve_bootstrap_url_precedence_explicit_env_stored': 'unit',
+    'tests/test_flet_onboarding.py::test_resolve_bootstrap_workshop_defaults_to_loopback': 'unit',
+    'tests/test_flet_onboarding.py::test_validate_base_url_apk_accepts_https_public_and_normalizes': 'unit',
+    'tests/test_flet_onboarding.py::test_validate_base_url_apk_rejects_invalid_or_insecure': 'unit',
+    'tests/test_flet_onboarding.py::test_validate_base_url_apk_rejects_loopback_even_over_https': 'unit',
+    'tests/test_flet_onboarding.py::test_validate_base_url_workshop_allows_http_lan_and_loopback': 'unit',
+    'tests/test_flet_onboarding.py::test_validation_and_exchange_errors_have_actionable_copy': 'unit',
     'tests/test_frontend_gate.py::test_frontend_gate_module_is_ptb_free': 'architecture',
     'tests/test_log_format_selection.py::test_make_formatter_json_returns_json_formatter': 'unit',
     'tests/test_log_format_selection.py::test_make_formatter_text_returns_keyvalue_formatter': 'unit',

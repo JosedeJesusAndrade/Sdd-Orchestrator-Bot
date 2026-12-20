@@ -39,6 +39,11 @@ def test_closeout_source_wiring_and_no_run_thread() -> None:
     assert block is not None, "on_status_refresh must sit before refresh_all"
     assert "page.run_task(refresh_all)" in block.group(0)
 
+    # Consolidated startup/chrome refresh wiring (R-STO-03).
+    assert "load_startup_state" in source
+    assert "refresh_chrome" in source
+    assert "refresh_all(invalidate=False)" in source
+
     # FD-05/SH-05: the app is single-loop; ``page.run_thread`` is never called.
     offenders: list[str] = []
     for path in sorted(_FLET_DIR.rglob("*.py")):

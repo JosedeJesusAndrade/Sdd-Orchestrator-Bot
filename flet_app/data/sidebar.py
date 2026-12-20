@@ -309,3 +309,19 @@ class SidebarController(Loadable[None]):
         """
         self._snapshot = replace(self._snapshot, expanded=not self._snapshot.expanded)
         return self._snapshot
+
+    def invalidate_cache(self) -> None:
+        """Drop any shared snapshot memo held by the injected driven ports."""
+        seen: set[int] = set()
+        for port in (
+            self._conversations,
+            self._session_writer,
+            self._workdir,
+            self._session_state,
+        ):
+            if id(port) in seen:
+                continue
+            seen.add(id(port))
+            invalidate = getattr(port, "invalidate_cache", None)
+            if callable(invalidate):
+                invalidate()

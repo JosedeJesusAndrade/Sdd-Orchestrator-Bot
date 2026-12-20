@@ -21,6 +21,7 @@ Everything is async on Flet's single event loop — never ``page.run_thread``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sys
 import uuid
@@ -39,7 +40,6 @@ if __package__ in (None, ""):
 import flet as ft  # noqa: E402
 
 from core_config import (  # noqa: E402
-    API_BASE_URL,
     DEFAULT_MODEL,
     OPENCODE_BACKEND,
     setup_logger,
@@ -53,6 +53,7 @@ from flet_app.components.drawer import build_drawer  # noqa: E402
 from flet_app.components.model_picker import model_picker  # noqa: E402
 from flet_app.core.design_system import DS  # noqa: E402
 from flet_app.core.navigation import ScreenHost  # noqa: E402
+from flet_app.data.effects import SerialEffectScheduler  # noqa: E402
 from flet_app.data.event_pump import CursorWriteCoalescer, FletEventPump  # noqa: E402
 from flet_app.data.explorer import ExplorerController  # noqa: E402
 from flet_app.data.gateway_sources import (  # noqa: E402
@@ -67,6 +68,7 @@ from flet_app.data.gateway_sources import (  # noqa: E402
 from flet_app.data.model_selector import ModelSelectorController  # noqa: E402
 from flet_app.data.session_switch import SessionSwitcher, SwitchResult  # noqa: E402
 from flet_app.data.sidebar import SidebarController, last_session_name  # noqa: E402
+from flet_app.data.sidebar_snapshot import SidebarSnapshotCache  # noqa: E402
 from flet_app.data.status_strip import StatusStripController  # noqa: E402
 from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
 from flet_app.flet_chat_view import FletProgressHandle, render_history  # noqa: E402
@@ -76,13 +78,39 @@ from flet_app.flet_permission_presenter import (  # noqa: E402
     request_from_event,
 )
 from flet_app.keys import flet_key  # noqa: E402
+from flet_app.onboarding import (  # noqa: E402
+    OnboardingRequiredError,
+    complete_onboarding,
+    exchange_pairing_code,
+    onboarding_error_message,
+    resolve_bootstrap,
+)
 from flet_app.resilience import WorkdirPeerNoticeState, reason_notice  # noqa: E402
+from flet_app.runtime import (  # noqa: E402
+    FletAppRuntime,
+    LifecycleAction,
+    detect_runtime,
+    lifecycle_action,
+)
 from flet_app.screens.chat_screen import build_chat_screen  # noqa: E402
 from flet_app.screens.explorer_screen import build_explorer_screen  # noqa: E402
+from flet_app.screens.onboarding_screen import (  # noqa: E402
+    build_onboarding_screen,
+)
+from flet_app.screens.settings_screen import (  # noqa: E402
+    SettingsScreen,
+    build_settings_screen,
+)
 from flet_app.session_views import (  # noqa: E402
     ActiveTurns,
     SessionViewRegistry,
     composer_running,
+)
+from flet_app.startup import (  # noqa: E402
+    ChromeState,
+    StartupState,
+    load_startup_state,
+    refresh_chrome,
 )
 from flet_app.ui_strings import TOAST_COMING_SOON  # noqa: E402
 from gateway.auth import (  # noqa: E402
@@ -94,7 +122,12 @@ from gateway.auth import (  # noqa: E402
     resolve_token_path,
 )
 from gateway.client import Event, GatewayClient  # noqa: E402
-from gateway.errors import GatewayConflictError, GatewayError  # noqa: E402
+from gateway.client_config import LocalConfigStore, resolve_config_path  # noqa: E402
+from gateway.errors import (  # noqa: E402
+    GatewayAuthError,
+    GatewayConflictError,
+    GatewayError,
+)
 from gateway.http import HttpGateway  # noqa: E402
 from gateway.pairing import PairingClient  # noqa: E402
 from services.agent_sessions import Message  # noqa: E402
@@ -139,39 +172,115 @@ class ClientSession:
     gateway: HttpGateway
     http: httpx.AsyncClient
     credentials: ClientCredentials
+    base_url: str = ""
 
 
 async def prepare_client(
     *,
-    base_url: str = API_BASE_URL,
+    base_url: str | None = None,
     store: LocalTokenStore | None = None,
     http: httpx.AsyncClient | None = None,
     source: str = "flet:local",
+    runtime: FletAppRuntime | None = None,
+    pairing_code: str | None = None,
+    config_store: LocalConfigStore | None = None,
 ) -> ClientSession:
-    """Pair once, persist the token, build the gateway and migrate history.
+    """Pair/configure, persist, build the gateway and migrate history.
+
+    R-CFG-01..05 / R-FLET-09:
+    * APK: URL must be valid HTTPS (no loopback). Without credentials or a
+      pairing code it raises :class:`OnboardingRequiredError` (no automatic
+      ``/v1/pairing/code``); with a code it calls ONLY
+      ``POST /v1/pairing/exchange`` and persists URL + token.
+    * WORKSHOP: keeps the dev loopback flow — a missing token auto-requests a
+      pairing code and exchanges it.
+    * Both reuse a preseeded token without re-pairing.
 
     Extracted from :func:`main` so the startup contract is unit-testable without
     a live Flet session. ``http`` is injectable for tests (an ASGI/Mock
     transport); otherwise a real ``httpx.AsyncClient`` is created and returned so
     the caller can close it when the app exits.
     """
-    token_store = (
-        store
-        if store is not None
-        else LocalTokenStore(resolve_token_path())
+    resolved_runtime = runtime if runtime is not None else detect_runtime()
+    token_store = store if store is not None else LocalTokenStore(resolve_token_path())
+    resolved_config_store = (
+        config_store if config_store is not None else LocalConfigStore(resolve_config_path())
     )
-    client = http if http is not None else httpx.AsyncClient(base_url=base_url, timeout=HTTP_TIMEOUT)
+    plan = resolve_bootstrap(
+        runtime=resolved_runtime,
+        config_store=resolved_config_store,
+        token_store=token_store,
+        explicit_base_url=base_url,
+    )
+    credentials = plan.credentials
+    resolved_base_url = plan.base_url
 
-    credentials = token_store.load()
-    if credentials is None:
+    if resolved_base_url is None:
+        raise OnboardingRequiredError(
+            "API URL required for onboarding",
+            needs_url=True,
+            needs_pairing=credentials is None,
+        )
+
+    if resolved_runtime is FletAppRuntime.APK and credentials is None:
+        clean_code = (pairing_code or "").strip()
+        if not clean_code:
+            raise OnboardingRequiredError(
+                "pairing code required for APK onboarding",
+                needs_url=False,
+                needs_pairing=True,
+            )
+        client = (
+            http
+            if http is not None
+            else httpx.AsyncClient(base_url=resolved_base_url, timeout=HTTP_TIMEOUT)
+        )
+        try:
+            result = await complete_onboarding(
+                raw_url=resolved_base_url,
+                code=clean_code,
+                runtime=resolved_runtime,
+                http=client,
+                config_store=resolved_config_store,
+                token_store=token_store,
+            )
+            credentials = result.credentials
+            resolved_base_url = result.base_url
+        except Exception:
+            if http is None:
+                await client.aclose()
+            raise
+    else:
+        client = (
+            http
+            if http is not None
+            else httpx.AsyncClient(base_url=resolved_base_url, timeout=HTTP_TIMEOUT)
+        )
+
+    if resolved_runtime is FletAppRuntime.WORKSHOP and credentials is None:
         pairing = PairingClient(client, store=token_store)
         issued = await pairing.request_code()
         credentials = await pairing.pair(issued.code)
 
+    if credentials is None:  # pragma: no cover - defensive (handled above)
+        if http is None:
+            await client.aclose()
+        raise OnboardingRequiredError("client credentials required")
+
     gateway = HttpGateway(client, credentials_provider(credentials))
-    # Idempotent on the server: a no-op once the target bucket is non-empty.
-    await gateway.migrate_identity(source)
-    return ClientSession(gateway=gateway, http=client, credentials=credentials)
+    try:
+        # Idempotent on the server: a no-op once the target bucket is non-empty.
+        await gateway.migrate_identity(source)
+    except Exception:
+        if http is None:
+            await client.aclose()
+        raise
+    return ClientSession(
+        gateway=gateway,
+        http=client,
+        credentials=credentials,
+        base_url=resolved_base_url,
+    )
 
 
 def client_msg_id_for_send(
@@ -419,39 +528,129 @@ def _permission_request_from_dto(request: object) -> PermissionRequest:
     )
 
 
-async def main(page: ft.Page) -> None:
+async def main(
+    page: ft.Page,
+    *,
+    session: ClientSession | None = None,
+    runtime: FletAppRuntime | None = None,
+    config_store: LocalConfigStore | None = None,
+    initial_error: str | None = None,
+    force_onboarding: bool = False,
+) -> None:
     page.title = "SDD Orchestrator"
     page.padding = 0
     page.bgcolor = DS.colors.background
     page.theme_mode = ft.ThemeMode.DARK
 
-    try:
-        session = await prepare_client()
-    except Exception as exc:
-        logger.exception("No se pudo preparar el cliente /v1", extra={"event": "flet_api_unavailable"})
-        page.add(
-            ft.Container(
-                alignment=ft.Alignment.CENTER,
-                padding=DS.spacing.xl,
-                content=ft.Text(value=API_UNAVAILABLE_MESSAGE, color=DS.colors.text_primary),
-            )
-        )
-        logger.debug("Flet API bootstrap failed", extra={"error": str(exc)})
-        return
+    resolved_runtime = runtime if runtime is not None else detect_runtime()
+    resolved_config_store = (
+        config_store if config_store is not None else LocalConfigStore(resolve_config_path())
+    )
+    token_store = LocalTokenStore(resolve_token_path())
 
+    async def show_onboarding(
+        *,
+        initial_url: str = "",
+        needs_pairing: bool = True,
+        error: str | None = None,
+    ) -> None:
+        async def submit_onboarding(raw_url: str, code: str | None) -> None:
+            onboarding_screen.set_loading(True)
+            try:
+                await complete_onboarding(
+                    raw_url=raw_url,
+                    code=code,
+                    runtime=resolved_runtime,
+                    config_store=resolved_config_store,
+                    token_store=token_store,
+                )
+                prepared = await prepare_client(
+                    runtime=resolved_runtime,
+                    store=token_store,
+                    config_store=resolved_config_store,
+                )
+            except Exception as exc:
+                onboarding_screen.set_error(onboarding_error_message(exc))
+                return
+            page.clean()
+            await main(
+                page,
+                session=prepared,
+                runtime=resolved_runtime,
+                config_store=resolved_config_store,
+            )
+
+        onboarding_screen = build_onboarding_screen(
+            page,
+            runtime=resolved_runtime,
+            initial_url=initial_url,
+            needs_pairing=needs_pairing,
+            on_submit=lambda raw_url, code: page.run_task(submit_onboarding, raw_url, code),
+            initial_error=error,
+        )
+        page.add(onboarding_screen.control)
+        page.update()
+
+    if session is None:
+        plan = resolve_bootstrap(
+            runtime=resolved_runtime,
+            config_store=resolved_config_store,
+            token_store=token_store,
+        )
+        if force_onboarding or (
+            resolved_runtime is FletAppRuntime.APK
+            and (plan.needs_url or plan.needs_pairing)
+        ):
+            await show_onboarding(
+                initial_url=plan.base_url or "",
+                needs_pairing=plan.credentials is None,
+                error=initial_error,
+            )
+            return
+        try:
+            session = await prepare_client(
+                runtime=resolved_runtime,
+                store=token_store,
+                config_store=resolved_config_store,
+            )
+        except OnboardingRequiredError as exc:
+            await show_onboarding(
+                initial_url=plan.base_url or "",
+                needs_pairing=not (plan.credentials is not None and exc.needs_url),
+                error=initial_error,
+            )
+            return
+        except GatewayAuthError as exc:
+            token_store.clear()
+            await show_onboarding(
+                initial_url=plan.base_url or "",
+                needs_pairing=True,
+                error=onboarding_error_message(exc),
+            )
+            return
+        except Exception as exc:
+            logger.exception("No se pudo preparar el cliente /v1", extra={"event": "flet_api_unavailable"})
+            page.add(
+                ft.Container(
+                    alignment=ft.Alignment.CENTER,
+                    padding=DS.spacing.xl,
+                    content=ft.Text(value=API_UNAVAILABLE_MESSAGE, color=DS.colors.text_primary),
+                )
+            )
+            logger.debug("Flet API bootstrap failed", extra={"error": str(exc)})
+            return
+
+    assert session is not None
     gateway: GatewayClient = session.gateway
 
     # ── Data sources over the gateway (controllers stay untouched, OCP) ──
-    conversations_source = GatewayConversationsSource(gateway)
-    session_state_source = GatewaySessionStateSource(gateway)
-    workdir_summary_source = GatewayWorkdirSummarySource(gateway)
+    sidebar_cache = SidebarSnapshotCache(gateway)
+    conversations_source = GatewayConversationsSource(gateway, cache=sidebar_cache)
+    session_state_source = GatewaySessionStateSource(gateway, cache=sidebar_cache)
+    workdir_summary_source = GatewayWorkdirSummarySource(gateway, cache=sidebar_cache)
     status_source = GatewayStatusSource(gateway)
     model_source = GatewayModelSource(gateway)
     workdir_source = GatewayWorkdirSource(gateway)
-    try:
-        await workdir_source.prime()
-    except GatewayError:
-        logger.warning("No se pudieron leer los roots del workdir", extra={"event": "flet_roots_failed"})
 
     sidebar = SidebarController(
         conversations_source,
@@ -491,6 +690,49 @@ async def main(page: ft.Page) -> None:
     #: Optional resume cursor + pending idempotency key in writable storage.
     state_store = LocalClientStateStore(resolve_client_state_path())
     client_state = state_store.load()
+
+    #: Background tasks owned by this shell (the SSE pump) so re-pair/restart
+    #: can stop the old client before rebuilding the UI.
+    shell_tasks: list[asyncio.Task[None]] = []
+    auth_handling = False
+
+    async def restart_shell(
+        *,
+        force_onboarding: bool = False,
+        error: str | None = None,
+    ) -> None:
+        """Tear down the current client and rebuild from onboarding/Settings."""
+        while shell_tasks:
+            task = shell_tasks.pop()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        try:
+            await session.http.aclose()
+        except Exception:
+            logger.debug("No se pudo cerrar el cliente HTTP", extra={"event": "flet_http_close_failed"})
+        page.clean()
+        await main(
+            page,
+            runtime=resolved_runtime,
+            config_store=resolved_config_store,
+            initial_error=error,
+            force_onboarding=force_onboarding,
+        )
+
+    async def handle_auth_failure(exc: BaseException | None = None) -> None:
+        """401/revoked token: clear credentials and return to onboarding/re-pair."""
+        nonlocal auth_handling
+        if auth_handling:
+            return
+        auth_handling = True
+        try:
+            token_store.clear()
+            await restart_shell(
+                error=onboarding_error_message(exc) if exc is not None else None
+            )
+        finally:
+            auth_handling = False
 
     def show_snackbar(message: str) -> None:
         page.show_dialog(
@@ -541,7 +783,7 @@ async def main(page: ft.Page) -> None:
         show_snackbar(TOAST_COMING_SOON)
 
     def on_open_settings() -> None:
-        show_snackbar(TOAST_COMING_SOON)
+        page.run_task(open_settings)
 
     def on_edit() -> None:
         if edit_mode is None:
@@ -575,24 +817,37 @@ async def main(page: ft.Page) -> None:
         """
         try:
             response = await gateway.workdir_peers(displayed_session)
+        except GatewayAuthError as exc:
+            await handle_auth_failure(exc)
+            return
         except GatewayError:
             logger.debug("workdir_peers no disponible", extra={"event": "flet_peers_failed"})
             return
         apply_workdir_notice(list(response.peers))
 
-    async def refresh_all() -> None:
-        # Show the distinct "loading" strip while the loads are in flight.
-        chat.set_status(None, loading=True)
-        page.update()
-        snapshot = await sidebar.load()
+    def render_chrome(chrome: ChromeState) -> None:
+        """Apply a chrome refresh result to the drawer/header/strip/notice."""
+        snapshot = chrome.sidebar
         drawer.render(snapshot)
         if snapshot.model:
             chat.set_model(snapshot.model)
         if snapshot.workdir:
             chat.set_workdir(snapshot.workdir)
-        status_snapshot = await status_strip.load()
-        chat.set_status(status_snapshot)
-        await refresh_workdir_notice()
+        chat.set_status(chrome.status)
+        apply_workdir_notice(list(chrome.peers))
+
+    async def refresh_all(*, invalidate: bool = True) -> None:
+        # Show the distinct "loading" strip while the loads are in flight.
+        chat.set_status(None, loading=True)
+        page.update()
+        chrome = await refresh_chrome(
+            gateway,
+            sidebar,
+            status_strip,
+            displayed_session,
+            invalidate=invalidate,
+        )
+        render_chrome(chrome)
         page.update()
 
     async def refresh_after_select() -> None:
@@ -605,10 +860,34 @@ async def main(page: ft.Page) -> None:
             chat.set_model(snapshot.model)
         if snapshot.workdir:
             chat.set_workdir(snapshot.workdir)
-        status_snapshot = await status_strip.load()
+        raw = await asyncio.gather(
+            status_strip.load(),
+            gateway.workdir_peers(displayed_session),
+            return_exceptions=True,
+        )
+        status_result = raw[0]
+        peers_result = raw[1]
+        status_snapshot = (
+            None if isinstance(status_result, BaseException) else status_result
+        )
         chat.set_status(status_snapshot)
-        await refresh_workdir_notice()
+        if not isinstance(peers_result, BaseException):
+            apply_workdir_notice(list(peers_result.peers))
         page.update()
+
+    def clear_turn_progress(session: str | None = None) -> None:
+        """Drop stale progress handles (all sessions or just one)."""
+        keys = [
+            key for key in turn_progress if session is None or key[0] == session
+        ]
+        for key in keys:
+            handle = turn_progress.pop(key, None)
+            cancel = getattr(handle, "cancel", None)
+            if callable(cancel):
+                cancel()
+
+    dispatcher = SerialEffectScheduler()
+    dispatcher.start()
 
     def sync_composer() -> None:
         """Derive the composer state from the DISPLAYED session (R-UI-01/R-FLET-07).
@@ -688,6 +967,10 @@ async def main(page: ft.Page) -> None:
                     session=session_name,
                     client_msg_id=client_msg_id,
                 )
+            except GatewayAuthError as exc:
+                chat.composer.field.value = text
+                await handle_auth_failure(exc)
+                return
             except GatewayConflictError as exc:
                 # Busy or the distinct-session limit: restore the text and show
                 # the copy chosen by ``reason`` (never by text), with Retry-After.
@@ -750,7 +1033,7 @@ async def main(page: ft.Page) -> None:
         chat.set_conversation(registry.column_for(name))
         chat.reset()
         sync_composer()
-        await refresh_all()
+        await refresh_all(invalidate=False)
         on_dismiss()
 
     def on_new_chat() -> None:
@@ -810,6 +1093,9 @@ async def main(page: ft.Page) -> None:
         try:
             rows = await gateway.messages(displayed_session, limit=50)
             messages: list[Message] | None = [message_from_dto(row) for row in rows]
+        except GatewayAuthError as exc:
+            await handle_auth_failure(exc)
+            return False
         except GatewayError:
             logger.exception(
                 "No se pudo cargar el historial",
@@ -836,6 +1122,9 @@ async def main(page: ft.Page) -> None:
         """
         try:
             state = await gateway.state(displayed_session)
+        except GatewayAuthError as exc:
+            await handle_auth_failure(exc)
+            return
         except GatewayError:
             state = None
         if state is not None and state.busy:
@@ -847,17 +1136,14 @@ async def main(page: ft.Page) -> None:
             sync_composer()
             page.update()
 
-    async def reconnect() -> None:
-        """A page refresh/reconnect: re-sync with the server and reload."""
-        await reconcile_and_resync(force=True, reset_composer=True)
-        await refresh_all()
-        await recover_permissions()
-
     # ── Permissions over SSE (no core presenter registration) ─────────────
     async def reply_permission(request_id: str, decision: PermissionDecision) -> bool:
         """Answer a permission over ``/v1``; the SSE ``resolved`` pops the modal."""
         try:
             response = await gateway.reply_permission(request_id, decision.reply)
+        except GatewayAuthError as exc:
+            page.run_task(handle_auth_failure, exc)
+            return False
         except GatewayError:
             logger.debug("reply_permission falló", extra={"event": "flet_perm_reply_failed"})
             return False
@@ -875,6 +1161,44 @@ async def main(page: ft.Page) -> None:
             return
         for item in pending:
             await permission_presenter.show(_permission_request_from_dto(item))
+
+    async def apply_startup_state(state: StartupState) -> None:
+        """Render one consolidated startup/reconnect snapshot into the shell."""
+        render_chrome(
+            ChromeState(sidebar=state.sidebar, status=state.status, peers=state.peers)
+        )
+        if state.busy:
+            active_turns.add(displayed_session)
+        else:
+            active_turns.discard(displayed_session)
+        column = registry.column_for(displayed_session)
+        chat.set_conversation(column)
+        messages = list(state.messages)
+        if messages:
+            render_history(column, messages)
+            chat.reveal_conversation()
+            switcher.invalidate(displayed_session)
+        else:
+            chat.reset()
+        sync_composer()
+        for pending in state.permissions:
+            await permission_presenter.show(_permission_request_from_dto(pending))
+        page.update()
+
+    async def reconnect() -> None:
+        """A page refresh/reconnect: re-sync with the server and reload."""
+        try:
+            state = await load_startup_state(
+                gateway,
+                sidebar,
+                status_strip,
+                displayed_session,
+                invalidate=True,
+            )
+        except GatewayAuthError as exc:
+            await handle_auth_failure(exc)
+            return
+        await apply_startup_state(state)
 
     async def on_permission_asked(payload: Mapping[str, Any]) -> None:
         await permission_presenter.show(request_from_event(payload))
@@ -929,29 +1253,36 @@ async def main(page: ft.Page) -> None:
                 await handle.finish(str(payload.get("text") or view.strings.completed))
             active_turns.discard(session_name)
             switcher.invalidate(session_name)
-            await refresh_all()
+            dispatcher.submit("refresh", refresh_all)
         elif event_type == "turn.cancelled":
             handle = turn_progress.pop(key, None)
             if handle is not None:
                 await handle.error(str(payload.get("text") or view.strings.cancelled))
             active_turns.discard(session_name)
-            await refresh_all()
+            switcher.invalidate(session_name)
+            dispatcher.submit("refresh", refresh_all)
         elif event_type == "turn.error":
             handle = turn_progress.pop(key, None)
             detail = payload.get("detail") or payload.get("text") or view.strings.error
             if handle is not None:
                 await handle.error(str(detail))
             active_turns.discard(session_name)
-            await refresh_all()
+            switcher.invalidate(session_name)
+            dispatcher.submit("refresh", refresh_all)
 
         if session_name == displayed_session:
             sync_composer()
             page.update()
 
-    async def on_resync(event: Event) -> None:
-        """A gap/overflow: re-fetch state + history and reload the chrome."""
+    async def resync_effect() -> None:
+        """Authoritative resync: clear stale progress, reconcile, refresh."""
+        clear_turn_progress()
         await reconcile_and_resync(force=False, reset_composer=True)
         await refresh_all()
+
+    async def on_resync(event: Event) -> None:
+        """A gap/overflow: re-fetch state + history and reload the chrome."""
+        await resync_effect()
 
     def write_last_event_id(event_id: int) -> None:
         try:
@@ -981,6 +1312,8 @@ async def main(page: ft.Page) -> None:
         session=None,
         initial_last_event_id=client_state.last_event_id,
         on_event_id=persist_last_event_id,
+        effect_scheduler=dispatcher,
+        on_auth_error=handle_auth_failure,
     )
 
     host = ScreenHost(page, chat.control)
@@ -990,6 +1323,63 @@ async def main(page: ft.Page) -> None:
 
     def on_back() -> None:
         page.run_task(show_chat)
+
+    settings_screen: SettingsScreen
+
+    async def settings_save_url(raw_url: str) -> None:
+        """Persist a new API URL for the existing token (URL-only, no re-pair)."""
+        settings_screen.set_loading(True)
+        try:
+            await complete_onboarding(
+                raw_url=raw_url,
+                code=None,
+                runtime=resolved_runtime,
+                config_store=resolved_config_store,
+                token_store=token_store,
+            )
+        except Exception as exc:
+            settings_screen.set_error(onboarding_error_message(exc))
+            return
+        await restart_shell()
+
+    async def settings_repair(raw_url: str, code: str) -> None:
+        """Exchange a fresh pairing code (exchange-only) and rebuild the client."""
+        settings_screen.set_loading(True)
+        try:
+            await exchange_pairing_code(
+                raw_url=raw_url,
+                code=code,
+                runtime=resolved_runtime,
+                config_store=resolved_config_store,
+                token_store=token_store,
+            )
+        except Exception as exc:
+            settings_screen.set_error(onboarding_error_message(exc))
+            return
+        await restart_shell()
+
+    async def settings_disconnect() -> None:
+        """Clear token + config and return to onboarding."""
+        token_store.clear()
+        resolved_config_store.clear()
+        await restart_shell(force_onboarding=True)
+
+    settings_screen = build_settings_screen(
+        page,
+        runtime=resolved_runtime,
+        current_url=session.base_url,
+        client_id=session.credentials.client_id,
+        on_save_url=lambda raw_url: page.run_task(settings_save_url, raw_url),
+        on_repair=lambda raw_url, code: page.run_task(settings_repair, raw_url, code),
+        on_disconnect=lambda: page.run_task(settings_disconnect),
+        on_back=on_back,
+    )
+
+    async def open_settings() -> None:
+        on_dismiss()
+        settings_screen.set_state(session.base_url, session.credentials.client_id)
+        settings_screen.set_error(None)
+        await host.show(settings_screen.control)
 
     async def after_explorer_select() -> None:
         """Refresh for the new workdir, load its last session (or a new draft)."""
@@ -1039,6 +1429,13 @@ async def main(page: ft.Page) -> None:
 
     async def open_explorer() -> None:
         on_dismiss()
+        try:
+            await workdir_source.prime()
+        except GatewayError:
+            logger.warning(
+                "No se pudieron leer los roots del workdir",
+                extra={"event": "flet_roots_failed"},
+            )
         await presenter.open()
         await host.show(explorer_screen.control)
 
@@ -1083,11 +1480,15 @@ async def main(page: ft.Page) -> None:
     page.on_resize = on_resize
     page.update()
 
-    await refresh_all()
+    startup_state = await load_startup_state(
+        gateway, sidebar, status_strip, displayed_session
+    )
+    await apply_startup_state(startup_state)
 
     # The SSE pump is the ONLY turn transport: it survives disconnects (backoff,
     # Last-Event-ID) and never aborts a running turn (R-FLET-03/05).
     pump_task = asyncio.create_task(pump.run())
+    shell_tasks.append(pump_task)
 
     def on_page_disconnect(event: object = None) -> None:
         # A dropped websocket is a transport blip, NOT a turn abort (O9). The SSE
@@ -1104,7 +1505,9 @@ async def main(page: ft.Page) -> None:
         )
         pump_task.cancel()
         try:
-            asyncio.get_running_loop().create_task(session.http.aclose())
+            loop = asyncio.get_running_loop()
+            loop.create_task(dispatcher.close())
+            loop.create_task(session.http.aclose())
         except RuntimeError:
             logger.debug("Loop cerrado", extra={"event": "flet_close_no_loop"})
 
@@ -1113,29 +1516,34 @@ async def main(page: ft.Page) -> None:
         # from the server; a live turn survives and is simply re-mirrored.
         page.run_task(reconnect)
 
+    async def handle_foreground() -> None:
+        # Foreground (RESUME/SHOW/RESTART): wake the pump and reconnect from
+        # Last-Event-ID (the foreground equivalent of trigger_reconnect), then
+        # converge via one coalesced resync effect.
+        try:
+            await pump.resume()
+        except Exception:
+            logger.warning(
+                "No se pudo reanudar el SSE",
+                extra={"event": "flet_resume_failed"},
+                exc_info=True,
+            )
+        dispatcher.submit("resync", resync_effect)
+
     def on_app_lifecycle(event: ft.AppLifecycleStateChangeEvent) -> None:
-        # Android resume: reconnect SSE from Last-Event-ID so the server replays
-        # durable events (or emits resync) without aborting the running turn.
-        if event.state == ft.AppLifecycleState.RESUME:
-            page.run_task(pump.trigger_reconnect)
-        elif event.state in (
-            ft.AppLifecycleState.PAUSE,
-            ft.AppLifecycleState.HIDE,
-            ft.AppLifecycleState.DETACH,
-            ft.AppLifecycleState.INACTIVE,
-        ):
-            # The OS may kill a backgrounded app: flush the coalesced cursor.
+        # PAUSE/HIDE/DETACH/INACTIVE -> flush cursor + sleep SSE; RESUME/SHOW/
+        # RESTART -> foreground reconnect + resync. Unknown states are ignored.
+        action = lifecycle_action(event.state)
+        if action is LifecycleAction.PAUSE:
             cursor_writer.flush()
+            page.run_task(pump.pause)
+        elif action in (LifecycleAction.RESUME, LifecycleAction.RECONCILE):
+            page.run_task(handle_foreground)
 
     page.on_disconnect = on_page_disconnect
     page.on_close = on_page_close
     page.on_connect = on_page_connect
     page.on_app_lifecycle_state_change = on_app_lifecycle
-
-    # Startup reconciliation: mirror the server's turn state and render the real
-    # history instead of an empty/partial screen; recover pending permissions.
-    await reconcile_and_resync(force=False, reset_composer=True)
-    await recover_permissions()
 
 
 if __name__ == "__main__":

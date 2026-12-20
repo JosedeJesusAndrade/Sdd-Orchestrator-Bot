@@ -551,6 +551,42 @@ def test_cursor_coalescer_batches_burst_into_one_trailing_write() -> None:
     assert written == [3, 4]
 
 
+async def test_resync_is_submitted_to_the_effect_scheduler_when_present() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("resync", 6, payload={"reason": "overflow"}),
+                _event("turn.text", 7, payload={"text": "despues"}),
+            ]
+        ]
+    )
+    turns, on_turn = _collector()
+    resyncs, on_resync = _collector()
+    submitted: list[tuple[str, object]] = []
+
+    class _RecordingScheduler:
+        def submit(self, key: str, effect: object) -> None:
+            submitted.append((key, effect))
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        effect_scheduler=_RecordingScheduler(),
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert [key for key, _effect in submitted] == ["resync"]
+    assert resyncs == []  # deferred to the scheduler, not awaited in the pump
+    assert [event.event_id for event in turns] == [7]
+
+
 def test_cursor_coalescer_flush_writes_pending_and_cancels_trailing_timer() -> None:
     written: list[int] = []
     scheduler = _FakeScheduler()

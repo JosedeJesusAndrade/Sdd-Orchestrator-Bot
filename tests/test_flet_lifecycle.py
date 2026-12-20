@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from flet_app.main import ClientSession, client_msg_id_for_send, prepare_client
+from flet_app.runtime import FletAppRuntime
 from gateway.auth import LocalClientStateStore, LocalTokenStore
 from gateway.errors import GatewayTransportError
 
@@ -40,7 +41,12 @@ async def _prepare(
 ) -> tuple[ClientSession, LocalTokenStore]:
     store = LocalTokenStore(tmp_path / "data" / "flet_client.json")
     http = httpx.AsyncClient(transport=_transport(seen), base_url="http://test")
-    session = await prepare_client(base_url="http://test", store=store, http=http)
+    session = await prepare_client(
+        base_url="http://test",
+        store=store,
+        http=http,
+        runtime=FletAppRuntime.WORKSHOP,
+    )
     return session, store
 
 
@@ -71,7 +77,12 @@ async def test_second_launch_reuses_the_token(tmp_path: Path) -> None:
 
     second_seen: list[tuple[str, str]] = []
     http = httpx.AsyncClient(transport=_transport(second_seen), base_url="http://test")
-    second = await prepare_client(base_url="http://test", store=store, http=http)
+    second = await prepare_client(
+        base_url="http://test",
+        store=store,
+        http=http,
+        runtime=FletAppRuntime.WORKSHOP,
+    )
 
     assert second.credentials.token == "tok-1"
     # No re-pairing: only the (idempotent) migration runs on the next launch.
@@ -87,7 +98,12 @@ async def test_unreachable_api_raises_a_transport_error(tmp_path: Path) -> None:
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
 
     with pytest.raises(GatewayTransportError):
-        await prepare_client(base_url="http://test", store=store, http=http)
+        await prepare_client(
+            base_url="http://test",
+            store=store,
+            http=http,
+            runtime=FletAppRuntime.WORKSHOP,
+        )
     await http.aclose()
 
 def test_retry_after_transport_failure_reuses_the_same_client_msg_id(

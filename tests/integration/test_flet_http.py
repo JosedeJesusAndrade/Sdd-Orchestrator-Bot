@@ -300,6 +300,7 @@ async def test_events_parses_frames_and_sends_last_event_id() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["last_event_id"] = request.headers.get("Last-Event-ID")
         seen["session"] = request.url.params.get("session")
+        seen["accept"] = request.headers.get("Accept")
         return httpx.Response(
             200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
         )
@@ -318,6 +319,7 @@ async def test_events_parses_frames_and_sends_last_event_id() -> None:
     assert events[2].payload == {"comment": "hb 2"}
     assert seen["last_event_id"] == "5"
     assert seen["session"] == "chat-1"
+    assert seen["accept"] == "text/event-stream"
 
 
 async def test_events_propagates_heartbeat_frames_between_payload_events() -> None:

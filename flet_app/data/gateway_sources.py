@@ -19,6 +19,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from flet_app.data.sidebar_snapshot import SidebarSnapshotCache
 from gateway import dto
 from gateway.client import GatewayClient
 from gateway.errors import GatewayError, GatewayForbiddenError, GatewayNotFoundError
@@ -189,42 +190,66 @@ def _sidebar_session(name: dto.ConversationSummaryOut, handle: str) -> SessionIn
 
 
 class GatewayConversationsSource:
-    """``ConversationsPort`` + ``SessionWriterPort`` over the gateway."""
+    """``ConversationsPort`` + ``SessionWriterPort`` over the gateway.
 
-    def __init__(self, gateway: GatewayClient) -> None:
+    Conversations are derived from the SAME fused ``/v1/sidebar`` snapshot as
+    the session state/workdir sources (no ``/v1/conversations`` call). Mutating
+    calls invalidate the shared cache so the next read sees server truth.
+    """
+
+    def __init__(
+        self, gateway: GatewayClient, *, cache: SidebarSnapshotCache | None = None
+    ) -> None:
         self._gateway = gateway
+        self._cache = cache if cache is not None else SidebarSnapshotCache(gateway)
+
+    def invalidate_cache(self) -> None:
+        """Drop the shared sidebar snapshot memo."""
+        self._cache.invalidate()
 
     async def list_conversations(
         self, key: ConversationKey
     ) -> list[ConversationSummary]:
-        rows = await self._gateway.conversations(limit=_MAX_LIST)
+        snapshot = await self._cache.get()
+        rows = list(snapshot.sessions)[:_MAX_LIST]
         return [_summary(row) for row in rows]
 
     async def open(self, key: ConversationKey, target: str, title: str) -> str:
         response = await self._gateway.open_conversation(target, title)
+        self._cache.invalidate()
         return response.name
 
     async def new_chat(self, key: ConversationKey) -> SessionInfo:
-        return _session_info(await self._gateway.new_conversation())
+        info = await self._gateway.new_conversation()
+        self._cache.invalidate()
+        return _session_info(info)
 
     async def rename(
         self, key: ConversationKey, real_id: str, title: str
     ) -> SessionInfo | None:
         renamed = await self._gateway.rename_conversation(real_id, title)
+        self._cache.invalidate()
         return None if renamed is None else _session_info(renamed)
 
 
 class GatewaySessionStateSource:
     """``SessionStatePort`` derived from the fused ``/v1/sidebar`` snapshot."""
 
-    def __init__(self, gateway: GatewayClient) -> None:
+    def __init__(
+        self, gateway: GatewayClient, *, cache: SidebarSnapshotCache | None = None
+    ) -> None:
         self._gateway = gateway
+        self._cache = cache if cache is not None else SidebarSnapshotCache(gateway)
+
+    def invalidate_cache(self) -> None:
+        """Drop the shared sidebar snapshot memo."""
+        self._cache.invalidate()
 
     async def get_model(self, key: ConversationKey) -> str:
-        return (await self._gateway.sidebar()).model
+        return (await self._cache.get()).model
 
     async def list_sessions(self, key: ConversationKey) -> list[SessionInfo]:
-        snapshot = await self._gateway.sidebar()
+        snapshot = await self._cache.get()
         sessions: list[SessionInfo] = []
         for row in snapshot.sessions:
             handle = row.name or row.adopted_name
@@ -234,7 +259,7 @@ class GatewaySessionStateSource:
         return sessions
 
     async def get_active_session(self, key: ConversationKey) -> SessionInfo | None:
-        snapshot = await self._gateway.sidebar()
+        snapshot = await self._cache.get()
         for row in snapshot.sessions:
             handle = row.name or row.adopted_name
             active = row.is_active or (
@@ -248,11 +273,18 @@ class GatewaySessionStateSource:
 class GatewayWorkdirSummarySource:
     """``WorkdirPort`` over ``/v1/sidebar`` (the effective workdir)."""
 
-    def __init__(self, gateway: GatewayClient) -> None:
+    def __init__(
+        self, gateway: GatewayClient, *, cache: SidebarSnapshotCache | None = None
+    ) -> None:
         self._gateway = gateway
+        self._cache = cache if cache is not None else SidebarSnapshotCache(gateway)
+
+    def invalidate_cache(self) -> None:
+        """Drop the shared sidebar snapshot memo."""
+        self._cache.invalidate()
 
     async def resolve(self, key: ConversationKey) -> WorkdirResolution:
-        snapshot = await self._gateway.sidebar()
+        snapshot = await self._cache.get()
         return WorkdirResolution(
             path=Path(snapshot.workdir), source=WorkdirSource.SETTING, mismatch=False
         )

@@ -31,10 +31,12 @@ _DATA_MODULES = (
     "flet_app.data",
     "flet_app.data.state",
     "flet_app.data.sidebar",
+    "flet_app.data.sidebar_snapshot",
     "flet_app.data.session_switch",
     "flet_app.data.status_strip",
     "flet_app.data.model_selector",
     "flet_app.data.explorer",
+    "flet_app.data.effects",
     "flet_app.data.event_pump",
     "flet_app.data.gateway_sources",
 )
@@ -44,12 +46,14 @@ def test_data_package_exists() -> None:
     assert (_DATA_DIR / "__init__.py").is_file()
     assert sorted(path.name for path in _DATA_DIR.glob("*.py")) == [
         "__init__.py",
+        "effects.py",
         "event_pump.py",
         "explorer.py",
         "gateway_sources.py",
         "model_selector.py",
         "session_switch.py",
         "sidebar.py",
+        "sidebar_snapshot.py",
         "state.py",
         "status_strip.py",
     ]

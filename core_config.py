@@ -15,6 +15,7 @@ import logging
 import logging.handlers
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -24,6 +25,50 @@ BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 load_dotenv(ENV_PATH)
 
+#: Packaged Flet storage directories (writable on Android, absent in dev).
+FLET_APP_STORAGE_CACHE_ENV = "FLET_APP_STORAGE_CACHE"
+FLET_APP_STORAGE_TEMP_ENV = "FLET_APP_STORAGE_TEMP"
+FLET_APP_STORAGE_DATA_ENV = "FLET_APP_STORAGE_DATA"
+
+
+def _storage_dir(source: Mapping[str, str], name: str) -> Path | None:
+    raw = source.get(name)
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    return Path(text)
+
+
+def resolve_log_file(env: Mapping[str, str] | None = None) -> Path:
+    """Resolve the log file without any I/O (storage-safe for packaged apps).
+
+    Precedence: explicit ``BOT_LOG_FILE`` > ``FLET_APP_STORAGE_CACHE`` >
+    ``FLET_APP_STORAGE_TEMP`` > the module directory (dev fallback).
+    """
+    source = os.environ if env is None else env
+    override = source.get("BOT_LOG_FILE")
+    if isinstance(override, str) and override.strip():
+        return Path(override.strip())
+    cache = _storage_dir(source, FLET_APP_STORAGE_CACHE_ENV)
+    if cache is not None:
+        return cache / "bot.log"
+    temp = _storage_dir(source, FLET_APP_STORAGE_TEMP_ENV)
+    if temp is not None:
+        return temp / "bot.log"
+    return BASE_DIR / "bot.log"
+
+
+def resolve_session_db(env: Mapping[str, str] | None = None) -> Path:
+    """Resolve the sessions JSON path (writable storage or module fallback)."""
+    source = os.environ if env is None else env
+    data = _storage_dir(source, FLET_APP_STORAGE_DATA_ENV)
+    if data is not None:
+        return data / "sessions.json"
+    return BASE_DIR / "sessions.json"
+
+
 # ─── Logging ───
 # IMPORTANT: importing this module has ZERO logging side effects. The
 # `opencode_bot` logger is created unconfigured on purpose; `setup_logger()`
@@ -32,10 +77,8 @@ load_dotenv(ENV_PATH)
 # to logging.lastResort (stderr) — they are NEVER written to bot.log just
 # because some script imported the library. tests/conftest.py also calls it
 # (with BOT_LOG_FILE redirected to a temp path) as belt-and-suspenders.
-LOG_DIR = Path(__file__).resolve().parent
-# Env override (BOT_LOG_FILE) lets tests/ETC redirect the log elsewhere;
-# the default stays the production bot.log.
-LOG_FILE = Path(os.getenv("BOT_LOG_FILE", LOG_DIR / "bot.log"))
+LOG_FILE = resolve_log_file()
+LOG_DIR = LOG_FILE.parent
 START_TIME = None  # set at startup
 
 # Swallowed-exception logging verbosity — THE one knob controlling every
@@ -64,13 +107,17 @@ logger = logging.getLogger("opencode_bot")
 _logger_configured = False
 
 
-def setup_logger() -> logging.Logger:
+def setup_logger(log_file: Path | str | None = None) -> logging.Logger:
     """Configure rotating file + console logger with structured key=value format.
 
     Idempotent: the entry points call it once, tests/conftest.py calls it once,
     and a second call must not duplicate handlers (and must not re-open the
     log file). This function is the ONLY place that attaches the production
     file handler; importing this module never does.
+
+    Storage-safe (R-STO-01): when the file handler cannot be opened (read-only
+    bundle, missing parent, permission error) the logger degrades to console
+    only instead of crashing. The console handler is ALWAYS attached.
 
     Why two different handlers?
       - Console: minimal prefix (timestamp + level + message). Interactive
@@ -109,18 +156,31 @@ def setup_logger() -> logging.Logger:
     logger.addHandler(console_handler)
 
     # ── File handler (with request_id for forensic correlation) ──
-    file_handler = logging.handlers.RotatingFileHandler(
-        LOG_FILE, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.addFilter(RequestIdFilter())
-    file_fmt = make_formatter(
-        fmt,
-        "%(asctime)s [%(levelname)s] [req=%(request_id)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    file_handler.setFormatter(file_fmt)
-    logger.addHandler(file_handler)
+    target = LOG_FILE if log_file is None else Path(log_file)
+    file_handler: logging.handlers.RotatingFileHandler | None = None
+    try:
+        file_handler = logging.handlers.RotatingFileHandler(
+            target, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+    except OSError:
+        logger.warning(
+            "No se pudo abrir el archivo de log %s; usando solo consola.",
+            target,
+            extra={
+                "event": "log_file_handler_failed",
+                "log_file": str(target),
+            },
+        )
+    if file_handler is not None:
+        file_handler.setLevel(logging.DEBUG)
+        file_handler.addFilter(RequestIdFilter())
+        file_fmt = make_formatter(
+            fmt,
+            "%(asctime)s [%(levelname)s] [req=%(request_id)s] %(name)s: %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        file_handler.setFormatter(file_fmt)
+        logger.addHandler(file_handler)
 
     # One-knob switch for swallowed-exception logging (see SWALLOWED_LOG_LEVEL).
     # Children (`opencode_bot.swallowed.<module>`) inherit this level.
@@ -238,7 +298,7 @@ def resolve_model(alias_or_full: str) -> str:
 
 
 # ─── Sessions ───
-SESSION_DB = Path(__file__).resolve().parent / "sessions.json"
+SESSION_DB = resolve_session_db()
 SESSIONS_PATH = SESSION_DB  # alias for SessionStore
 
 # ── Constants  ──────────────────────────────────────

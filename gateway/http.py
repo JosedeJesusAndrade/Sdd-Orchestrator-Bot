@@ -362,6 +362,7 @@ class HttpGateway:
         self, session: str | None, last_event_id: int | None
     ) -> AsyncIterator[Event]:
         headers = self._auth_headers()
+        headers["Accept"] = "text/event-stream"
         if last_event_id is not None:
             headers["Last-Event-ID"] = str(last_event_id)
         params = _drop_none({"session": session}) or None
