@@ -12,11 +12,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from frontends.telegram.message_sender import MessageSenderPort
 from frontends.telegram.strings import TELEGRAM_STRINGS
+from telegram_config import (
+    TELEGRAM_MAX_MESSAGE_LENGTH,
+    TELEGRAM_STREAM_EDIT_INTERVAL_S,
+    normalize_telegram_stream_edit_interval_s,
+)
 from utils.logging import get_module_logger, log_exception
 
 if TYPE_CHECKING:
@@ -26,6 +33,8 @@ if TYPE_CHECKING:
 logger = get_module_logger(__name__)
 
 TELEGRAM_SOURCE_LABEL = "\U0001f4f1 Telegram"
+
+Sleeper = Callable[[float], Awaitable[None]]
 
 
 class _NoopProgress:
@@ -64,6 +73,11 @@ class _TurnState:
     last_progress: str | None = None
     pending_progress: str | None = None
     progress_task: asyncio.Task[None] | None = None
+    delta_text: str = ""
+    last_delta_seq: int = 0
+    last_edit_at: float | None = None
+    last_delta_edit: str | None = None
+    delta_task: asyncio.Task[None] | None = None
 
 
 class TelegramTurnRenderer:
@@ -72,9 +86,26 @@ class TelegramTurnRenderer:
     source_label = TELEGRAM_SOURCE_LABEL
     strings = TELEGRAM_STRINGS
 
-    def __init__(self, sender: MessageSenderPort, chat_id: int) -> None:
+    def __init__(
+        self,
+        sender: MessageSenderPort,
+        chat_id: int,
+        *,
+        delta_edit_interval: float | None = None,
+        max_preview_length: int = TELEGRAM_MAX_MESSAGE_LENGTH,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Sleeper = asyncio.sleep,
+    ) -> None:
         self._sender = sender
         self._chat_id = chat_id
+        self._delta_edit_interval = (
+            TELEGRAM_STREAM_EDIT_INTERVAL_S
+            if delta_edit_interval is None
+            else normalize_telegram_stream_edit_interval_s(str(delta_edit_interval))
+        )
+        self._max_preview_length = max_preview_length
+        self._clock = clock
+        self._sleep = sleep
         self._turns: dict[tuple[str, str], _TurnState] = {}
         self._reconciled_messages: set[str] = set()
 
@@ -82,6 +113,8 @@ class TelegramTurnRenderer:
         event_type = event.type
         if event_type == "turn.started":
             await self._on_started(event)
+        elif event_type == "turn.delta":
+            await self._on_delta(event)
         elif event_type == "turn.progress":
             await self._on_progress(event)
         elif event_type == "turn.text":
@@ -241,10 +274,109 @@ class TelegramTurnRenderer:
                 )
             turn_state.last_progress = text
 
+    async def _on_delta(self, event: Event) -> None:
+        _key, turn_state = self._state_for(event)
+        if turn_state.terminal:
+            return
+        payload = event.payload
+        if payload.get("kind") != "text":
+            return
+        delta = payload.get("delta")
+        if not isinstance(delta, str) or not delta:
+            return
+        seq = payload.get("seq")
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            if seq <= turn_state.last_delta_seq:
+                return
+            if seq > turn_state.last_delta_seq + 1:
+                logger.warning(
+                    "Telegram delta sequence gap",
+                    extra={
+                        "event": "telegram_delta_seq_gap",
+                        "chat_id": self._chat_id,
+                        "expected_seq": turn_state.last_delta_seq + 1,
+                        "received_seq": seq,
+                    },
+                )
+            turn_state.last_delta_seq = seq
+        turn_state.delta_text += delta
+        await self._open_placeholder(turn_state)
+        if turn_state.message_id is None:
+            return
+        if self._schedule_delta_flush(turn_state):
+            await self._edit_delta_preview(turn_state)
+
+    def _schedule_delta_flush(self, turn_state: _TurnState) -> bool:
+        task = turn_state.delta_task
+        if task is not None and not task.done():
+            return False
+        if turn_state.last_delta_edit == turn_state.delta_text:
+            return False
+        now = self._clock()
+        if (
+            turn_state.last_edit_at is None
+            or now - turn_state.last_edit_at >= self._delta_edit_interval
+        ):
+            # First edit (or interval elapsed): apply in place right away.
+            if turn_state.message_id is not None:
+                turn_state.last_edit_at = now
+                return True
+            return False
+        turn_state.delta_task = asyncio.create_task(self._flush_delta(turn_state))
+        return False
+
+    async def _flush_delta(self, turn_state: _TurnState) -> None:
+        while not turn_state.terminal:
+            if turn_state.last_delta_edit == turn_state.delta_text:
+                return
+            last = turn_state.last_edit_at
+            if last is not None:
+                remaining = self._delta_edit_interval - (self._clock() - last)
+                if remaining > 0:
+                    await self._sleep(remaining)
+                    if turn_state.terminal:
+                        return
+            snapshot = turn_state.delta_text
+            if snapshot == turn_state.last_delta_edit:
+                return
+            await self._edit_delta_preview(turn_state)
+
+    async def _edit_delta_preview(self, turn_state: _TurnState) -> None:
+        if turn_state.terminal or turn_state.message_id is None:
+            return
+        snapshot = turn_state.delta_text
+        preview = snapshot[: self._max_preview_length]
+        try:
+            await self._sender.edit_message(
+                self._chat_id, turn_state.message_id, preview
+            )
+        except Exception as exc:
+            logger.warning(
+                "Telegram delta edit failed",
+                extra={
+                    "event": "telegram_delta_edit_failed",
+                    "chat_id": self._chat_id,
+                    "error_type": type(exc).__name__,
+                },
+            )
+        turn_state.last_delta_edit = snapshot
+        turn_state.last_edit_at = self._clock()
+
+    async def _cancel_delta_task(self, turn_state: _TurnState) -> None:
+        task = turn_state.delta_task
+        turn_state.delta_task = None
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+
     async def _on_text(self, event: Event) -> None:
         _key, turn_state = self._state_for(event)
         if turn_state.terminal:
             return
+        await self._cancel_delta_task(turn_state)
         text = event.payload.get("text")
         if isinstance(text, str) and text:
             await self._deliver_text(text)
@@ -265,6 +397,7 @@ class TelegramTurnRenderer:
         if turn_state.terminal:
             return
         turn_state.terminal = True
+        await self._cancel_delta_task(turn_state)
         task = turn_state.progress_task
         if task is not None:
             with contextlib.suppress(Exception):

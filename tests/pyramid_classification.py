@@ -57,12 +57,17 @@ from __future__ import annotations
 # flush, SSE delta live/replay/backpressure, config knob): +17 unit,
 # +6 component: unit=1043, component=470, integration=475, architecture=44,
 # static=50, e2e=4 (B=1982, G=94, E=4, T=2086).
+# Plus g3 F6 clients (Flet/APK stream render/throttle/final, APK storage/
+# lifecycle/retry, Telegram delta throttle/non-destructive edits/>4000/final,
+# client streaming HTTP integration, knob/env tests): unit=1058,
+# component=493, integration=478, architecture=44, static=51, e2e=4
+# (B=2029, G=95, E=4, T=2128).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1043,
-    'component': 470,
-    'integration': 475,
+    'unit': 1058,
+    'component': 493,
+    'integration': 478,
     'architecture': 44,
-    'static': 50,
+    'static': 51,
     'e2e': 4,
 }
 
@@ -194,6 +199,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_engine_capacity.py': 'unit',
     'tests/test_env_example.py': 'static',
     'tests/test_explorer_screen.py': 'component',
+    'tests/test_flet_apk_storage.py': 'component',
     'tests/test_flet_data_boundary.py': 'architecture',
     'tests/test_flet_data_controllers.py': 'component',
     'tests/test_flet_disconnect_ast.py': 'static',
@@ -203,6 +209,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_flet_lifecycle.py': 'integration',
     'tests/test_flet_permission_presenter.py': 'component',
     'tests/test_flet_render.py': 'component',
+    'tests/test_flet_stream_render.py': 'component',
     'tests/test_flet_uses_submit.py': 'static',
     'tests/test_flet_workdir_wiring.py': 'static',
     'tests/test_footer_profile.py': 'component',

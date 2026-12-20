@@ -555,3 +555,30 @@ def _ns(**kwargs: Any) -> Any:
     from types import SimpleNamespace
 
     return SimpleNamespace(**kwargs)
+
+async def test_turn_delta_is_forwarded_to_the_turn_handler() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("hello", 1, turn_id=None),
+                _event(
+                    "turn.delta",
+                    2,
+                    payload={"turn_id": "t_1", "seq": 1, "delta": "Hola ", "kind": "text"},
+                ),
+                _event("turn.text", 3, payload={"text": "Hola"}),
+                _event("turn.completed", 4),
+            ]
+        ]
+    )
+    turns: list[Event] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+
+    pump = TelegramEventPump(cast(GatewayClient, gateway), chat_id=111, on_turn=on_turn)
+
+    await pump.run(max_cycles=1)
+
+    assert [event.type for event in turns] == ["turn.delta", "turn.text", "turn.completed"]
+    assert turns[0].payload == {"turn_id": "t_1", "seq": 1, "delta": "Hola ", "kind": "text"}

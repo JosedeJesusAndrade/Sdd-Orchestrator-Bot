@@ -19,7 +19,18 @@ from typing import NoReturn
 
 from dotenv import load_dotenv
 
-from core_config import BASE_DIR, logger
+from core_config import (
+    BASE_DIR as BASE_DIR,
+)
+from core_config import (
+    TELEGRAM_STREAM_EDIT_INTERVAL_S as TELEGRAM_STREAM_EDIT_INTERVAL_S,
+)
+from core_config import (
+    logger as logger,
+)
+from core_config import (
+    normalize_telegram_stream_edit_interval_s as normalize_telegram_stream_edit_interval_s,
+)
 
 # Ensure .env is loaded even if this module is imported before core_config's
 # load_dotenv ran (idempotent; existing process env always wins).

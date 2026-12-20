@@ -19,9 +19,10 @@ backoff helper and stdlib, so it is headless-testable.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any
 
 from gateway.client import Event, GatewayClient
@@ -33,6 +34,19 @@ TurnHandler = Callable[[Event], Awaitable[None]]
 PayloadHandler = Callable[[Mapping[str, Any]], Awaitable[None]]
 ResyncHandler = Callable[[Event], Awaitable[None]]
 Sleeper = Callable[[float], Awaitable[None]]
+EventIdHandler = Callable[[int], None]
+
+
+async def _next_event(iterator: AsyncIterator[Event]) -> Event:
+    return await iterator.__anext__()
+
+
+async def _close_iterator(iterator: AsyncIterator[Event]) -> None:
+    close = getattr(iterator, "aclose", None)
+    if close is None:
+        return
+    with contextlib.suppress(Exception):
+        await close()
 
 
 class FletEventPump:
@@ -47,6 +61,8 @@ class FletEventPump:
         on_permission_resolved: PayloadHandler,
         on_resync: ResyncHandler,
         session: str | None = None,
+        initial_last_event_id: int | None = None,
+        on_event_id: EventIdHandler | None = None,
         base_delay: float = 0.5,
         max_delay: float = 30.0,
         jitter: float = 0.5,
@@ -59,13 +75,15 @@ class FletEventPump:
         self._on_permission_resolved = on_permission_resolved
         self._on_resync = on_resync
         self._session = session
+        self._on_event_id = on_event_id
         self._base_delay = base_delay
         self._max_delay = max_delay
         self._jitter = jitter
         self._sleep = sleep
         self._rand = rand
-        self._last_event_id: int | None = None
+        self._last_event_id: int | None = initial_last_event_id
         self._reconnects = 0
+        self._reconnect_requested = asyncio.Event()
 
     @property
     def last_event_id(self) -> int | None:
@@ -77,18 +95,23 @@ class FletEventPump:
         """Number of reconnection cycles performed (diagnostics/tests)."""
         return self._reconnects
 
+    async def trigger_reconnect(self) -> None:
+        """Drop the current stream and resume from ``Last-Event-ID``.
+
+        Used on device resume/network change (APK lifecycle): the running loop
+        reconnects immediately without aborting the in-flight turn, so the
+        server can replay durable events or emit ``resync`` when expired.
+        """
+        self._reconnect_requested.set()
+
     async def run(self, *, max_cycles: int | None = None) -> None:
         """Consume the stream forever (or ``max_cycles`` connections for tests)."""
         cycles = 0
         while max_cycles is None or cycles < max_cycles:
             cycles += 1
+            self._reconnect_requested.clear()
             try:
-                async for event in self._gateway.events(
-                    session=self._session, last_event_id=self._last_event_id
-                ):
-                    if not self._track(event):
-                        continue
-                    await self._dispatch(event)
+                await self._consume_connection()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -97,6 +120,18 @@ class FletEventPump:
 
             if max_cycles is not None and cycles >= max_cycles:
                 return
+
+            if self._reconnect_requested.is_set():
+                self._reconnect_requested.clear()
+                self._reconnects += 1
+                logger.info(
+                    "SSE reconnect requested; resuming",
+                    extra={
+                        "event": "flet_sse_reconnect_requested",
+                        "last_event_id": self._last_event_id,
+                    },
+                )
+                continue
 
             delay = backoff_delay(
                 self._reconnects,
@@ -107,6 +142,49 @@ class FletEventPump:
             )
             self._reconnects += 1
             await self._sleep(delay)
+
+    async def _consume_connection(self) -> None:
+        iterator = self._gateway.events(
+            session=self._session, last_event_id=self._last_event_id
+        ).__aiter__()
+        reconnect_task = asyncio.create_task(self._reconnect_requested.wait())
+        next_task: asyncio.Task[Event] | None = None
+        try:
+            while True:
+                next_task = asyncio.create_task(_next_event(iterator))
+                done, _pending = await asyncio.wait(
+                    {next_task, reconnect_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if reconnect_task in done:
+                    if next_task in done and not next_task.cancelled():
+                        with contextlib.suppress(StopAsyncIteration):
+                            event = next_task.result()
+                            if self._track(event):
+                                await self._dispatch(event)
+                    else:
+                        next_task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await next_task
+                    next_task = None
+                    return
+                try:
+                    event = next_task.result()
+                except StopAsyncIteration:
+                    return
+                next_task = None
+                if not self._track(event):
+                    continue
+                await self._dispatch(event)
+        finally:
+            reconnect_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reconnect_task
+            if next_task is not None and not next_task.done():
+                next_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await next_task
+            await _close_iterator(iterator)
 
     def _track(self, event: Event) -> bool:
         # ``hello``/``resync`` are per-connection control frames, not resumable
@@ -121,6 +199,11 @@ class FletEventPump:
         if self._last_event_id is not None and event_id <= self._last_event_id:
             return False
         self._last_event_id = event_id
+        if self._on_event_id is not None:
+            try:
+                self._on_event_id(event_id)
+            except Exception:
+                logger.warning("SSE cursor callback failed", exc_info=True)
         return True
 
     async def _dispatch(self, event: Event) -> None:

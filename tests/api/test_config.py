@@ -118,6 +118,28 @@ def test_stream_delta_flush_ms_invalid_falls_back_and_warns(
     assert len(_warn_events(caplog)) == 4
 
 
+def test_client_stream_knobs_defaults_and_valid_values() -> None:
+    assert core_config.FLET_STREAM_MAX_FPS == 20
+    assert core_config.TELEGRAM_STREAM_EDIT_INTERVAL_S == 1.0
+    assert core_config.normalize_flet_stream_max_fps(None) == 20
+    assert core_config.normalize_flet_stream_max_fps("1") == 1
+    assert core_config.normalize_flet_stream_max_fps("60") == 60
+    assert core_config.normalize_telegram_stream_edit_interval_s(None) == 1.0
+    assert core_config.normalize_telegram_stream_edit_interval_s("0.05") == 0.05
+    assert core_config.normalize_telegram_stream_edit_interval_s("30") == 30.0
+
+
+def test_client_stream_knobs_invalid_fall_back_and_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        for raw in ("0", "61", "x", ""):
+            assert core_config.normalize_flet_stream_max_fps(raw) == 20
+        for raw in ("0", "0.01", "31", "x", ""):
+            assert core_config.normalize_telegram_stream_edit_interval_s(raw) == 1.0
+    assert len(_warn_events(caplog)) == 9
+
+
 def test_max_concurrent_turns_valid_range_is_accepted() -> None:
     # 1..8 are valid; unset (None) keeps the default silently.
     assert core_config.normalize_max_concurrent_turns("1") == 1

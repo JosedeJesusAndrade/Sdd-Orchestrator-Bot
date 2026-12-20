@@ -69,7 +69,7 @@ from flet_app.data.session_switch import SessionSwitcher, SwitchResult  # noqa: 
 from flet_app.data.sidebar import SidebarController, last_session_name  # noqa: E402
 from flet_app.data.status_strip import StatusStripController  # noqa: E402
 from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
-from flet_app.flet_chat_view import render_history  # noqa: E402
+from flet_app.flet_chat_view import FletProgressHandle, render_history  # noqa: E402
 from flet_app.flet_permission_presenter import (  # noqa: E402
     FletPermissionPresenter,
     decision_from_event,
@@ -87,10 +87,13 @@ from flet_app.session_views import (  # noqa: E402
 from flet_app.ui_strings import TOAST_COMING_SOON  # noqa: E402
 from gateway.auth import (  # noqa: E402
     ClientCredentials,
+    LocalClientStateStore,
     LocalTokenStore,
     credentials_provider,
+    resolve_client_state_path,
+    resolve_token_path,
 )
-from gateway.client import Event, GatewayClient, ProgressHandle  # noqa: E402
+from gateway.client import Event, GatewayClient  # noqa: E402
 from gateway.errors import GatewayConflictError, GatewayError  # noqa: E402
 from gateway.http import HttpGateway  # noqa: E402
 from gateway.pairing import PairingClient  # noqa: E402
@@ -149,7 +152,11 @@ async def prepare_client(
     transport); otherwise a real ``httpx.AsyncClient`` is created and returned so
     the caller can close it when the app exits.
     """
-    token_store = store if store is not None else LocalTokenStore()
+    token_store = (
+        store
+        if store is not None
+        else LocalTokenStore(resolve_token_path())
+    )
     client = http if http is not None else httpx.AsyncClient(base_url=base_url, timeout=HTTP_TIMEOUT)
 
     credentials = token_store.load()
@@ -162,6 +169,30 @@ async def prepare_client(
     # Idempotent on the server: a no-op once the target bucket is non-empty.
     await gateway.migrate_identity(source)
     return ClientSession(gateway=gateway, http=client, credentials=credentials)
+
+
+def client_msg_id_for_send(
+    state_store: LocalClientStateStore,
+    *,
+    text: str,
+    session: str,
+) -> str:
+    """Return a stable idempotency key for one logical send (R-APK-02).
+
+    A retry of the same text/session after a transport failure reuses the
+    pending ``client_msg_id`` so the server returns the same turn instead of
+    creating a duplicate. Editing the text starts a new logical send.
+    """
+    state = state_store.load()
+    if (
+        state.pending_client_msg_id
+        and state.pending_text == text
+        and state.pending_session in (None, session)
+    ):
+        return state.pending_client_msg_id
+    client_msg_id = uuid.uuid4().hex
+    state_store.save_pending_send(client_msg_id, text, session)
+    return client_msg_id
 
 
 # ── Pure UI orchestration (kept module-level and headless-testable) ─────
@@ -453,7 +484,10 @@ async def main(page: ft.Page) -> None:
     #: First-occurrence workdir warning state, keyed by the displayed session.
     workdir_notice = WorkdirPeerNoticeState()
     #: Progress handle per (session, turn), created from ``turn.started``.
-    turn_progress: dict[tuple[str, str], ProgressHandle] = {}
+    turn_progress: dict[tuple[str, str], FletProgressHandle] = {}
+    #: Optional resume cursor + pending idempotency key in writable storage.
+    state_store = LocalClientStateStore(resolve_client_state_path())
+    client_state = state_store.load()
 
     def show_snackbar(message: str) -> None:
         page.show_dialog(
@@ -626,8 +660,10 @@ async def main(page: ft.Page) -> None:
         # re-attribute the send (R-TURN-01) nor retarget the render.
         session_name = displayed_session
         view = registry.view_for(session_name)
-        #: Idempotency key: a retry with the SAME id returns the same turn.
-        client_msg_id = uuid.uuid4().hex
+        #: Idempotency key: a transport retry reuses the pending id (R-APK-02).
+        client_msg_id = client_msg_id_for_send(
+            state_store, text=text, session=session_name
+        )
         try:
             # Clear the composer and show the user bubble BEFORE the turn so the
             # assistant placeholder (from ``turn.started``) lands below it.
@@ -669,6 +705,7 @@ async def main(page: ft.Page) -> None:
 
             if result is not None:
                 # Accepted: the turn is owned by the SERVER and rendered by SSE.
+                state_store.clear_pending_send()
                 active_turns.add(session_name)
                 switcher.invalidate(session_name)
         finally:
@@ -856,6 +893,19 @@ async def main(page: ft.Page) -> None:
         if event_type == "turn.started":
             active_turns.add(session_name)
             turn_progress[key] = await view.start_progress()
+        elif event_type == "turn.delta":
+            if payload.get("kind") != "text":
+                return
+            delta = payload.get("delta")
+            if not isinstance(delta, str) or not delta:
+                return
+            handle = turn_progress.get(key)
+            if handle is None:
+                handle = await view.start_progress()
+                turn_progress[key] = handle
+            await handle.delta(delta)
+            # The throttle owns ``page.update()`` for streamed deltas.
+            return
         elif event_type == "turn.progress":
             handle = turn_progress.get(key)
             if handle is None:
@@ -865,7 +915,11 @@ async def main(page: ft.Page) -> None:
         elif event_type == "turn.text":
             text = str(payload.get("text") or "")
             if text:
-                await view.send(text)
+                handle = turn_progress.get(key)
+                if handle is not None and handle.streaming:
+                    await handle.show_final(text)
+                else:
+                    await view.send(text)
         elif event_type == "turn.completed":
             handle = turn_progress.pop(key, None)
             if handle is not None:
@@ -896,6 +950,16 @@ async def main(page: ft.Page) -> None:
         await reconcile_and_resync(force=False, reset_composer=True)
         await refresh_all()
 
+    def persist_last_event_id(event_id: int) -> None:
+        try:
+            state_store.set_last_event_id(event_id)
+        except OSError:
+            logger.warning(
+                "No se pudo persistir Last-Event-ID",
+                extra={"event": "flet_cursor_persist_failed"},
+                exc_info=True,
+            )
+
     pump = FletEventPump(
         gateway,
         on_turn=on_turn,
@@ -903,6 +967,8 @@ async def main(page: ft.Page) -> None:
         on_permission_resolved=on_permission_resolved,
         on_resync=on_resync,
         session=None,
+        initial_last_event_id=client_state.last_event_id,
+        on_event_id=persist_last_event_id,
     )
 
     host = ScreenHost(page, chat.control)
@@ -1034,9 +1100,16 @@ async def main(page: ft.Page) -> None:
         # from the server; a live turn survives and is simply re-mirrored.
         page.run_task(reconnect)
 
+    def on_app_lifecycle(event: ft.AppLifecycleStateChangeEvent) -> None:
+        # Android resume: reconnect SSE from Last-Event-ID so the server replays
+        # durable events (or emits resync) without aborting the running turn.
+        if event.state == ft.AppLifecycleState.RESUME:
+            page.run_task(pump.trigger_reconnect)
+
     page.on_disconnect = on_page_disconnect
     page.on_close = on_page_close
     page.on_connect = on_page_connect
+    page.on_app_lifecycle_state_change = on_app_lifecycle
 
     # Startup reconciliation: mirror the server's turn state and render the real
     # history instead of an empty/partial screen; recover pending permissions.
@@ -1053,6 +1126,7 @@ __all__ = [
     "CONVERSATION_ID",
     "ClientSession",
     "ExplorerPresenter",
+    "client_msg_id_for_send",
     "main",
     "mount_session_column",
     "prepare_client",

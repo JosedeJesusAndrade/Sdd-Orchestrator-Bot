@@ -12,8 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from flet_app.main import ClientSession, prepare_client
-from gateway.auth import LocalTokenStore
+from flet_app.main import ClientSession, client_msg_id_for_send, prepare_client
+from gateway.auth import LocalClientStateStore, LocalTokenStore
 from gateway.errors import GatewayTransportError
 
 
@@ -89,3 +89,16 @@ async def test_unreachable_api_raises_a_transport_error(tmp_path: Path) -> None:
     with pytest.raises(GatewayTransportError):
         await prepare_client(base_url="http://test", store=store, http=http)
     await http.aclose()
+
+def test_retry_after_transport_failure_reuses_the_same_client_msg_id(
+    tmp_path: Path,
+) -> None:
+    store = LocalClientStateStore(tmp_path / "flet_client_state.json")
+
+    first = client_msg_id_for_send(store, text="hola", session="chat-1")
+    retried = client_msg_id_for_send(store, text="hola", session="chat-1")
+    assert retried == first
+
+    store.clear_pending_send()
+    next_send = client_msg_id_for_send(store, text="hola", session="chat-1")
+    assert next_send != first

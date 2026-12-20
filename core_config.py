@@ -439,6 +439,14 @@ MAX_EVENT_LOG_TTL_SECONDS = 31536000
 DEFAULT_STREAM_DELTA_FLUSH_MS = 50
 MIN_STREAM_DELTA_FLUSH_MS = 0
 MAX_STREAM_DELTA_FLUSH_MS = 1000
+#: Default Flet/APK streaming refresh rate (page updates per second).
+DEFAULT_FLET_STREAM_MAX_FPS = 20
+MIN_FLET_STREAM_MAX_FPS = 1
+MAX_FLET_STREAM_MAX_FPS = 60
+#: Default Telegram streaming edit throttle (seconds between bubble edits).
+DEFAULT_TELEGRAM_STREAM_EDIT_INTERVAL_S = 1.0
+MIN_TELEGRAM_STREAM_EDIT_INTERVAL_S = 0.05
+MAX_TELEGRAM_STREAM_EDIT_INTERVAL_S = 30.0
 
 
 def normalize_state_db_path(raw: str | None) -> str:
@@ -489,6 +497,58 @@ def normalize_stream_delta_flush_ms(raw: str | None) -> int:
     )
 
 
+def _bounded_float(
+    name: str,
+    raw: str | None,
+    default: float,
+    *,
+    minimum: float,
+    maximum: float,
+) -> float:
+    """Parse a bounded float env value, falling back to ``default`` when invalid."""
+    fallback = max(minimum, min(maximum, default))
+    if raw is None:
+        return fallback
+    text = raw.strip()
+    if text == "":
+        _warn_invalid_env(name, raw, default)
+        return fallback
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        _warn_invalid_env(name, raw, default)
+        return fallback
+    if value != value or value in (float("inf"), float("-inf")):
+        _warn_invalid_env(name, raw, default)
+        return fallback
+    if not (minimum <= value <= maximum):
+        _warn_invalid_env(name, raw, default)
+        return fallback
+    return min(maximum, max(minimum, value))
+
+
+def normalize_flet_stream_max_fps(raw: str | None) -> int:
+    """Parse ``FLET_STREAM_MAX_FPS`` (default 20, valid 1..60)."""
+    return _bounded_int(
+        "FLET_STREAM_MAX_FPS",
+        raw,
+        DEFAULT_FLET_STREAM_MAX_FPS,
+        minimum=MIN_FLET_STREAM_MAX_FPS,
+        maximum=MAX_FLET_STREAM_MAX_FPS,
+    )
+
+
+def normalize_telegram_stream_edit_interval_s(raw: str | None) -> float:
+    """Parse ``TELEGRAM_STREAM_EDIT_INTERVAL_S`` (default 1.0, valid 0.05..30.0)."""
+    return _bounded_float(
+        "TELEGRAM_STREAM_EDIT_INTERVAL_S",
+        raw,
+        DEFAULT_TELEGRAM_STREAM_EDIT_INTERVAL_S,
+        minimum=MIN_TELEGRAM_STREAM_EDIT_INTERVAL_S,
+        maximum=MAX_TELEGRAM_STREAM_EDIT_INTERVAL_S,
+    )
+
+
 #: SQLite path for API state (idempotency + durable SSE event log).
 API_STATE_DB = normalize_state_db_path(os.getenv("API_STATE_DB"))
 #: Coalescing window (ms) for ephemeral ``turn.delta`` emission; 0 = immediate.
@@ -502,6 +562,12 @@ API_EVENT_LOG_MAX_EVENTS = normalize_event_log_max_events(
 #: Maximum age (seconds) of durable events retained per conversation.
 API_EVENT_LOG_TTL_SECONDS = normalize_event_log_ttl_seconds(
     os.getenv("API_EVENT_LOG_TTL_SECONDS")
+)
+#: Flet/APK streaming refresh rate (page updates per second; default 20).
+FLET_STREAM_MAX_FPS = normalize_flet_stream_max_fps(os.getenv("FLET_STREAM_MAX_FPS"))
+#: Telegram streaming edit throttle, seconds between bubble edits (default 1.0).
+TELEGRAM_STREAM_EDIT_INTERVAL_S = normalize_telegram_stream_edit_interval_s(
+    os.getenv("TELEGRAM_STREAM_EDIT_INTERVAL_S")
 )
 #: SSE heartbeat interval, seconds (D-SPEC-03: 15-25 recommended).
 API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)

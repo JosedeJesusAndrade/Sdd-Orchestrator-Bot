@@ -354,3 +354,43 @@ async def test_events_propagates_heartbeat_frames_between_payload_events() -> No
         {"comment": "hb 8"},
     ]
     assert [event.event_id for event in events] == [0, 0, 8, 0]
+
+async def test_events_stream_turn_delta_then_authoritative_text_and_terminal() -> None:
+    body = (
+        f"id: 1\nevent: hello\ndata: {_envelope('hello', 1)}\n\n"
+        f"id: 2\nevent: turn.delta\ndata: {_envelope('turn.delta', 2, turn_id='t-1', seq=1, delta='Hola ', kind='text')}\n\n"
+        f"id: 3\nevent: turn.delta\ndata: {_envelope('turn.delta', 3, turn_id='t-1', seq=2, delta='mundo', kind='text')}\n\n"
+        f"id: 4\nevent: turn.text\ndata: {_envelope('turn.text', 4, text='Hola mundo')}\n\n"
+        f"id: 5\nevent: turn.completed\ndata: {_envelope('turn.completed', 5, text='done')}\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
+        )
+
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="http://test"
+    )
+    gateway = HttpGateway(http, static_token_provider("tok"))
+
+    events = [event async for event in gateway.events(session="chat-1")]
+    await http.aclose()
+
+    assert [event.type for event in events] == [
+        "hello",
+        "turn.delta",
+        "turn.delta",
+        "turn.text",
+        "turn.completed",
+    ]
+    deltas = [event.payload for event in events if event.type == "turn.delta"]
+    assert deltas == [
+        {"turn_id": "t-1", "seq": 1, "delta": "Hola ", "kind": "text"},
+        {"turn_id": "t-1", "seq": 2, "delta": "mundo", "kind": "text"},
+    ]
+
+    # A legacy consumer that ignores turn.delta still completes via turn.text + terminal.
+    legacy = [event for event in events if event.type != "turn.delta"]
+    assert [event.type for event in legacy] == ["hello", "turn.text", "turn.completed"]
+    assert legacy[1].payload["text"] == "Hola mundo"

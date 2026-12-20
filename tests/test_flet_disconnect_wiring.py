@@ -31,3 +31,21 @@ def test_main_wiring_is_abort_free_and_starts_the_sse_pump() -> None:
     assert "pump.run" in source
     # ``DisconnectGuard`` may still exist as a utility, but main must not use it.
     assert "DisconnectGuard(" not in source
+
+
+def test_main_wires_flet_streaming_and_apk_lifecycle() -> None:
+    source = _source()
+    for needle in (
+        "turn.delta",
+        'payload.get("kind") != "text"',
+        ".delta(",
+        "show_final",
+        "on_app_lifecycle_state_change",
+        "trigger_reconnect",
+        "resolve_token_path",
+        "resolve_client_state_path",
+        "initial_last_event_id",
+        "on_event_id",
+        "client_msg_id_for_send",
+    ):
+        assert needle in source, f"flet_app/main.py missing wiring: {needle}"

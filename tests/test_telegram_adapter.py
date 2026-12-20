@@ -162,3 +162,86 @@ async def test_mdv2_failure_event_is_emitted_exactly_once(monkeypatch) -> None:
     assert events == ["mdv2_first_attempt_failed"], (
         "the fallback event must be emitted by exactly one layer"
     )
+
+# ── Edit failures are non-destructive (R-CLI-02) ──────────────────────
+
+
+class _EditFailureBot:
+    def __init__(self, *, fail_edit: bool = True) -> None:
+        self.deleted: list[int] = []
+        self.edited: list[str] = []
+        self._fail_edit = fail_edit
+
+    async def send_message(
+        self, chat_id: int, text: str, parse_mode: str | None = None
+    ) -> MessageInfo:
+        return MessageInfo(chat_id=chat_id, message_id=1, text=text)
+
+    async def edit_message_text(
+        self, chat_id: int, message_id: int, text: str
+    ) -> MessageInfo | None:
+        self.edited.append(text)
+        if self._fail_edit:
+            raise RuntimeError("transient edit failure")
+        return MessageInfo(chat_id=chat_id, message_id=message_id, text=text)
+
+    async def delete_message(self, chat_id: int, message_id: int) -> bool:
+        self.deleted.append(message_id)
+        return True
+
+    async def get_me(self) -> dict[str, Any]:
+        return {}
+
+
+async def test_message_sender_edit_failure_keeps_bubble_and_logs() -> None:
+    bot = _EditFailureBot()
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+    probe = _Probe()
+    swallowed = logging.getLogger("opencode_bot.swallowed")
+    original_level = swallowed.level
+    swallowed.setLevel(logging.DEBUG)
+    swallowed.addHandler(probe)
+    try:
+        result = await sender.edit_message(7, 42, "preview")
+    finally:
+        swallowed.removeHandler(probe)
+        swallowed.setLevel(original_level)
+
+    assert result is None
+    assert bot.deleted == [], "a transient edit failure must never delete the bubble"
+    assert any(
+        record.__dict__.get("event") == "message_edit_failed"
+        for record in probe.records
+    )
+
+
+async def test_message_sender_edit_truncates_long_preview() -> None:
+    bot = _EditFailureBot(fail_edit=False)
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+
+    await sender.edit_message(7, 42, "x" * (TELEGRAM_MAX_MESSAGE_LENGTH + 500))
+
+    assert len(bot.edited) == 1
+    assert len(bot.edited[0]) == TELEGRAM_MAX_MESSAGE_LENGTH
+
+
+async def test_adapter_edit_failure_keeps_bubble_and_returns_none() -> None:
+    bot = _EditFailureBot()
+    adapter = TelegramAdapter(cast(Bot, bot))
+    probe = _Probe()
+    swallowed = logging.getLogger("opencode_bot.swallowed")
+    original_level = swallowed.level
+    swallowed.setLevel(logging.DEBUG)
+    swallowed.addHandler(probe)
+    try:
+        result = await adapter.edit_message_text(7, 42, "preview")
+    finally:
+        swallowed.removeHandler(probe)
+        swallowed.setLevel(original_level)
+
+    assert result is None
+    assert bot.deleted == []
+    assert any(
+        record.__dict__.get("event") == "edit_message_text_failed"
+        for record in probe.records
+    )

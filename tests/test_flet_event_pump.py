@@ -10,8 +10,11 @@ The pump is driven with a FAKE async event iterator (no server, no Flet) and mus
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any, cast
+
+import pytest
 
 from flet_app.data.event_pump import FletEventPump
 from gateway.client import Event, GatewayClient
@@ -239,3 +242,200 @@ async def test_backoff_grows_across_successive_disconnects() -> None:
     assert pump.reconnects == 2
     # Capped exponential backoff: 0.5 * 2**0, then 0.5 * 2**1.
     assert sleeps == [0.5, 1.0]
+
+async def test_initial_last_event_id_is_used_on_first_connection() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("turn.started", 7),
+                _event("turn.completed", 8),
+            ]
+        ]
+    )
+    turns, on_turn = _collector()
+    _resyncs, on_resync = _collector()
+    seen_ids: list[int] = []
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        initial_last_event_id=7,
+        on_event_id=seen_ids.append,
+    )
+
+    await pump.run(max_cycles=1)
+
+    # The replayed id 7 is deduped; only the newer event advances the cursor.
+    assert gateway.calls == [(None, 7)]
+    assert [event.event_id for event in turns] == [8]
+    assert seen_ids == [8]
+    assert pump.last_event_id == 8
+
+
+async def test_cold_start_without_cursor_connects_live_and_tracks_ids() -> None:
+    gateway = _FakeGateway([[_event("turn.started", 1), _event("turn.completed", 2)]])
+    turns, on_turn = _collector()
+    _resyncs, on_resync = _collector()
+    seen_ids: list[int] = []
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        on_event_id=seen_ids.append,
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert gateway.calls == [(None, None)]
+    assert [event.type for event in turns] == ["turn.started", "turn.completed"]
+    assert seen_ids == [1, 2]
+
+
+async def test_control_frames_do_not_move_cursor_or_callback() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("hello", 5),
+                _event("turn.text", 3, payload={"text": "respuesta"}),
+                _event("resync", 9, payload={"reason": "expired"}),
+                _event("turn.completed", 4, payload={"text": "listo"}),
+            ]
+        ]
+    )
+    turns, on_turn = _collector()
+    resyncs, on_resync = _collector()
+    seen_ids: list[int] = []
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        on_event_id=seen_ids.append,
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert [event.type for event in turns] == ["turn.text", "turn.completed"]
+    assert [event.payload for event in resyncs] == [{"reason": "expired"}]
+    assert seen_ids == [3, 4]
+    assert pump.last_event_id == 4
+
+
+@pytest.mark.parametrize("reason", ["expired", "unknown"])
+async def test_resume_resync_reason_reaches_on_resync(reason: str) -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("resync", 0, payload={"reason": reason}),
+                _event("turn.text", 6, payload={"text": "respuesta"}),
+            ]
+        ]
+    )
+    turns, on_turn = _collector()
+    resyncs, on_resync = _collector()
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        initial_last_event_id=2,
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert gateway.calls == [(None, 2)]
+    assert [event.payload.get("reason") for event in resyncs] == [reason]
+    assert [event.type for event in turns] == ["turn.text"]
+    assert pump.last_event_id == 6
+
+
+class _GatedGateway:
+    """First stream blocks after one event until the pump drops it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str | None, int | None]] = []
+        self._cycle = 0
+
+    def events(
+        self, session: str | None = None, last_event_id: int | None = None
+    ) -> AsyncIterator[Event]:
+        self.calls.append((session, last_event_id))
+        self._cycle += 1
+        cycle = self._cycle
+
+        async def _iterate() -> AsyncIterator[Event]:
+            if cycle == 1:
+                yield _event("turn.started", 1)
+                await asyncio.Event().wait()
+                return
+            yield _event("turn.started", 1)
+            yield _event("turn.completed", 2)
+
+        return _iterate()
+
+
+async def test_trigger_reconnect_resumes_with_last_event_id_without_backoff() -> None:
+    gateway = _GatedGateway()
+    turns: list[Event] = []
+    first_seen = asyncio.Event()
+    resyncs: list[Event] = []
+    sleeps: list[float] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+        first_seen.set()
+
+    async def on_resync(event: Event) -> None:
+        resyncs.append(event)
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        jitter=0.0,
+        sleep=sleep,
+        rand=lambda: 0.0,
+    )
+    task = asyncio.create_task(pump.run(max_cycles=2))
+    await asyncio.wait_for(first_seen.wait(), timeout=1.0)
+
+    await pump.trigger_reconnect()
+    await asyncio.wait_for(task, timeout=1.0)
+
+    # The reconnect resumes at Last-Event-ID=1; the replayed id is deduped.
+    assert gateway.calls == [(None, None), (None, 1)]
+    assert [event.type for event in turns] == ["turn.started", "turn.completed"]
+    assert [event.event_id for event in turns] == [1, 2]
+    assert resyncs == []
+    assert sleeps == []
+    assert pump.reconnects == 1

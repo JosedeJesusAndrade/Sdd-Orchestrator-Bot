@@ -1,0 +1,174 @@
+"""APK storage parity: writable token/state paths, preseeded pairing, retry ids.
+
+Covers R-APK-03 (``FLET_APP_STORAGE_DATA`` vs dev fallback, never the read-only
+bundle) and the shared Flet/APK retry-key helper used by ``on_send``.
+Hermetic: every path lives under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from flet_app.main import client_msg_id_for_send, prepare_client
+from gateway.auth import (
+    DEFAULT_CLIENT_STATE_PATH,
+    DEFAULT_TOKEN_PATH,
+    ClientState,
+    LocalClientStateStore,
+    LocalTokenStore,
+    resolve_client_state_path,
+    resolve_token_path,
+)
+from gateway.errors import GatewayTransportError
+
+
+def _transport(
+    seen: list[tuple[str, str]],
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path == "/v1/pairing/code":
+            return httpx.Response(200, json={"code": "abc123", "expires_in": 300})
+        if request.url.path == "/v1/pairing/exchange":
+            return httpx.Response(200, json={"token": "tok-apk", "client_id": "apk-1"})
+        if request.url.path == "/v1/identity/migrate":
+            return httpx.Response(
+                200,
+                json={"migrated": False, "outcome": "noop_no_source", "sessions": 0},
+            )
+        raise AssertionError(f"unexpected path {request.url.path}")
+
+    return httpx.MockTransport(handler)
+
+
+def test_resolve_token_path_prefers_writable_app_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLET_APP_STORAGE_DATA", str(tmp_path))
+
+    assert resolve_token_path() == tmp_path / "flet_client.json"
+    assert resolve_client_state_path() == tmp_path / "flet_client_state.json"
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_resolve_token_path_dev_fallback_without_env(
+    monkeypatch: pytest.MonkeyPatch, value: str | None
+) -> None:
+    if value is None:
+        monkeypatch.delenv("FLET_APP_STORAGE_DATA", raising=False)
+    else:
+        monkeypatch.setenv("FLET_APP_STORAGE_DATA", value)
+
+    assert resolve_token_path() == DEFAULT_TOKEN_PATH == Path("data") / "flet_client.json"
+    assert (
+        resolve_client_state_path()
+        == DEFAULT_CLIENT_STATE_PATH
+        == Path("data") / "flet_client_state.json"
+    )
+
+
+def test_local_token_store_save_creates_writable_parent(tmp_path: Path) -> None:
+    from gateway.auth import ClientCredentials
+
+    path = tmp_path / "storage" / "data" / "flet_client.json"
+    store = LocalTokenStore(path)
+    store.save(ClientCredentials(token="t-1", client_id="c-1"))
+
+    assert path.is_file()
+    persisted = store.load()
+    assert persisted is not None
+    assert persisted.token == "t-1"
+
+
+async def test_prepare_client_defaults_to_resolved_storage_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLET_APP_STORAGE_DATA", str(tmp_path))
+    seen: list[tuple[str, str]] = []
+    http = httpx.AsyncClient(transport=_transport(seen), base_url="http://test")
+
+    session = await prepare_client(base_url="http://test", http=http)
+    await session.http.aclose()
+
+    token_file = tmp_path / "flet_client.json"
+    assert token_file.is_file()
+    assert json.loads(token_file.read_text(encoding="utf-8"))["token"] == "tok-apk"
+    assert seen == [
+        ("POST", "/v1/pairing/code"),
+        ("POST", "/v1/pairing/exchange"),
+        ("POST", "/v1/identity/migrate"),
+    ]
+
+
+async def test_prepare_client_reuses_preseeded_apk_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLET_APP_STORAGE_DATA", str(tmp_path))
+    from gateway.auth import ClientCredentials
+
+    store = LocalTokenStore(resolve_token_path())
+    store.save(ClientCredentials(token="pre-tok", client_id="pre-client"))
+    seen: list[tuple[str, str]] = []
+    http = httpx.AsyncClient(transport=_transport(seen), base_url="http://test")
+
+    session = await prepare_client(base_url="http://test", http=http)
+    await session.http.aclose()
+
+    assert session.credentials.token == "pre-tok"
+    # A preseeded token skips the loopback-only pairing code endpoint entirely.
+    assert seen == [("POST", "/v1/identity/migrate")]
+
+
+def test_client_state_store_roundtrip_and_tolerant_load(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "flet_client_state.json"
+    store = LocalClientStateStore(path)
+
+    assert store.load() == ClientState()
+    store.set_last_event_id(42)
+    store.save_pending_send("cid-1", "hola", "chat-1")
+    loaded = store.load()
+    assert loaded.last_event_id == 42
+    assert loaded.pending_client_msg_id == "cid-1"
+    assert loaded.pending_text == "hola"
+    assert loaded.pending_session == "chat-1"
+
+    store.clear_pending_send()
+    cleared = store.load()
+    assert cleared.last_event_id == 42
+    assert cleared.pending_client_msg_id is None
+
+    path.write_text("{not-json", encoding="utf-8")
+    assert store.load() == ClientState()
+
+
+def test_client_msg_id_is_stable_for_retry_and_new_after_edit(tmp_path: Path) -> None:
+    store = LocalClientStateStore(tmp_path / "flet_client_state.json")
+
+    first = client_msg_id_for_send(store, text="hola", session="chat-1")
+    retry = client_msg_id_for_send(store, text="hola", session="chat-1")
+    assert retry == first
+
+    edited = client_msg_id_for_send(store, text="hola otra vez", session="chat-1")
+    assert edited != first
+
+    store.clear_pending_send()
+    fresh = client_msg_id_for_send(store, text="hola otra vez", session="chat-1")
+    assert fresh != edited
+
+
+async def test_prepare_client_still_raises_transport_error_with_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLET_APP_STORAGE_DATA", str(tmp_path))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no api", request=request)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
+    with pytest.raises(GatewayTransportError):
+        await prepare_client(base_url="http://test", http=http)
+    await http.aclose()

@@ -70,14 +70,13 @@ class TelegramAdapter:
                 return None
             return MessageInfo(chat_id=chat_id, message_id=msg.message_id, text=msg.text or text)
         except Exception:
-            try:
-                await self._bot.delete_message(chat_id=chat_id, message_id=message_id)
-            except Exception:
-                log_exception(
-                    "edit_delete_fallback_failed",
-                    module=__name__,
-                    level=logging.DEBUG,
-                )
+            # Never delete the bubble on a transient edit failure: keep it and
+            # let the next edit or authoritative turn.text reconcile it.
+            log_exception(
+                "edit_message_text_failed",
+                module=__name__,
+                level=logging.DEBUG,
+            )
             return None
 
     async def delete_message(self, chat_id: int, message_id: int) -> bool:

@@ -45,6 +45,8 @@ EXPECTED_KEYS = {
     "API_STREAM_DELTA_FLUSH_MS",
     "API_EVENT_LOG_MAX_EVENTS",
     "API_EVENT_LOG_TTL_SECONDS",
+    "FLET_STREAM_MAX_FPS",
+    "TELEGRAM_STREAM_EDIT_INTERVAL_S",
     "API_SSE_HEARTBEAT",
     "API_SSE_MAX_BUFFER",
     "API_SSE_RETRY_MS",
@@ -91,6 +93,8 @@ def test_env_example_contract(content: str) -> None:
     assert "API_STREAM_DELTA_FLUSH_MS=50" in content
     assert "API_EVENT_LOG_MAX_EVENTS=512" in content
     assert "API_EVENT_LOG_TTL_SECONDS=86400" in content
+    assert "FLET_STREAM_MAX_FPS=20" in content
+    assert "TELEGRAM_STREAM_EDIT_INTERVAL_S=1.0" in content
 
 
 def test_env_example_documents_two_process_split_and_chat_tokens(content: str) -> None:

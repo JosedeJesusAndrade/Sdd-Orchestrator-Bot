@@ -893,3 +893,79 @@ async def test_http_extras_and_local_update_use_the_chat_identity(
         await gateway.trigger_update()
         assert restart_calls == [True]
         assert json.loads((tmp_path / "telegram_tokens.json").read_text(encoding="utf-8"))
+
+async def test_turn_delta_streams_over_http_and_final_reconciles(
+    tmp_path: Path,
+) -> None:
+    prompts = _FakePromptService(emit=False)
+    app, broker, _tokens, _store, tokens_path = _build(
+        tmp_path, prompt_service=prompts
+    )
+    chat_store = ChatTokenStore(tokens_path)
+    async with httpx.AsyncClient(
+        transport=_StreamingASGITransport(app), base_url="http://test"
+    ) as client:
+        sender = _RecordingSender()
+        _container, pipelines = bot.build_bot_runtime(
+            client=client,
+            app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+            message_sender=cast(Any, sender),
+            bot_port=cast(Any, _FakePort()),
+            token_store=chat_store,
+            request_restart=lambda: None,
+            allowed_chat_ids=[_CHAT_111],
+            start_time=0.0,
+        )
+        pipeline = pipelines[_CHAT_111]
+        pump_task = asyncio.create_task(pipeline.pump.run())
+        sink = broker.sink_for(_CID_111)
+        try:
+            await _wait_subscribed(broker, _CID_111)
+            sink.append(
+                "turn.started",
+                {},
+                turn_id="t_stream",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            await _wait_for(
+                lambda: sender.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
+            )
+            sink.emit_delta(
+                {
+                    "turn_id": "t_stream",
+                    "seq": 1,
+                    "delta": "Hola ",
+                    "kind": "text",
+                },
+                turn_id="t_stream",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            await _wait_for(lambda: len(sender.edits) >= 1)
+            sink.append(
+                "turn.text",
+                {"text": "Hola mundo"},
+                turn_id="t_stream",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            sink.append(
+                "turn.completed",
+                {"text": TELEGRAM_STRINGS.completed},
+                turn_id="t_stream",
+                session_id="ses_a",
+                session_name="chat-1",
+            )
+            await _wait_for(
+                lambda: sender.formatted == [(_CHAT_111, "Hola mundo")]
+                and any(
+                    text == TELEGRAM_STRINGS.completed
+                    for _chat, _mid, text in sender.edits
+                )
+            )
+        finally:
+            await _stop_pump(pipeline, pump_task)
+
+    assert sender.edits[0] == (_CHAT_111, 1, "Hola ")
+    assert sender.formatted == [(_CHAT_111, "Hola mundo")]

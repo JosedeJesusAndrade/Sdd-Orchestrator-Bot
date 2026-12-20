@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -27,8 +27,46 @@ from gateway.errors import GatewayAuthError
 #: Default device-token file, relative to the process working directory.
 DEFAULT_TOKEN_PATH = Path("data") / "flet_client.json"
 
+#: Default optional client-state file (resume cursor + pending idempotency key).
+DEFAULT_CLIENT_STATE_PATH = Path("data") / "flet_client_state.json"
+
+#: Writable app-data directory exposed by a packaged Flet/APK build.
+FLET_APP_STORAGE_DATA_ENV = "FLET_APP_STORAGE_DATA"
+
 #: Best-effort owner-only mode for the token file (advisory on Windows).
 _OWNER_ONLY_MODE = 0o600
+
+
+def _storage_data_dir() -> Path | None:
+    """Return the packaged app-data directory, or ``None`` in dev.
+
+    On Android the app bundle is read-only; Flet exposes a writable private
+    directory through ``FLET_APP_STORAGE_DATA``. An unset or blank value keeps
+    the development fallback.
+    """
+    raw = os.environ.get(FLET_APP_STORAGE_DATA_ENV)
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    return Path(text)
+
+
+def resolve_token_path() -> Path:
+    """Resolve the device-token file: writable app storage or dev fallback."""
+    root = _storage_data_dir()
+    if root is not None:
+        return root / "flet_client.json"
+    return DEFAULT_TOKEN_PATH
+
+
+def resolve_client_state_path() -> Path:
+    """Resolve the optional resume/retry state file next to the token file."""
+    root = _storage_data_dir()
+    if root is not None:
+        return root / "flet_client_state.json"
+    return DEFAULT_CLIENT_STATE_PATH
 
 
 class TokenProvider(Protocol):
@@ -109,6 +147,113 @@ class LocalTokenStore:
             return
 
 
+@dataclass(frozen=True, slots=True)
+class ClientState:
+    """Optional client-side resume cursor and pending idempotency key."""
+
+    last_event_id: int | None = None
+    pending_client_msg_id: str | None = None
+    pending_text: str | None = None
+    pending_session: str | None = None
+
+
+class LocalClientStateStore:
+    """Persist optional resume/retry state in the writable app storage dir."""
+
+    def __init__(self, path: str | Path = DEFAULT_CLIENT_STATE_PATH) -> None:
+        self._path = Path(path)
+
+    @property
+    def path(self) -> Path:
+        """The client-state file path (diagnostics/tests)."""
+        return self._path
+
+    def load(self) -> ClientState:
+        """Return the stored state, or an empty state when absent/corrupt."""
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, json.JSONDecodeError):
+            return ClientState()
+        if not isinstance(raw, dict):
+            return ClientState()
+        last_event_id = raw.get("last_event_id")
+        if (
+            isinstance(last_event_id, bool)
+            or not isinstance(last_event_id, int)
+            or last_event_id < 0
+        ):
+            last_event_id = None
+        pending_id = raw.get("pending_client_msg_id")
+        pending_text = raw.get("pending_text")
+        pending_session = raw.get("pending_session")
+        return ClientState(
+            last_event_id=last_event_id,
+            pending_client_msg_id=(
+                pending_id if isinstance(pending_id, str) and pending_id else None
+            ),
+            pending_text=pending_text if isinstance(pending_text, str) else None,
+            pending_session=(
+                pending_session if isinstance(pending_session, str) else None
+            ),
+        )
+
+    def save(self, state: ClientState) -> None:
+        """Persist ``state`` atomically with best-effort owner-only mode."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        payload: dict[str, object] = {}
+        if state.last_event_id is not None:
+            payload["last_event_id"] = state.last_event_id
+        if state.pending_client_msg_id is not None:
+            payload["pending_client_msg_id"] = state.pending_client_msg_id
+        if state.pending_text is not None:
+            payload["pending_text"] = state.pending_text
+        if state.pending_session is not None:
+            payload["pending_session"] = state.pending_session
+        tmp_path = self._path.with_name(f"{self._path.name}.tmp")
+        tmp_path.write_text(json.dumps(payload), encoding="utf-8")
+        LocalTokenStore._harden(tmp_path)
+        os.replace(tmp_path, self._path)
+
+    def set_last_event_id(self, event_id: int) -> None:
+        """Persist the resume cursor when it advances."""
+        current = self.load()
+        if current.last_event_id == event_id:
+            return
+        self.save(replace(current, last_event_id=event_id))
+
+    def save_pending_send(
+        self, client_msg_id: str, text: str, session: str
+    ) -> None:
+        """Remember the idempotency key of an in-flight logical send."""
+        current = self.load()
+        self.save(
+            replace(
+                current,
+                pending_client_msg_id=client_msg_id,
+                pending_text=text,
+                pending_session=session,
+            )
+        )
+
+    def clear_pending_send(self) -> None:
+        """Forget the pending send once the turn has been accepted."""
+        current = self.load()
+        if (
+            current.pending_client_msg_id is None
+            and current.pending_text is None
+            and current.pending_session is None
+        ):
+            return
+        self.save(
+            replace(
+                current,
+                pending_client_msg_id=None,
+                pending_text=None,
+                pending_session=None,
+            )
+        )
+
+
 def static_token_provider(token: str) -> TokenProvider:
     """Return a provider yielding a fixed ``token`` (tests / preseeded setups)."""
 
@@ -124,10 +269,16 @@ def credentials_provider(credentials: ClientCredentials) -> TokenProvider:
 
 
 __all__ = [
+    "DEFAULT_CLIENT_STATE_PATH",
     "DEFAULT_TOKEN_PATH",
+    "FLET_APP_STORAGE_DATA_ENV",
     "ClientCredentials",
+    "ClientState",
+    "LocalClientStateStore",
     "LocalTokenStore",
     "TokenProvider",
     "credentials_provider",
+    "resolve_client_state_path",
+    "resolve_token_path",
     "static_token_provider",
 ]

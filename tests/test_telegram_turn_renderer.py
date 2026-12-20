@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -308,3 +309,180 @@ def test_turn_view_exposes_telegram_metadata() -> None:
 
 def _ns(**kwargs: Any) -> Any:
     return SimpleNamespace(**kwargs)
+
+# ── Streaming turn.delta renderer (R-CLI-02) ──────────────────────────
+
+
+def _delta(
+    seq: int,
+    delta: str,
+    *,
+    event_id: int = 2,
+    kind: str = "text",
+    turn_id: str = "t_1",
+) -> Event:
+    return _event(
+        "turn.delta",
+        event_id=event_id,
+        turn_id=turn_id,
+        payload={"turn_id": turn_id, "seq": seq, "delta": delta, "kind": kind},
+    )
+
+
+def _fake_clock() -> tuple[list[float], Any]:
+    now = [0.0]
+    return now, (lambda: now[0])
+
+
+async def test_delta_accumulates_and_throttles_edits_with_coalescing() -> None:
+    now, clock = _fake_clock()
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+        now[0] += delay
+
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(
+        sender,
+        111,
+        delta_edit_interval=1.0,
+        clock=clock,
+        sleep=sleep,
+    )
+    await renderer.handle_event(_event("turn.started"))
+
+    await renderer.handle_event(_delta(1, "Hola ", event_id=2))
+    assert sender.edits == [(111, 1, "Hola ")]
+
+    # Both deltas land inside the 1 s window; they coalesce into one edit.
+    await renderer.handle_event(_delta(2, "mun", event_id=3))
+    await renderer.handle_event(_delta(3, "do", event_id=4))
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    assert sender.edits == [
+        (111, 1, "Hola "),
+        (111, 1, "Hola mundo"),
+    ]
+    assert sleeps == [1.0]
+
+
+async def test_delta_seq_dedupes_ignores_non_text_and_logs_gap(
+    caplog: Any,
+) -> None:
+    now, clock = _fake_clock()
+
+    async def sleep(delay: float) -> None:
+        now[0] += delay
+
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(
+        sender,
+        111,
+        delta_edit_interval=1.0,
+        clock=clock,
+        sleep=sleep,
+    )
+    await renderer.handle_event(_event("turn.started"))
+
+    with caplog.at_level(logging.WARNING):
+        await renderer.handle_event(_delta(1, "uno", event_id=2))
+        now[0] += 2.0
+        # Duplicate seq is ignored.
+        await renderer.handle_event(_delta(1, "duplicado", event_id=3))
+        # Non-text kinds and empty deltas are ignored.
+        await renderer.handle_event(_delta(2, "razonamiento", event_id=4, kind="reasoning"))
+        await renderer.handle_event(_delta(2, "", event_id=5))
+        # Gap 1 -> 3 logs a warning but still accumulates; turn.text reconciles.
+        await renderer.handle_event(_delta(3, "tres", event_id=6))
+        now[0] += 2.0
+        # Out-of-order older seq is ignored.
+        await renderer.handle_event(_delta(2, "tarde", event_id=7))
+
+    assert sender.edits == [
+        (111, 1, "uno"),
+        (111, 1, "unotres"),
+    ]
+    gaps = [
+        record
+        for record in caplog.records
+        if record.__dict__.get("event") == "telegram_delta_seq_gap"
+    ]
+    assert len(gaps) == 1
+    assert gaps[0].__dict__["received_seq"] == 3
+
+
+async def test_delta_preview_truncates_and_final_turn_text_is_authoritative() -> None:
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(
+        sender,
+        111,
+        delta_edit_interval=1.0,
+        clock=lambda: 0.0,
+        sleep=lambda delay: asyncio.sleep(0),
+    )
+    await renderer.handle_event(_event("turn.started"))
+
+    await renderer.handle_event(_delta(1, "x" * 4500, event_id=2))
+    assert len(sender.edits) == 1
+    assert len(sender.edits[0][2]) == 4000
+
+    # A pending trailing edit is dropped when the authoritative text lands.
+    await renderer.handle_event(_delta(2, "pendiente", event_id=3))
+    final_text = "y" * 4500
+    await renderer.handle_event(_event("turn.text", event_id=4, payload={"text": final_text}))
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    assert sender.formatted == [(111, final_text)]
+    assert len(sender.edits) == 1
+
+
+class _FailingEditSender(_FakeSender):
+    async def edit_message(self, chat_id: int, message_id: int, text: str) -> MessageInfo:
+        self.edits.append((chat_id, message_id, text))
+        raise RuntimeError("transient edit failure")
+
+
+async def test_delta_edit_failure_is_non_destructive_and_final_still_delivers() -> None:
+    sender = _FailingEditSender()
+    renderer = TelegramTurnRenderer(sender, 111, clock=lambda: 0.0)
+    await renderer.handle_event(_event("turn.started"))
+
+    await renderer.handle_event(_delta(1, "parcial", event_id=2))
+    await renderer.handle_event(_event("turn.text", event_id=3, payload={"text": "final"}))
+    await renderer.handle_event(_event("turn.completed", event_id=4, payload={}))
+
+    assert sender.formatted == [(111, "final")]
+    assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
+    assert sender.edits[-1][2] == TELEGRAM_STRINGS.completed
+
+
+async def test_delta_opens_placeholder_once_and_terminal_finishes_it() -> None:
+    sender = _FakeSender()
+    renderer = TelegramTurnRenderer(sender, 111, clock=lambda: 0.0)
+
+    await renderer.handle_event(_delta(1, "sin started", event_id=2))
+    await renderer.handle_event(_event("turn.started", event_id=3))
+    await renderer.handle_event(_event("turn.completed", event_id=4, payload={}))
+
+    assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
+    assert sender.edits == [
+        (111, 1, "sin started"),
+        (111, 1, TELEGRAM_STRINGS.completed),
+    ]
+
+
+def test_telegram_stream_edit_interval_knob_normalization() -> None:
+    from core_config import (
+        normalize_telegram_stream_edit_interval_s,
+    )
+
+    assert normalize_telegram_stream_edit_interval_s(None) == 1.0
+    assert normalize_telegram_stream_edit_interval_s("0.05") == 0.05
+    assert normalize_telegram_stream_edit_interval_s("30") == 30.0
+    assert normalize_telegram_stream_edit_interval_s("0") == 1.0
+    assert normalize_telegram_stream_edit_interval_s("-1") == 1.0
+    assert normalize_telegram_stream_edit_interval_s("31") == 1.0
+    assert normalize_telegram_stream_edit_interval_s("nope") == 1.0

@@ -114,35 +114,26 @@ class MessageSender:
         message_id: int,
         text: str,
     ) -> MessageInfo | None:
-        """Edit an existing message. Silently deletes on failure.
+        """Edit an existing message without ever deleting it on failure.
 
-        Why delete on edit failure? Telegram sometimes rejects edits
-        (e.g., no change, message too old). Deleting is better than
-        leaving a stale "Processing..." message.
+        Preview/text is truncated to the Bot-API chunk size so an edit never
+        fails for length; a transient edit failure is logged and the existing
+        bubble is kept (a later edit or the authoritative ``turn.text``
+        reconciles it).
         """
+        preview = text[: self._max_message_length]
         try:
             return await self._bot.edit_message_text(
                 chat_id=chat_id,
                 message_id=message_id,
-                text=text,
+                text=preview,
             )
         except Exception:
             log_exception(
                 "message_edit_failed",
                 module=__name__,
-                level=logging.DEBUG,
+                level=logging.WARNING,
             )
-            try:
-                await self._bot.delete_message(
-                    chat_id=chat_id,
-                    message_id=message_id,
-                )
-            except Exception:
-                log_exception(
-                    "message_delete_failed",
-                    module=__name__,
-                    level=logging.DEBUG,
-                )
             return None
 
     # ── Internal ────────────────────────────────────────────────────
