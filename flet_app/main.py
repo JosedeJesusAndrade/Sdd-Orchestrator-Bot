@@ -53,7 +53,7 @@ from flet_app.components.drawer import build_drawer  # noqa: E402
 from flet_app.components.model_picker import model_picker  # noqa: E402
 from flet_app.core.design_system import DS  # noqa: E402
 from flet_app.core.navigation import ScreenHost  # noqa: E402
-from flet_app.data.event_pump import FletEventPump  # noqa: E402
+from flet_app.data.event_pump import CursorWriteCoalescer, FletEventPump  # noqa: E402
 from flet_app.data.explorer import ExplorerController  # noqa: E402
 from flet_app.data.gateway_sources import (  # noqa: E402
     GatewayConversationsSource,
@@ -116,6 +116,9 @@ CONVERSATION_ID = flet_key()
 #: long-lived SSE stream alive between heartbeats; REST has its own per-call
 #: timeouts at the server.
 HTTP_TIMEOUT = httpx.Timeout(30.0, read=None)
+
+#: Coalescing window for the persisted client resume cursor (one trailing write).
+CLIENT_CURSOR_FLUSH_SECONDS = 0.5
 
 #: Shown when neither pairing nor the API is reachable at startup.
 API_UNAVAILABLE_MESSAGE = (
@@ -950,7 +953,7 @@ async def main(page: ft.Page) -> None:
         await reconcile_and_resync(force=False, reset_composer=True)
         await refresh_all()
 
-    def persist_last_event_id(event_id: int) -> None:
+    def write_last_event_id(event_id: int) -> None:
         try:
             state_store.set_last_event_id(event_id)
         except OSError:
@@ -959,6 +962,15 @@ async def main(page: ft.Page) -> None:
                 extra={"event": "flet_cursor_persist_failed"},
                 exc_info=True,
             )
+
+    cursor_writer = CursorWriteCoalescer(
+        write_last_event_id,
+        window=CLIENT_CURSOR_FLUSH_SECONDS,
+    )
+
+    def persist_last_event_id(event_id: int) -> None:
+        """Queue the durable cursor; writes coalesce into one trailing update."""
+        cursor_writer.record(event_id)
 
     pump = FletEventPump(
         gateway,
@@ -1085,6 +1097,7 @@ async def main(page: ft.Page) -> None:
     def on_page_close(event: object = None) -> None:
         # Closing the GUI never stops the shared server nor aborts a turn: the
         # server owns the turn and finishes it. Only the local transport stops.
+        cursor_writer.flush()
         logger.info(
             "Flet cerrado; el servidor sigue",
             extra={"event": "flet_closed"},
@@ -1105,6 +1118,14 @@ async def main(page: ft.Page) -> None:
         # durable events (or emits resync) without aborting the running turn.
         if event.state == ft.AppLifecycleState.RESUME:
             page.run_task(pump.trigger_reconnect)
+        elif event.state in (
+            ft.AppLifecycleState.PAUSE,
+            ft.AppLifecycleState.HIDE,
+            ft.AppLifecycleState.DETACH,
+            ft.AppLifecycleState.INACTIVE,
+        ):
+            # The OS may kill a backgrounded app: flush the coalesced cursor.
+            cursor_writer.flush()
 
     page.on_disconnect = on_page_disconnect
     page.on_close = on_page_close

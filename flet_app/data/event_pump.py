@@ -23,18 +23,108 @@ import contextlib
 import logging
 import random
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from typing import Any
+from typing import Any, Protocol
 
 from gateway.client import Event, GatewayClient
 from gateway.sse import HELLO_EVENT, RESYNC_EVENT, backoff_delay
 
 logger = logging.getLogger(__name__)
 
+#: Ephemeral events consume a server sequence id but are never replayed or
+#: persisted, so they must not advance/persist the durable resume cursor.
+EPHEMERAL_EVENT_TYPES: frozenset[str] = frozenset({"turn.delta", "turn.progress"})
+NON_DURABLE_EVENT_TYPES: frozenset[str] = EPHEMERAL_EVENT_TYPES | frozenset(
+    {HELLO_EVENT, RESYNC_EVENT}
+)
+
+#: Default client-side cursor coalescing window (one trailing write per window).
+DEFAULT_CURSOR_FLUSH_SECONDS = 0.5
+
 TurnHandler = Callable[[Event], Awaitable[None]]
 PayloadHandler = Callable[[Mapping[str, Any]], Awaitable[None]]
 ResyncHandler = Callable[[Event], Awaitable[None]]
 Sleeper = Callable[[float], Awaitable[None]]
 EventIdHandler = Callable[[int], None]
+
+
+class _Cancelable(Protocol):
+    def cancel(self) -> None: ...
+
+
+Scheduler = Callable[[float, Callable[[], None]], _Cancelable]
+Canceler = Callable[[_Cancelable], None]
+
+
+def _default_schedule(delay: float, callback: Callable[[], None]) -> _Cancelable:
+    return asyncio.get_running_loop().call_later(delay, callback)
+
+
+def _default_cancel(timer: _Cancelable) -> None:
+    timer.cancel()
+
+
+class CursorWriteCoalescer:
+    """Coalesce client cursor persistence into one trailing disk write.
+
+    ``record`` keeps the highest durable event id seen in the window and
+    schedules a single trailing write after ``window`` seconds; later events in
+    the same window only replace the pending id. ``flush`` performs any pending
+    write immediately and cancels the timer (lifecycle pause/close/shutdown).
+    """
+
+    def __init__(
+        self,
+        writer: Callable[[int], None],
+        *,
+        window: float = DEFAULT_CURSOR_FLUSH_SECONDS,
+        schedule: Scheduler | None = None,
+        cancel: Canceler | None = None,
+    ) -> None:
+        self._writer = writer
+        self._window = max(0.0, window)
+        self._schedule = schedule if schedule is not None else _default_schedule
+        self._cancel = cancel if cancel is not None else _default_cancel
+        self._pending: int | None = None
+        self._timer: _Cancelable | None = None
+        self._last_written: int | None = None
+
+    @property
+    def pending(self) -> int | None:
+        """Highest event id waiting to be written, if any."""
+        return self._pending
+
+    def record(self, event_id: int) -> None:
+        """Queue ``event_id`` for the next trailing write (highest id wins)."""
+        if event_id <= 0:
+            return
+        if self._last_written is not None and event_id <= self._last_written:
+            return
+        if self._pending is not None and event_id <= self._pending:
+            return
+        self._pending = event_id
+        if self._window <= 0.0:
+            self.flush()
+            return
+        if self._timer is None:
+            self._timer = self._schedule(self._window, self._fire)
+
+    def flush(self) -> None:
+        """Write the pending cursor now (if any) and cancel the trailing timer."""
+        if self._timer is not None:
+            self._cancel(self._timer)
+            self._timer = None
+        event_id = self._pending
+        self._pending = None
+        if event_id is None:
+            return
+        if self._last_written is not None and event_id <= self._last_written:
+            return
+        self._writer(event_id)
+        self._last_written = event_id
+
+    def _fire(self) -> None:
+        self._timer = None
+        self.flush()
 
 
 async def _next_event(iterator: AsyncIterator[Event]) -> Event:
@@ -187,11 +277,13 @@ class FletEventPump:
             await _close_iterator(iterator)
 
     def _track(self, event: Event) -> bool:
-        # ``hello``/``resync`` are per-connection control frames, not resumable
-        # events. They consume a server sequence id but can be emitted after
-        # live events queued in the handshake window, so counting their id
-        # would drop those lower-id (real) events as duplicates.
-        if event.type in (HELLO_EVENT, RESYNC_EVENT):
+        # ``hello``/``resync`` are per-connection control frames and
+        # ``turn.delta``/``turn.progress`` are ephemeral; none are replayable.
+        # They consume a server sequence id but must not advance the durable
+        # resume cursor or trigger cursor persistence. Control frames can also
+        # be emitted after live events queued in the handshake window, so they
+        # must not drop those lower-id (real) events as duplicates.
+        if event.type in NON_DURABLE_EVENT_TYPES:
             return True
         event_id = event.event_id
         if event_id <= 0:
@@ -219,4 +311,4 @@ class FletEventPump:
         # ``hello`` and unknown events are intentionally ignored.
 
 
-__all__ = ["FletEventPump"]
+__all__ = ["CursorWriteCoalescer", "FletEventPump"]

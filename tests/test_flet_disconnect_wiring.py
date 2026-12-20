@@ -46,6 +46,8 @@ def test_main_wires_flet_streaming_and_apk_lifecycle() -> None:
         "resolve_client_state_path",
         "initial_last_event_id",
         "on_event_id",
+        "CursorWriteCoalescer",
+        "cursor_writer.flush()",
         "client_msg_id_for_send",
     ):
         assert needle in source, f"flet_app/main.py missing wiring: {needle}"

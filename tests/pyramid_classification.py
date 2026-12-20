@@ -65,9 +65,12 @@ from __future__ import annotations
 # Plus g3 F7 docs guard (APK doc preconditions/no-secrets check, +1 static):
 # unit=1058, component=493, integration=478, architecture=44, static=52, e2e=4
 # (B=2029, G=96, E=4, T=2129).
+# Plus g3 W-01 fix (Flet ephemeral cursor exclusion + coalesced durable cursor
+# persistence; +3 unit, +1 component): unit=1061, component=494, integration=478,
+# architecture=44, static=52, e2e=4 (B=2033, G=96, E=4, T=2133).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1058,
-    'component': 493,
+    'unit': 1061,
+    'component': 494,
     'integration': 478,
     'architecture': 44,
     'static': 52,

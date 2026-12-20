@@ -16,7 +16,7 @@ from typing import Any, cast
 
 import pytest
 
-from flet_app.data.event_pump import FletEventPump
+from flet_app.data.event_pump import CursorWriteCoalescer, FletEventPump
 from gateway.client import Event, GatewayClient
 
 
@@ -439,3 +439,135 @@ async def test_trigger_reconnect_resumes_with_last_event_id_without_backoff() ->
     assert resyncs == []
     assert sleeps == []
     assert pump.reconnects == 1
+
+
+async def test_ephemeral_delta_and_progress_do_not_move_or_persist_cursor() -> None:
+    first_connection: list[Event | BaseException] = [
+        _event("turn.started", 1),
+        _event("turn.delta", 2, payload={"kind": "text", "delta": "Hola"}),
+        _event("turn.progress", 3, payload={"text": "procesando"}),
+        _event("turn.text", 4, payload={"text": "Hola"}),
+        _event("turn.delta", 5, payload={"kind": "text", "delta": " mundo"}),
+        RuntimeError("connection dropped"),
+    ]
+    second_connection: list[Event | BaseException] = [
+        _event("turn.text", 4, payload={"text": "Hola"}),
+        _event("turn.completed", 6, payload={"text": "Hola mundo"}),
+    ]
+    gateway = _FakeGateway([first_connection, second_connection])
+    turns, on_turn = _collector()
+    resyncs, on_resync = _collector()
+    seen_ids: list[int] = []
+    sleeps: list[float] = []
+
+    async def sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        on_event_id=seen_ids.append,
+        sleep=sleep,
+        rand=lambda: 0.0,
+    )
+
+    await pump.run(max_cycles=2)
+
+    # The reconnect resumes from the last DURABLE id (4), not the later delta 5.
+    assert gateway.calls == [(None, None), (None, 4)]
+    assert seen_ids == [1, 4, 6]
+    assert pump.last_event_id == 6
+    # Deltas/progress are still dispatched, and the duplicate durable replay 4
+    # is skipped (no duplicate turn dispatch).
+    assert [(event.type, event.event_id) for event in turns] == [
+        ("turn.started", 1),
+        ("turn.delta", 2),
+        ("turn.progress", 3),
+        ("turn.text", 4),
+        ("turn.delta", 5),
+        ("turn.completed", 6),
+    ]
+    assert resyncs == []
+    assert sleeps == [0.5]
+
+
+class _FakeTimer:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeScheduler:
+    def __init__(self) -> None:
+        self.delays: list[float] = []
+        self._jobs: list[tuple[Callable[[], None], _FakeTimer]] = []
+
+    def __call__(self, delay: float, callback: Callable[[], None]) -> _FakeTimer:
+        self.delays.append(delay)
+        timer = _FakeTimer()
+        self._jobs.append((callback, timer))
+        return timer
+
+    def fire(self) -> None:
+        jobs = self._jobs
+        self._jobs = []
+        for callback, timer in jobs:
+            if not timer.cancelled:
+                callback()
+
+
+def test_cursor_coalescer_batches_burst_into_one_trailing_write() -> None:
+    written: list[int] = []
+    scheduler = _FakeScheduler()
+    coalescer = CursorWriteCoalescer(
+        written.append,
+        window=0.5,
+        schedule=scheduler,
+        cancel=lambda timer: timer.cancel(),
+    )
+
+    coalescer.record(1)
+    coalescer.record(2)
+    coalescer.record(3)
+    assert written == []
+    assert scheduler.delays == [0.5]
+    assert coalescer.pending == 3
+
+    scheduler.fire()
+    assert written == [3]
+    assert coalescer.pending is None
+
+    coalescer.record(4)
+    assert scheduler.delays == [0.5, 0.5]
+    scheduler.fire()
+    assert written == [3, 4]
+
+
+def test_cursor_coalescer_flush_writes_pending_and_cancels_trailing_timer() -> None:
+    written: list[int] = []
+    scheduler = _FakeScheduler()
+    coalescer = CursorWriteCoalescer(
+        written.append,
+        window=0.5,
+        schedule=scheduler,
+        cancel=lambda timer: timer.cancel(),
+    )
+
+    coalescer.record(5)
+    coalescer.record(7)
+    coalescer.flush()
+    assert written == [7]
+    assert coalescer.pending is None
+
+    scheduler.fire()
+    coalescer.record(6)
+    coalescer.flush()
+    assert written == [7]

@@ -8,11 +8,13 @@ Hermetic: every path lives under ``tmp_path``.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import pytest
 
+from flet_app.data.event_pump import CursorWriteCoalescer
 from flet_app.main import client_msg_id_for_send, prepare_client
 from gateway.auth import (
     DEFAULT_CLIENT_STATE_PATH,
@@ -172,3 +174,56 @@ async def test_prepare_client_still_raises_transport_error_with_storage(
     with pytest.raises(GatewayTransportError):
         await prepare_client(base_url="http://test", http=http)
     await http.aclose()
+
+
+class _FakeTimer:
+    def __init__(self) -> None:
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeScheduler:
+    def __init__(self) -> None:
+        self._jobs: list[tuple[Callable[[], None], _FakeTimer]] = []
+
+    def __call__(self, delay: float, callback: Callable[[], None]) -> _FakeTimer:
+        timer = _FakeTimer()
+        self._jobs.append((callback, timer))
+        return timer
+
+    def fire(self) -> None:
+        jobs = self._jobs
+        self._jobs = []
+        for callback, timer in jobs:
+            if not timer.cancelled:
+                callback()
+
+
+def test_cursor_coalescer_persists_durable_burst_once_to_apk_storage(
+    tmp_path: Path,
+) -> None:
+    store = LocalClientStateStore(tmp_path / "flet_client_state.json")
+    scheduler = _FakeScheduler()
+    coalescer = CursorWriteCoalescer(
+        store.set_last_event_id,
+        window=0.5,
+        schedule=scheduler,
+        cancel=lambda timer: timer.cancel(),
+    )
+
+    coalescer.record(10)
+    coalescer.record(11)
+    coalescer.record(12)
+    assert store.load().last_event_id is None
+
+    scheduler.fire()
+    assert store.load().last_event_id == 12
+    assert coalescer.pending is None
+
+    coalescer.record(13)
+    coalescer.flush()
+    assert store.load().last_event_id == 13
+    scheduler.fire()
+    assert store.load().last_event_id == 13
