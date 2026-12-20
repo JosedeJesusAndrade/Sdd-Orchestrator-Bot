@@ -42,6 +42,7 @@ EXPECTED_KEYS = {
     "API_PAIRING_TTL",
     "API_TOKENS_PATH",
     "API_STATE_DB",
+    "API_STREAM_DELTA_FLUSH_MS",
     "API_EVENT_LOG_MAX_EVENTS",
     "API_EVENT_LOG_TTL_SECONDS",
     "API_SSE_HEARTBEAT",
@@ -87,6 +88,7 @@ def test_env_example_contract(content: str) -> None:
     assert "OPENCODE_TIMEOUT=300" in content
     assert "BOT_LOG_FORMAT=text" in content
     assert "API_STATE_DB=data/api_state.db" in content
+    assert "API_STREAM_DELTA_FLUSH_MS=50" in content
     assert "API_EVENT_LOG_MAX_EVENTS=512" in content
     assert "API_EVENT_LOG_TTL_SECONDS=86400" in content
 

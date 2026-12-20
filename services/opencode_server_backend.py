@@ -69,6 +69,9 @@ FIRST_EVENT_TIMEOUT = 30.0
 DEDUP_LIMIT = 512
 DEFAULT_PROGRESS_INTERVAL = 0.5
 DEFAULT_PROGRESS_TAIL = 600
+#: Upper bound (chars) for deltas buffered while a part's type is unknown.
+#: Excess is dropped from the incremental stream only; ``turn.text`` is intact.
+PENDING_DELTA_MAX_CHARS = 16384
 DEFAULT_RECONNECT_INITIAL = 0.5
 DEFAULT_RECONNECT_MAX = 5.0
 DEFAULT_PERMISSION_TIMEOUT = 300.0
@@ -154,6 +157,10 @@ class _TurnState:
     part_types: dict[str, str] = field(default_factory=dict)
     part_messages: dict[str, str] = field(default_factory=dict)
     message_roles: dict[str, str] = field(default_factory=dict)
+    #: Deltas held until the part is CONFIRMED as assistant-visible text.
+    #: Bounded per part by ``PENDING_DELTA_MAX_CHARS``.
+    pending_text_deltas: dict[str, list[str]] = field(default_factory=dict)
+    pending_delta_chars: dict[str, int] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -199,8 +206,41 @@ class _TurnState:
             self.reasoning_order.append(part_id)
         self.reasoning_parts[part_id] = self.reasoning_parts.get(part_id, "") + delta
 
+    def add_pending_delta(self, part_id: str, delta: str) -> None:
+        """Buffer a delta until its part is confirmed as visible text.
+
+        Bounded per part: once ``PENDING_DELTA_MAX_CHARS`` is reached the
+        remaining characters are discarded from the incremental stream only
+        (the authoritative ``turn.text`` accumulation is never truncated).
+        """
+        used = self.pending_delta_chars.get(part_id, 0)
+        remaining = PENDING_DELTA_MAX_CHARS - used
+        if remaining <= 0:
+            return
+        chunk = delta[:remaining]
+        if not chunk:
+            return
+        self.pending_text_deltas.setdefault(part_id, []).append(chunk)
+        self.pending_delta_chars[part_id] = used + len(chunk)
+
+    def take_pending_deltas(self, part_id: str) -> list[str]:
+        """Remove and return the buffered deltas for ``part_id`` in order."""
+        self.pending_delta_chars.pop(part_id, None)
+        return self.pending_text_deltas.pop(part_id, [])
+
+    def drop_pending_deltas(self, part_id: str) -> None:
+        """Discard the buffered deltas for ``part_id`` (never streamed)."""
+        self.pending_delta_chars.pop(part_id, None)
+        self.pending_text_deltas.pop(part_id, None)
+
+    def drop_all_pending_deltas(self) -> None:
+        """Discard every unconfirmed delta at end of turn."""
+        self.pending_text_deltas.clear()
+        self.pending_delta_chars.clear()
+
     def drop_text(self, part_id: str) -> str | None:
         """Remove a part from the visible-text bucket and return what it held."""
+        self.drop_pending_deltas(part_id)
         text = self.text_parts.pop(part_id, None)
         if part_id in self.text_order:
             self.text_order.remove(part_id)
@@ -316,6 +356,7 @@ class OpenCodeServerBackend:
         self._pump_task: asyncio.Task[None] | None = None
         self._abort_task: asyncio.Task[None] | None = None
         self._progress: _ProgressEmitter | None = None
+        self._on_delta: Callable[[str], Awaitable[None]] | None = None
 
     def set_session_id_sink(self, sink: Callable[[str], Awaitable[None]] | None) -> None:
         """Install a callback fired the moment a new session id is known.
@@ -349,6 +390,7 @@ class OpenCodeServerBackend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> AIBackendResult:
         """Run one prompt through the server and stream its output.
 
@@ -370,6 +412,9 @@ class OpenCodeServerBackend:
             self._progress_interval,
             self._progress_tail,
         )
+        # Deltas are NOT throttled or tail-truncated: they carry visible text
+        # increments only (never reasoning), validated at classification time.
+        self._on_delta = on_delta
 
         logger.info(
             "OpenCode prompt backend start",
@@ -412,6 +457,7 @@ class OpenCodeServerBackend:
             raise
         finally:
             self._progress = None
+            self._on_delta = None
             if self._abort_task is not None:
                 # Let the best-effort abort read the active ids: clearing them
                 # first would turn a scheduled abort into a silent no-op.
@@ -746,6 +792,7 @@ class OpenCodeServerBackend:
                 permission_reply_not_accepted=self._reply_not_accepted > 0,
             )
         finally:
+            turn.drop_all_pending_deltas()
             self._queue = None
             self._pump_task = None
             stop.set()
@@ -914,7 +961,7 @@ class OpenCodeServerBackend:
             return None
 
         if event_type == "message.updated":
-            return self._process_message_updated(props, turn)
+            return await self._process_message_updated(props, turn)
 
         if event_type == "message.part.delta":
             await self._process_delta(props, turn)
@@ -955,7 +1002,9 @@ class OpenCodeServerBackend:
             return "session.idle"
         return None
 
-    def _process_message_updated(self, props: dict[str, Any], turn: _TurnState) -> str | None:
+    async def _process_message_updated(
+        self, props: dict[str, Any], turn: _TurnState
+    ) -> str | None:
         """Track message roles and use a completed final message as terminal.
 
         ``session.idle`` was missing in the reported freeze (a ``task`` tool
@@ -963,6 +1012,10 @@ class OpenCodeServerBackend:
         completed assistant message whose ``finish`` reason is final is a
         deterministic equivalent: OpenCode only emits it when the step has no
         more tool calls to run.
+
+        It also resolves pending deltas that were held while the message role
+        was unknown: ``assistant`` confirms and flushes them, ``user`` drops
+        them so the prompt never leaks into the incremental stream.
         """
         info = props.get("info")
         if not isinstance(info, dict):
@@ -973,9 +1026,16 @@ class OpenCodeServerBackend:
         if message_id and role:
             turn.message_roles[message_id] = role
             if role == "user":
-                # The prompt may already be buffered as text if its delta beat
-                # the role metadata. It must never reach the final answer.
+                # The prompt may already be buffered as text/pending if its
+                # delta beat the role metadata. It must never reach the answer
+                # OR the incremental stream.
                 turn.drop_message_text(message_id)
+            elif role == "assistant":
+                for part_id in list(turn.part_messages):
+                    if turn.part_messages.get(part_id) != message_id:
+                        continue
+                    if turn.part_types.get(part_id) == "text":
+                        await self._flush_pending_deltas(part_id, turn)
 
         if info_data.get("error") is not None and info_data.get("error") != {}:
             raise OpenCodeStreamError(
@@ -986,6 +1046,41 @@ class OpenCodeServerBackend:
         if role != "assistant" or not _is_final_assistant_message(info_data):
             return None
         return "message.updated.completed"
+
+    @staticmethod
+    def _text_confirmed(turn: _TurnState, part_id: str) -> bool:
+        """Whether a delta for ``part_id`` is confirmed assistant-visible text.
+
+        Requires a known ``text`` part that is not a user part. When the part is
+        tied to a message whose role is still unknown, it stays pending until
+        ``message.updated`` resolves the role (assistant flushes, user drops).
+        """
+        if turn.part_types.get(part_id) != "text":
+            return False
+        if turn.is_user_part(part_id):
+            return False
+        message_id = turn.part_messages.get(part_id)
+        if message_id is None:
+            return True
+        return turn.message_roles.get(message_id) == "assistant"
+
+    async def _flush_pending_deltas(self, part_id: str, turn: _TurnState) -> None:
+        for chunk in turn.take_pending_deltas(part_id):
+            await self._emit_delta(chunk)
+
+    async def _emit_delta(self, delta: str) -> None:
+        """Forward a confirmed, visible text delta (no throttle, no tail)."""
+        callback = self._on_delta
+        if callback is None or not delta:
+            return
+        try:
+            await callback(delta)
+        except Exception:
+            log_exception(
+                "opencode_delta_callback_failed",
+                module=__name__,
+                level=logging.DEBUG,
+            )
 
     async def _process_delta(self, props: dict[str, Any], turn: _TurnState) -> None:
         """Append a text/reasoning delta; never mix them in the final text."""
@@ -1001,10 +1096,22 @@ class OpenCodeServerBackend:
         part_type = turn.part_types.get(part_id)
         if part_type == "reasoning":
             turn.append_reasoning(part_id, delta)
-        elif part_type in (None, "text") and not turn.is_user_part(part_id):
+        elif part_type is None:
+            if turn.is_user_part(part_id):
+                return
             # ``None`` keeps compatibility with streams that omit the prior
-            # ``message.part.updated``; a known user part is always excluded.
+            # ``message.part.updated``; the delta is buffered as pending until
+            # the part is CONFIRMED as visible text.
             turn.append_text(part_id, delta)
+            turn.add_pending_delta(part_id, delta)
+        elif part_type == "text":
+            if turn.is_user_part(part_id):
+                return
+            turn.append_text(part_id, delta)
+            if self._text_confirmed(turn, part_id):
+                await self._emit_delta(delta)
+            else:
+                turn.add_pending_delta(part_id, delta)
         else:
             return
         await self._emit_progress(turn)
@@ -1039,6 +1146,8 @@ class OpenCodeServerBackend:
                 # A delta may have been buffered before the role was known.
                 turn.drop_text(part_id)
                 return
+            if self._text_confirmed(turn, part_id):
+                await self._flush_pending_deltas(part_id, turn)
             if authoritative is None:
                 return
             turn.set_text(part_id, authoritative)

@@ -49,6 +49,7 @@ class AIBackend(Protocol):
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> AIBackendResult:
         """Execute a prompt and return the result.
 
@@ -57,6 +58,9 @@ class AIBackend(Protocol):
                 backend's configured default" (e.g. the constructor timeout).
             on_progress: Optional async callback for incremental output.
                 Backends that do not stream (the CLI) accept and ignore it.
+            on_delta: Optional async callback for incremental VISIBLE text
+                deltas (never reasoning, no tail truncation). Backends that do
+                not stream accept and ignore it.
         """
         ...
 

@@ -5,15 +5,51 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, cast
 
 import pytest
 
-from api.chat_view import API_STRINGS, ApiChatView
-from api.sse import ConversationEventSink
+from api.chat_view import API_STRINGS, ApiChatView, ApiProgressHandle
+from api.sse import ConversationEventSink, EventEnvelope
 from services.chat_view import CoreStrings
 from services.conversation import make_conversation_key
 
 _CID = make_conversation_key("api", "dev1")
+
+
+class _FakeTimer:
+    def __init__(self, delay: float, callback: Callable[[], None]) -> None:
+        self.delay = delay
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeScheduler:
+    def __init__(self) -> None:
+        self.timers: list[_FakeTimer] = []
+
+    def call_later(self, delay: float, callback: Callable[[], None]) -> _FakeTimer:
+        timer = _FakeTimer(delay, callback)
+        self.timers.append(timer)
+        return timer
+
+    def fire_latest(self) -> None:
+        timer = self.timers[-1]
+        if not timer.cancelled:
+            timer.callback()
+
+
+def _drain(subscription: Any) -> list[EventEnvelope]:
+    items: list[EventEnvelope] = []
+    while True:
+        try:
+            items.append(subscription.queue.get_nowait())
+        except asyncio.QueueEmpty:
+            break
+    return items
 
 
 def _view(
@@ -25,6 +61,8 @@ def _view(
     source_label: str | None = None,
     strings: CoreStrings | Mapping[str, str] | None = None,
     on_terminal: Callable[[str], Awaitable[None]] | None = None,
+    stream_delta_flush_ms: int | None = None,
+    scheduler: Any = None,
 ) -> tuple[ConversationEventSink, ApiChatView]:
     resolved = sink if sink is not None else ConversationEventSink(str(_CID))
     return resolved, ApiChatView(
@@ -36,6 +74,8 @@ def _view(
         source_label=source_label,
         strings=strings,
         on_terminal=on_terminal,
+        stream_delta_flush_ms=stream_delta_flush_ms,
+        scheduler=scheduler,
     )
 
 
@@ -279,3 +319,125 @@ async def test_terminal_callback_failure_is_fail_open(
     assert sink.terminal.type == "turn.completed"
     events = [getattr(record, "event", None) for record in caplog.records]
     assert "terminal_callback_failed" in events
+
+
+async def test_delta_emits_sequential_ephemeral_payloads_when_flush_is_zero() -> None:
+    scheduler = _FakeScheduler()
+    sink, view = _view(
+        session_id="ses_1",
+        session_name="chat-1",
+        stream_delta_flush_ms=0,
+        scheduler=scheduler,
+    )
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+
+    await handle.delta("Hola ")
+    await handle.delta("mundo")
+
+    items = _drain(subscription)
+    deltas = [event for event in items if event.type == "turn.delta"]
+    assert [event.payload for event in deltas] == [
+        {"turn_id": "t-1", "seq": 1, "delta": "Hola ", "kind": "text"},
+        {"turn_id": "t-1", "seq": 2, "delta": "mundo", "kind": "text"},
+    ]
+    assert all(event.v == 1 for event in deltas)
+    assert all(event.session_id == "ses_1" for event in deltas)
+    assert all(event.session_name == "chat-1" for event in deltas)
+    assert scheduler.timers == []
+    # Ephemeral: never in the ring/replay.
+    assert all(event.type != "turn.delta" for event in sink.replay(0).events)
+    assert sink.ring_size == 1
+
+
+async def test_deltas_coalesce_within_the_configured_window() -> None:
+    scheduler = _FakeScheduler()
+    sink, view = _view(stream_delta_flush_ms=50, scheduler=scheduler)
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+
+    await handle.delta("Ho")
+    await handle.delta("la ")
+    await handle.delta("mundo")
+
+    assert len(scheduler.timers) == 1
+    assert scheduler.timers[0].delay == pytest.approx(0.05)
+    assert [event for event in _drain(subscription) if event.type == "turn.delta"] == []
+
+    scheduler.fire_latest()
+    first = [event for event in _drain(subscription) if event.type == "turn.delta"]
+    assert [event.payload for event in first] == [
+        {"turn_id": "t-1", "seq": 1, "delta": "Hola mundo", "kind": "text"}
+    ]
+
+    await handle.delta("!")
+    assert len(scheduler.timers) == 2
+    scheduler.fire_latest()
+    second = [event for event in _drain(subscription) if event.type == "turn.delta"]
+    assert [event.payload["seq"] for event in second] == [2]
+    assert second[0].payload["delta"] == "!"
+
+
+async def test_send_flushes_pending_deltas_before_turn_text() -> None:
+    scheduler = _FakeScheduler()
+    sink, view = _view(stream_delta_flush_ms=50, scheduler=scheduler)
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+
+    await handle.delta("parcial")
+    await view.send("texto final")
+
+    types = [event.type for event in _drain(subscription)]
+    assert types.index("turn.delta") < types.index("turn.text")
+    assert scheduler.timers[0].cancelled is True
+    text = next(
+        event for event in sink.replay(0).events if event.type == "turn.text"
+    )
+    assert text.payload == {"text": "texto final"}
+
+
+async def test_finish_flushes_deltas_before_terminal_and_emits_nothing_after() -> None:
+    scheduler = _FakeScheduler()
+    sink, view = _view(stream_delta_flush_ms=50, scheduler=scheduler)
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+
+    await handle.delta("capitulo ")
+    await handle.finish("done")
+
+    types = [event.type for event in _drain(subscription)]
+    assert types.index("turn.delta") < types.index("turn.completed")
+    assert scheduler.timers[0].cancelled is True
+
+    await handle.delta("tarde")
+    view.emit_delta("tambien tarde")
+    assert [event for event in _drain(subscription) if event.type == "turn.delta"] == []
+    assert len(scheduler.timers) == 1
+    assert sink.terminal is not None
+    assert sink.terminal.type == "turn.completed"
+
+
+async def test_error_flushes_pending_deltas_before_terminal() -> None:
+    scheduler = _FakeScheduler()
+    sink, view = _view(stream_delta_flush_ms=50, scheduler=scheduler)
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+
+    await handle.delta("antes del error")
+    await handle.error("boom")
+
+    events = _drain(subscription)
+    types = [event.type for event in events]
+    assert types.index("turn.delta") < types.index("turn.error")
+    assert scheduler.timers[0].cancelled is True
+    assert sink.terminal is not None
+    assert sink.terminal.type == "turn.error"
+
+
+async def test_empty_delta_is_not_emitted() -> None:
+    sink, view = _view(stream_delta_flush_ms=0)
+    handle = cast(ApiProgressHandle, await view.start_progress())
+    subscription = sink.subscribe()
+    await handle.delta("")
+    assert _drain(subscription) == []
+    assert all(event.type != "turn.delta" for event in sink.replay(0).events)

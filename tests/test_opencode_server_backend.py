@@ -19,6 +19,7 @@ import pytest
 
 from services.opencode_server.errors import OpenCodeStreamError, OpenCodeUnavailableError
 from services.opencode_server_backend import (
+    PENDING_DELTA_MAX_CHARS,
     PERMISSION_GRACE,
     PHASE3_REJECT_MESSAGE,
     OpenCodeServerBackend,
@@ -1630,3 +1631,222 @@ async def test_no_event_after_prompt_raises_stream_error() -> None:
     assert elapsed < 1.0
     assert client.directories["stream"] == [WORKDIR]
     assert client.directories["prompt"] == [WORKDIR]
+
+
+# ── F4: on_delta streams confirmed visible text only ──────────────────────
+
+
+def _collect_deltas() -> tuple[list[str], Any]:
+    seen: list[str] = []
+
+    async def on_delta(text: str) -> None:
+        seen.append(text)
+
+    return seen, on_delta
+
+
+async def test_on_delta_streams_confirmed_text_without_tail_truncation() -> None:
+    seen, on_delta = _collect_deltas()
+    large = "x" * 1000
+    client = FakeClient(
+        streams=[
+            [
+                _message_updated("msg_a", "assistant"),
+                _part("p_t", "text", "", message_id="msg_a"),
+                _delta(large, part_id="p_t"),
+                _delta("tail", part_id="p_t"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == [large, "tail"]
+    assert len(seen[0]) == 1000
+    assert result.stdout == large + "tail"
+
+
+async def test_on_delta_never_emits_reasoning_text() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _message_updated("msg_a", "assistant"),
+                _part("p_r", "reasoning", ""),
+                _reasoning_delta("SECRET-THOUGHT", part_id="p_r"),
+                _part("p_r", "reasoning", "SECRET-THOUGHT", message_id="msg_a"),
+                _part("p_t", "text", "", message_id="msg_a"),
+                _delta("VISIBLE", part_id="p_t"),
+                _part("p_t", "text", "VISIBLE", message_id="msg_a"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["VISIBLE"]
+    assert "SECRET-THOUGHT" not in "".join(seen)
+    assert result.stdout == "VISIBLE"
+
+
+async def test_late_reasoning_metadata_discards_pending_deltas() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _message_updated("msg_a", "assistant"),
+                _reasoning_delta("CHAIN-OF-THOUGHT", part_id="p_r"),
+                _part("p_r", "reasoning", "", message_id="msg_a"),
+                _part("p_t", "text", "", message_id="msg_a"),
+                _delta("ANSWER", part_id="p_t"),
+                _part("p_t", "text", "ANSWER", message_id="msg_a"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["ANSWER"]
+    assert "CHAIN-OF-THOUGHT" not in "".join(seen)
+    assert result.stdout == "ANSWER"
+
+
+async def test_user_prompt_delta_is_never_streamed_even_before_role() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _delta("PROMPT", part_id="p_u"),
+                _part("p_u", "text", "PROMPT", message_id="msg_u"),
+                _message_updated("msg_u", "user"),
+                _part("p_u2", "text", "PROMPT2", message_id="msg_u"),
+                _delta("PROMPT2", part_id="p_u2"),
+                _message_updated("msg_a", "assistant"),
+                _part("p_t", "text", "", message_id="msg_a"),
+                _delta("ANSWER", part_id="p_t"),
+                _part("p_t", "text", "ANSWER", message_id="msg_a"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["ANSWER"]
+    assert "PROMPT" not in "".join(seen)
+    assert result.stdout == "ANSWER"
+
+
+async def test_pending_deltas_flush_in_order_once_part_confirmed_text() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _delta("uno ", part_id="p_t"),
+                _delta("dos", part_id="p_t"),
+                _part("p_t", "text", ""),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["uno ", "dos"]
+    assert result.stdout == "uno dos"
+
+
+async def test_pending_flush_waits_for_assistant_role_when_message_is_known() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _delta("Hola", part_id="p_t"),
+                _part("p_t", "text", "Hola", message_id="msg_a"),
+                _message_updated("msg_a", "assistant"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["Hola"]
+    assert result.stdout == "Hola"
+
+
+async def test_pending_delta_buffer_is_bounded_but_final_text_is_intact() -> None:
+    seen, on_delta = _collect_deltas()
+    big_a = "a" * 10000
+    big_b = "b" * 10000
+    client = FakeClient(
+        streams=[
+            [
+                _delta(big_a, part_id="p_t"),
+                _delta(big_b, part_id="p_t"),
+                _part("p_t", "text", ""),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    streamed = "".join(seen)
+    assert len(streamed) == PENDING_DELTA_MAX_CHARS
+    assert streamed == (big_a + big_b)[:PENDING_DELTA_MAX_CHARS]
+    assert result.stdout == big_a + big_b
+
+
+async def test_authoritative_part_updated_does_not_emit_an_extra_delta() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _part("p_t", "text", ""),
+                _delta("Hel", part_id="p_t"),
+                _part("p_t", "text", "Hello world"),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert seen == ["Hel"]
+    assert result.stdout == "Hello world"
+
+
+async def test_without_on_delta_text_and_progress_are_unchanged() -> None:
+    seen_progress: list[str] = []
+
+    async def progress(text: str) -> None:
+        seen_progress.append(text)
+
+    client = FakeClient(streams=[[_part("p_t", "text", ""), _delta("Hola"), _idle()]])
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_progress=progress
+    )
+
+    assert result.stdout == "Hola"
+    assert seen_progress == ["Hola"]

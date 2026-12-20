@@ -101,6 +101,23 @@ def test_state_and_event_log_invalid_fall_back_and_warn(
     assert len(_warn_events(caplog)) == 8
 
 
+def test_stream_delta_flush_ms_defaults_and_valid_values() -> None:
+    assert core_config.API_STREAM_DELTA_FLUSH_MS == 50
+    assert core_config.normalize_stream_delta_flush_ms(None) == 50
+    assert core_config.normalize_stream_delta_flush_ms("0") == 0
+    assert core_config.normalize_stream_delta_flush_ms("25") == 25
+    assert core_config.normalize_stream_delta_flush_ms("1000") == 1000
+
+
+def test_stream_delta_flush_ms_invalid_falls_back_and_warns(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        for raw in ("-1", "1001", "x", ""):
+            assert core_config.normalize_stream_delta_flush_ms(raw) == 50
+    assert len(_warn_events(caplog)) == 4
+
+
 def test_max_concurrent_turns_valid_range_is_accepted() -> None:
     # 1..8 are valid; unset (None) keeps the default silently.
     assert core_config.normalize_max_concurrent_turns("1") == 1
@@ -126,9 +143,11 @@ def test_api_config_reexports_match_core() -> None:
     assert settings.enabled == core_config.API_ENABLED
     assert settings.sse_max_buffer == core_config.API_SSE_MAX_BUFFER
     assert api_config.API_STATE_DB == core_config.API_STATE_DB
+    assert api_config.API_STREAM_DELTA_FLUSH_MS == core_config.API_STREAM_DELTA_FLUSH_MS
     assert api_config.API_EVENT_LOG_MAX_EVENTS == core_config.API_EVENT_LOG_MAX_EVENTS
     assert api_config.API_EVENT_LOG_TTL_SECONDS == core_config.API_EVENT_LOG_TTL_SECONDS
     assert settings.state_db_path == core_config.API_STATE_DB
+    assert settings.stream_delta_flush_ms == core_config.API_STREAM_DELTA_FLUSH_MS
     assert settings.event_log_max_events == core_config.API_EVENT_LOG_MAX_EVENTS
     assert settings.event_log_ttl_seconds == core_config.API_EVENT_LOG_TTL_SECONDS
     # The effective limit is owned by the core/PromptService; ApiSettings no

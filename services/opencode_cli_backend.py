@@ -165,8 +165,13 @@ class OpenCodeCLIBackend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> AIBackendResult:
         """Execute a prompt via the OpenCode CLI subprocess.
+
+        ``on_delta`` is accepted for AIBackend protocol compatibility and
+        ignored: a one-shot subprocess cannot emit visible text increments
+        (``supports_live_progress`` stays ``False``).
 
         Phase 2 logging: emits subprocess_start/complete/timeout/error events
         with structured fields. The `cmd` field is the OpenCode CLI name

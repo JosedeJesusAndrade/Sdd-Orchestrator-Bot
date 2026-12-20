@@ -222,6 +222,7 @@ class _ScriptedBackend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> AIBackendResult:
         self.calls.append(
             {

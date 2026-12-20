@@ -52,9 +52,14 @@ from __future__ import annotations
 # Plus Flet pump control-frame cursor regression test (+1 unit):
 # unit=1026, component=464, integration=475, architecture=44, static=50, e2e=4
 # (B=1965, G=94, E=4, T=2063).
+# Plus g3 streaming F4/F5 (core delta seam + API turn.delta emission:
+# backend delta tests, PromptService propagation, ApiChatView coalescer/seq/
+# flush, SSE delta live/replay/backpressure, config knob): +17 unit,
+# +6 component: unit=1043, component=470, integration=475, architecture=44,
+# static=50, e2e=4 (B=1982, G=94, E=4, T=2086).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1026,
-    'component': 464,
+    'unit': 1043,
+    'component': 470,
     'integration': 475,
     'architecture': 44,
     'static': 50,

@@ -54,6 +54,7 @@ class _BlockingBackend:
         source_label: str = "",
         timeout: Any = None,
         on_progress: Any = None,
+        on_delta: Any = None,
     ) -> AIBackendResult:
         self.session_ids.append(session_id)
         self.started.set()

@@ -30,7 +30,9 @@ import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Protocol
 
+import core_config
 from api.metrics import MetricsRegistry
 from api.sse import ConversationEventSink
 from services.chat_view import CoreStrings, ProgressHandle
@@ -67,6 +69,20 @@ API_STRINGS = CoreStrings(
     permission_not_accepted_notice="permission not accepted",
     new_session="new session {name}",
 )
+
+
+def _normalize_flush_ms(value: int | None) -> int:
+    """Clamp/invalid-fallback the delta flush window defensively."""
+    if value is None:
+        return core_config.API_STREAM_DELTA_FLUSH_MS
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = core_config.DEFAULT_STREAM_DELTA_FLUSH_MS
+    return max(
+        core_config.MIN_STREAM_DELTA_FLUSH_MS,
+        min(core_config.MAX_STREAM_DELTA_FLUSH_MS, parsed),
+    )
 
 
 def _resolve_strings(
@@ -107,6 +123,18 @@ def _resolve_strings(
     )
 
 
+class _DeltaTimer(Protocol):
+    """Cancel handle for a scheduled delta flush."""
+
+    def cancel(self) -> None: ...
+
+
+class DeltaScheduler(Protocol):
+    """Injectable timer seam (defaults to the running loop's ``call_later``)."""
+
+    def call_later(self, delay: float, callback: Callable[[], None]) -> _DeltaTimer: ...
+
+
 class ApiChatView:
     """A ``ChatView`` that writes turn events to the conversation sink."""
 
@@ -125,6 +153,8 @@ class ApiChatView:
         source_label: str | None = None,
         strings: CoreStrings | Mapping[str, str] | None = None,
         on_terminal: Callable[[str], Awaitable[None]] | None = None,
+        stream_delta_flush_ms: int | None = None,
+        scheduler: DeltaScheduler | None = None,
     ) -> None:
         self.conversation = conversation
         self.turn_id = turn_id
@@ -135,12 +165,19 @@ class ApiChatView:
         self._on_terminal = on_terminal
         self._terminal_tasks: set[asyncio.Task[None]] = set()
         self._started_at: float | None = None
+        self._delta_flush_ms = _normalize_flush_ms(stream_delta_flush_ms)
+        self._scheduler = scheduler
+        self._pending_delta: list[str] = []
+        self._delta_seq = 0
+        self._delta_timer: _DeltaTimer | None = None
+        self._finished = False
         if source_label is not None:
             self.source_label = source_label
         self.strings = _resolve_strings(strings)
 
     async def send(self, text: str) -> bool:
-        """Buffer ``text`` as a discrete ``turn.text`` event (G4)."""
+        """Flush pending deltas, then buffer ``text`` as ``turn.text`` (G4)."""
+        await self._flush_deltas()
         self.emit_text(text)
         return True
 
@@ -177,14 +214,82 @@ class ApiChatView:
             session_name=self.session_name,
         )
 
-    def finish_turn(self, event_type: str, payload: dict[str, object]) -> None:
-        """Emit a terminal event, release the turn and record metrics.
+    def emit_delta(self, text: str) -> None:
+        """Buffer an incremental visible-text delta and schedule its flush.
 
-        ``end_turn`` runs BEFORE the terminal so the sink sees the turn as
-        inactive by the time the terminal is stored (idempotent per turn). The
-        ``active_turns`` gauge is NOT touched here: it is rendered from the core
-        at scrape time so it stays process-wide across every frontend.
+        Deltas within ``API_STREAM_DELTA_FLUSH_MS`` coalesce into one
+        ``turn.delta`` payload with its own strictly increasing per-turn
+        ``seq`` (starting at 1). ``0`` emits each delta immediately. Deltas
+        are never synthesized after the terminal.
         """
+        if not text or self._finished:
+            return
+        self._pending_delta.append(text)
+        if self._delta_flush_ms <= 0:
+            self._cancel_delta_timer()
+            self._flush_pending_delta()
+            return
+        if self._delta_timer is not None:
+            return
+        delay = self._delta_flush_ms / 1000.0
+        scheduler = self._scheduler
+        if scheduler is not None:
+            self._delta_timer = scheduler.call_later(delay, self._on_delta_timer)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._flush_pending_delta()
+            return
+        self._delta_timer = loop.call_later(delay, self._on_delta_timer)
+
+    async def _flush_deltas(self) -> None:
+        """Cancel any pending timer and emit the buffered deltas now."""
+        self._cancel_delta_timer()
+        self._flush_pending_delta()
+
+    def _on_delta_timer(self) -> None:
+        self._delta_timer = None
+        self._flush_pending_delta()
+
+    def _flush_pending_delta(self) -> None:
+        payload = "".join(self._pending_delta)
+        self._pending_delta.clear()
+        if not payload or self._finished:
+            return
+        self._delta_seq += 1
+        self._sink.emit_delta(
+            {
+                "turn_id": self.turn_id,
+                "seq": self._delta_seq,
+                "delta": payload,
+                "kind": "text",
+            },
+            turn_id=self.turn_id,
+            session_id=self.session_id,
+            session_name=self.session_name,
+        )
+
+    def _cancel_delta_timer(self) -> None:
+        timer = self._delta_timer
+        if timer is not None:
+            timer.cancel()
+            self._delta_timer = None
+
+    async def finish_turn(self, event_type: str, payload: dict[str, object]) -> None:
+        """Flush deltas, emit the terminal, release the turn and record metrics.
+
+        Pending deltas are flushed BEFORE the terminal; the timer is cancelled
+        and ``_finished`` blocks any delta emitted afterwards. ``end_turn`` runs
+        BEFORE the terminal so the sink sees the turn as inactive by the time
+        the terminal is stored (idempotent per turn). The ``active_turns`` gauge
+        is NOT touched here: it is rendered from the core at scrape time so it
+        stays process-wide across every frontend.
+        """
+        await self._flush_deltas()
+        self._cancel_delta_timer()
+        self._finished = True
+        self._pending_delta.clear()
         self._sink.end_turn(self.turn_id, self.session_name)
         self.emit(event_type, payload)
         outcome = _TERMINAL_OUTCOME.get(event_type)
@@ -273,20 +378,26 @@ class ApiProgressHandle:
             return
         self._view.emit_progress(text)
 
+    async def delta(self, text: str) -> None:
+        """Stream a visible-text delta (``DeltaHandle`` capability)."""
+        if self._terminal:
+            return
+        self._view.emit_delta(text)
+
     async def finish(self, text: str) -> None:
-        self._finish("turn.completed", {"text": text})
+        await self._finish("turn.completed", {"text": text})
 
     async def error(self, text: str) -> None:
         # The core signals cancellation through ``error(strings.cancelled)``;
         # every other ``error`` is a real failure (hard error, delivery failed,
         # permission-not-accepted).
         if text == self._view.strings.cancelled:
-            self._finish("turn.cancelled", {"text": text})
+            await self._finish("turn.cancelled", {"text": text})
         else:
-            self._finish("turn.error", {"kind": "turn_error", "detail": text})
+            await self._finish("turn.error", {"kind": "turn_error", "detail": text})
 
-    def _finish(self, event_type: str, payload: dict[str, object]) -> None:
+    async def _finish(self, event_type: str, payload: dict[str, object]) -> None:
         if self._terminal:
             return
         self._terminal = True
-        self._view.finish_turn(event_type, payload)
+        await self._view.finish_turn(event_type, payload)

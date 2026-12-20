@@ -44,7 +44,7 @@ from services.conversation import ConversationKey
 
 # Re-exported for callers that think in terms of the ChatView seam; the
 # canonical definition (and helpers) live in ``services.conversation``.
-__all__ = ["ChatView", "ConversationKey", "CoreStrings", "ProgressHandle"]
+__all__ = ["ChatView", "ConversationKey", "CoreStrings", "DeltaHandle", "ProgressHandle"]
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,21 @@ class ProgressHandle(Protocol):
 
     async def error(self, text: str) -> None:
         """Failure/cancel completion — replace the placeholder text."""
+        ...
+
+
+@runtime_checkable
+class DeltaHandle(Protocol):
+    """Optional, additive capability: stream visible text deltas.
+
+    Kept separate from :class:`ProgressHandle` on purpose: making ``delta``
+    required there would break every existing frontend/double that only knows
+    the progress lifecycle. ``PromptService`` checks ``isinstance(handle,
+    DeltaHandle)`` before wiring the backend's ``on_delta`` callback.
+    """
+
+    async def delta(self, text: str) -> None:
+        """Stream an incremental visible-text chunk (never reasoning)."""
         ...
 
 

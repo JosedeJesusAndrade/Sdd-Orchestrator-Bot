@@ -58,6 +58,7 @@ class _Backend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Any = None,
+        on_delta: Any = None,
     ) -> AIBackendResult:
         self.session_ids.append(session_id)
         self.workdirs.append(workdir)

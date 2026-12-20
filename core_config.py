@@ -435,6 +435,10 @@ MIN_EVENT_LOG_MAX_EVENTS = 1
 MAX_EVENT_LOG_MAX_EVENTS = 100000
 MIN_EVENT_LOG_TTL_SECONDS = 1
 MAX_EVENT_LOG_TTL_SECONDS = 31536000
+#: Default coalescing window for ``turn.delta`` emission (milliseconds).
+DEFAULT_STREAM_DELTA_FLUSH_MS = 50
+MIN_STREAM_DELTA_FLUSH_MS = 0
+MAX_STREAM_DELTA_FLUSH_MS = 1000
 
 
 def normalize_state_db_path(raw: str | None) -> str:
@@ -470,8 +474,27 @@ def normalize_event_log_ttl_seconds(raw: str | None) -> int:
     )
 
 
+def normalize_stream_delta_flush_ms(raw: str | None) -> int:
+    """Parse ``API_STREAM_DELTA_FLUSH_MS`` (default 50, valid 0..1000).
+
+    ``0`` means emit each delta immediately (valid, not an error). An empty,
+    non-numeric or out-of-range value falls back to the default + WARN.
+    """
+    return _bounded_int(
+        "API_STREAM_DELTA_FLUSH_MS",
+        raw,
+        DEFAULT_STREAM_DELTA_FLUSH_MS,
+        minimum=MIN_STREAM_DELTA_FLUSH_MS,
+        maximum=MAX_STREAM_DELTA_FLUSH_MS,
+    )
+
+
 #: SQLite path for API state (idempotency + durable SSE event log).
 API_STATE_DB = normalize_state_db_path(os.getenv("API_STATE_DB"))
+#: Coalescing window (ms) for ephemeral ``turn.delta`` emission; 0 = immediate.
+API_STREAM_DELTA_FLUSH_MS = normalize_stream_delta_flush_ms(
+    os.getenv("API_STREAM_DELTA_FLUSH_MS")
+)
 #: Maximum durable events retained per conversation.
 API_EVENT_LOG_MAX_EVENTS = normalize_event_log_max_events(
     os.getenv("API_EVENT_LOG_MAX_EVENTS")

@@ -17,6 +17,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from api.chat_view import ApiChatView
+from api.config import ApiSettings
 from api.deps import (
     ClientIdentity,
     get_broker,
@@ -24,6 +25,7 @@ from api.deps import (
     get_idempotency,
     get_metrics,
     get_session_conv_index,
+    get_settings,
     require_client,
 )
 from api.errors import ApiError
@@ -171,6 +173,7 @@ async def submit_prompt(
     broker: Annotated[EventBroker, Depends(get_broker)],
     index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
+    settings: Annotated[ApiSettings, Depends(get_settings)],
 ) -> PromptSubmitResponse:
     """Accept a prompt as a background turn (``202``) or report ``409 busy``."""
     session_name, real_id = await _resolve_submit_target(core, identity.cid, body.session)
@@ -218,6 +221,7 @@ async def submit_prompt(
         source_label=body.source_label,
         strings=body.strings,
         on_terminal=on_terminal,
+        stream_delta_flush_ms=settings.stream_delta_flush_ms,
     )
     if reserved_turn_id is not None:
         result = await core.prompt_service.submit(

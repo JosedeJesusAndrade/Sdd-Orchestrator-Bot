@@ -119,6 +119,7 @@ class FakeBackend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> AIBackendResult:
         if on_progress is not None:
             await on_progress("step 1")

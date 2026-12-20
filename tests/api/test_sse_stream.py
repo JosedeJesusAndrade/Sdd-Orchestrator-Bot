@@ -353,3 +353,84 @@ async def test_stream_emits_resync_even_with_session_filter() -> None:
     assert hello["type"] == "hello"
     assert resync["type"] == "resync"
     assert resync["payload"]["reason"] == "unknown"
+
+
+async def test_stream_delivers_live_delta_and_old_client_completes_via_turn_text() -> None:
+    sink = ConversationEventSink("api:abc")
+    subscription = sink.subscribe()
+    clock = FakeClock()
+    agen = event_stream(
+        sink,
+        subscription,
+        last_event_id=None,
+        heartbeat=20.0,
+        retry_ms=3000,
+        clock=clock.time,
+        sleep=clock.sleep,
+    )
+    try:
+        await _next(agen)  # retry
+        await _next(agen)  # hello
+        delta = sink.emit_delta(
+            {"turn_id": "t-1", "seq": 1, "delta": "Hola", "kind": "text"},
+            turn_id="t-1",
+            session_name="chat-1",
+        )
+        delta_frame = _data(await _next(agen))
+        sink.append("turn.text", {"text": "Hola mundo"}, turn_id="t-1", session_name="chat-1")
+        sink.append("turn.completed", {"text": "done"}, turn_id="t-1", session_name="chat-1")
+        text_frame = _data(await _next(agen))
+        terminal_frame = _data(await _next(agen))
+    finally:
+        await agen.aclose()
+
+    assert delta_frame["type"] == "turn.delta"
+    assert delta_frame["v"] == 1
+    assert delta_frame["event_id"] == delta.event_id
+    assert delta_frame["payload"] == {
+        "turn_id": "t-1",
+        "seq": 1,
+        "delta": "Hola",
+        "kind": "text",
+    }
+    assert text_frame["type"] == "turn.text"
+    assert text_frame["payload"] == {"text": "Hola mundo"}
+    assert terminal_frame["type"] == "turn.completed"
+
+
+async def test_delta_is_never_replayed_after_last_event_id() -> None:
+    sink = ConversationEventSink("api:abc")
+    started = sink.append("turn.started", {}, turn_id="t-1")
+    delta = sink.emit_delta(
+        {"turn_id": "t-1", "seq": 1, "delta": "x", "kind": "text"}, turn_id="t-1"
+    )
+    text = sink.append("turn.text", {"text": "x"}, turn_id="t-1")
+    assert delta.event_id > started.event_id
+
+    replay = sink.replay(started.event_id)
+    assert [event.event_id for event in replay.events] == [text.event_id]
+    assert all(event.type != "turn.delta" for event in replay.events)
+
+
+def test_slow_consumer_drops_only_deltas_and_keeps_text_and_terminal() -> None:
+    sink = ConversationEventSink("api:slow")
+    subscription = sink.subscribe(max_queue=2)
+    sink.append("turn.text", {"text": "old"}, turn_id="t-1")
+    text = sink.append("turn.text", {"text": "final"}, turn_id="t-1")
+    assert subscription.queue.qsize() == 2
+
+    sink.emit_delta(
+        {"turn_id": "t-1", "seq": 1, "delta": "x", "kind": "text"}, turn_id="t-1"
+    )
+    assert subscription.queue.qsize() == 2
+    assert subscription.needs_resync is False
+
+    terminal = sink.append("turn.completed", {}, turn_id="t-1")
+    queued: list[Any] = []
+    while not subscription.queue.empty():
+        queued.append(subscription.queue.get_nowait())
+    assert subscription.needs_resync is False
+    assert terminal in queued
+    assert text in queued
+    assert all(item.type != "turn.delta" for item in queued)
+    assert text.event_id < terminal.event_id

@@ -115,6 +115,7 @@ class _View:
 
     def __init__(self) -> None:
         self.sent: list[str] = []
+        self.deltas: list[str] = []
         self.first_update = asyncio.Event()
 
     async def send(self, text: str) -> bool:
@@ -123,6 +124,17 @@ class _View:
 
     async def start_progress(self) -> _Handle:
         self.handle = _Handle(self)
+        return self.handle
+
+
+class _DeltaHandle(_Handle):
+    async def delta(self, text: str) -> None:
+        self._view.deltas.append(text)
+
+
+class _DeltaView(_View):
+    async def start_progress(self) -> _DeltaHandle:
+        self.handle = _DeltaHandle(self)
         return self.handle
 
 
@@ -142,6 +154,8 @@ class _Backend:
         self._result = result
         self._gate = gate
         self.received_on_progress: Any = None
+        self.received_on_delta: Any = None
+        self.received_kwargs: set[str] = set()
 
     async def execute(
         self,
@@ -153,10 +167,18 @@ class _Backend:
         source_label: str = "",
         timeout: float | None = None,
         on_progress: Any = None,
+        on_delta: Any = None,
     ) -> AIBackendResult:
         self.received_on_progress = on_progress
+        self.received_on_delta = on_delta
+        if on_progress is not None:
+            self.received_kwargs.add("on_progress")
+        if on_delta is not None:
+            self.received_kwargs.add("on_delta")
         if on_progress is not None:
             await on_progress("texto en vivo")
+        if on_delta is not None:
+            await on_delta("delta en vivo")
         if self._gate is not None:
             await asyncio.wait_for(self._gate.wait(), timeout=_WAIT_TIMEOUT)
         return self._result
@@ -309,5 +331,57 @@ async def test_unapplied_permission_decision_is_visible_not_a_silent_success() -
     assert view.sent == [f"Respuesta final\n\n{TELEGRAM_STRINGS.permission_not_accepted_notice}"]
     assert view.handle.finished == []
     assert view.handle.errors == [
-        "\u26a0\ufe0f La decisión de permiso no se aplicó en el servidor."
+        "\u26a0\ufe0f La decisi\u00f3n de permiso no se aplic\u00f3 en el servidor."
     ]
+
+
+async def test_live_backend_with_delta_handle_streams_deltas_and_keeps_final_text() -> None:
+    backend = _Backend(live=True, result=AIBackendResult(stdout="Respuesta final"))
+    view = _DeltaView()
+    service = PromptService(
+        session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
+    )
+
+    await _run(service, conv(1), view)
+
+    assert "on_delta" in backend.received_kwargs
+    assert backend.received_on_delta is not None
+    assert view.deltas == ["delta en vivo"]
+    assert view.handle.updates == ["texto en vivo"]
+    assert view.sent == ["Respuesta final"]
+    assert view.handle.finished == ["\u2705 Completado."]
+
+
+async def test_live_backend_without_delta_handle_does_not_pass_on_delta() -> None:
+    backend = _Backend(live=True, result=AIBackendResult(stdout="listo"))
+    view = _View()
+    service = PromptService(
+        session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
+    )
+
+    await _run(service, conv(1), view)
+
+    assert backend.received_on_delta is None
+    assert "on_delta" not in backend.received_kwargs
+    assert "on_progress" in backend.received_kwargs
+
+
+async def test_cli_backend_never_receives_on_delta_even_with_delta_handle(monkeypatch) -> None:
+    import services.prompt_service as prompt_service
+
+    monkeypatch.setattr(prompt_service, "PROGRESS_UPDATE_INTERVAL", 0.01)
+    view = _DeltaView()
+    backend = _Backend(
+        live=False, result=AIBackendResult(stdout="listo"), gate=view.first_update
+    )
+    service = PromptService(
+        session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
+    )
+
+    await _run(service, conv(1), view)
+
+    assert backend.received_on_delta is None
+    assert "on_delta" not in backend.received_kwargs
+    assert view.deltas == []
+    assert view.handle.updates
+    assert view.sent == ["listo"]

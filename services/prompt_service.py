@@ -50,6 +50,7 @@ from core_config import (
     normalize_max_concurrent_turns,
 )
 from services.agent_sessions import Message, MessagePart, is_valid_real_id
+from services.chat_view import DeltaHandle
 from services.concurrency import (
     ConcurrencyPolicy,
     GlobalLimitPolicy,
@@ -992,6 +993,14 @@ class PromptService:
             # decision so a live-progress backend can replace the ticker.
             backend = await self._create_backend(key, ctx.provider)
             live_progress = getattr(backend, "supports_live_progress", False)
+            # Additive delta seam: only live backends receive ``on_delta`` AND
+            # only when the progress handle actually implements ``DeltaHandle``
+            # (older frontends/doubles keep working untouched).
+            on_delta: Callable[[str], Awaitable[None]] | None = (
+                handle.delta
+                if live_progress and isinstance(handle, DeltaHandle)
+                else None
+            )
 
             progress_task: asyncio.Task[Any] | None = None
             if not live_progress:
@@ -1015,6 +1024,7 @@ class PromptService:
                     view.source_label,
                     backend=backend,
                     on_progress=handle.update if live_progress else None,
+                    on_delta=on_delta,
                 )
             except Exception as exc:
                 # A typed backend failure (stream stalled, session.error, ...)
@@ -1128,6 +1138,7 @@ class PromptService:
         *,
         backend: AIBackend,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
+        on_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Execute the prompt using ONLY the frozen :class:`TurnContext`.
 
@@ -1157,9 +1168,10 @@ class PromptService:
                 "permission_reply_not_accepted": False,
             }
 
-        # ``on_progress`` is only forwarded when the backend streams: the CLI
-        # backend (and test doubles) accept it, but there is nothing to push.
-        if on_progress is None:
+        # ``on_progress``/``on_delta`` are only forwarded when not None so
+        # older test doubles/fakes without the keyword keep working and the
+        # CLI backend never receives a delta callback.
+        if on_progress is None and on_delta is None:
             result = await backend.execute(
                 prompt=prompt,
                 model=ctx.model,
@@ -1168,6 +1180,28 @@ class PromptService:
                 workdir=str(workdir),
                 source_label=source_label,
                 timeout=cast("float | None", ctx.timeout),
+            )
+        elif on_delta is None:
+            result = await backend.execute(
+                prompt=prompt,
+                model=ctx.model,
+                session_id=ctx.real_id,
+                agent=ctx.agent,
+                workdir=str(workdir),
+                source_label=source_label,
+                timeout=cast("float | None", ctx.timeout),
+                on_progress=on_progress,
+            )
+        elif on_progress is None:
+            result = await backend.execute(
+                prompt=prompt,
+                model=ctx.model,
+                session_id=ctx.real_id,
+                agent=ctx.agent,
+                workdir=str(workdir),
+                source_label=source_label,
+                timeout=cast("float | None", ctx.timeout),
+                on_delta=on_delta,
             )
         else:
             result = await backend.execute(
@@ -1179,6 +1213,7 @@ class PromptService:
                 source_label=source_label,
                 timeout=cast("float | None", ctx.timeout),
                 on_progress=on_progress,
+                on_delta=on_delta,
             )
         return {
             "stdout": result.stdout,
