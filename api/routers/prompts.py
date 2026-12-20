@@ -11,6 +11,7 @@ reads that sink, so a client disconnect never cancels the turn (O9).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -26,7 +27,7 @@ from api.deps import (
     require_client,
 )
 from api.errors import ApiError
-from api.idempotency import IdempotencyStore
+from api.idempotency import IdempotencyPort
 from api.metrics import MetricsRegistry
 from api.permission_presenter import SessionConvIndex
 from api.schemas import (
@@ -166,7 +167,7 @@ async def submit_prompt(
     body: PromptSubmitRequest,
     identity: Annotated[ClientIdentity, Depends(require_client)],
     core: Annotated[CoreStack, Depends(get_core)],
-    idempotency: Annotated[IdempotencyStore, Depends(get_idempotency)],
+    idempotency: Annotated[IdempotencyPort, Depends(get_idempotency)],
     broker: Annotated[EventBroker, Depends(get_broker)],
     index: Annotated[SessionConvIndex, Depends(get_session_conv_index)],
     metrics: Annotated[MetricsRegistry, Depends(get_metrics)],
@@ -177,19 +178,37 @@ async def submit_prompt(
     # turn (execute starts inside submit) already routes to this conversation.
     if real_id is not None:
         index.register(real_id, identity.cid)
-    if body.client_msg_id is not None:
-        cached = idempotency.get(identity.cid, body.client_msg_id)
-        if cached is not None:
-            return PromptSubmitResponse(
-                turn_id=cached.turn_id, status=cached.status, session=session_name
-            )
 
     # Seed the view with the core's turn-id format so the SSE events and the
     # ``202`` response agree even before ``submit`` reports the accepted id
     # (W2: one format, core-owned; no protocol-distinct ``t-`` prefix).
     turn_id = new_turn_id()
+    reserved_turn_id: str | None = None
+    if body.client_msg_id is not None:
+        reservation = await idempotency.areserve(
+            identity.cid,
+            body.client_msg_id,
+            turn_id,
+            _ACCEPTED_STATUS,
+        )
+        if not reservation.created:
+            return PromptSubmitResponse(
+                turn_id=reservation.entry.turn_id,
+                status=reservation.entry.status,
+                session=session_name,
+            )
+        reserved_turn_id = turn_id
+
     # ``create_app`` always installs the broker (O14); there is no orphan sink.
     sink = broker.sink_for(str(identity.cid))
+    on_terminal: Callable[[str], Awaitable[None]] | None = None
+    if body.client_msg_id is not None:
+        message_id = body.client_msg_id
+
+        async def _update_idempotency_status(status: str) -> None:
+            await idempotency.aupdate_status(identity.cid, message_id, status)
+
+        on_terminal = _update_idempotency_status
     view = ApiChatView(
         identity.cid,
         turn_id,
@@ -198,16 +217,29 @@ async def submit_prompt(
         metrics=metrics,
         source_label=body.source_label,
         strings=body.strings,
+        on_terminal=on_terminal,
     )
-    result = await core.prompt_service.submit(
-        identity.cid,
-        session_name,
-        body.text,
-        view,
-        gate=AllowAllGate(),
-        handler="api_prompt",
-        background=True,
-    )
+    if reserved_turn_id is not None:
+        result = await core.prompt_service.submit(
+            identity.cid,
+            session_name,
+            body.text,
+            view,
+            gate=AllowAllGate(),
+            handler="api_prompt",
+            background=True,
+            turn_id=reserved_turn_id,
+        )
+    else:
+        result = await core.prompt_service.submit(
+            identity.cid,
+            session_name,
+            body.text,
+            view,
+            gate=AllowAllGate(),
+            handler="api_prompt",
+            background=True,
+        )
     # Adopt the core-generated id as the single source of truth. No ``await`` has
     # happened since ``submit`` returned, so the background turn has not emitted
     # an event yet: retagging the view here keeps SSE and the response identical.
@@ -217,6 +249,10 @@ async def submit_prompt(
     if result.reconcile is not None:
         metrics.record_reconcile(_reconcile_label(result.reconcile))
     if result.busy:
+        if reserved_turn_id is not None and body.client_msg_id is not None:
+            await idempotency.adelete_if_running(
+                identity.cid, body.client_msg_id, reserved_turn_id
+            )
         # Pure rejection: the same session already has a turn
         # (``session_busy``) or the distinct-session limit is reached
         # (``concurrency_limit``). Never enqueued (R-API-08 / R-CONC-02).
@@ -243,6 +279,10 @@ async def submit_prompt(
             extra={"reason": reason},
         )
     if not result.accepted:
+        if reserved_turn_id is not None and body.client_msg_id is not None:
+            await idempotency.adelete_if_running(
+                identity.cid, body.client_msg_id, reserved_turn_id
+            )
         raise ApiError(403, "forbidden", "auth", "prompt submission was denied")
 
     # ``submit`` reconciled the session id; record it so the permission presenter
@@ -251,8 +291,6 @@ async def submit_prompt(
     if result.session_id is not None:
         index.register(result.session_id, identity.cid)
 
-    if body.client_msg_id is not None:
-        idempotency.put(identity.cid, body.client_msg_id, turn_id, _ACCEPTED_STATUS)
     return PromptSubmitResponse(
         turn_id=turn_id,
         status=_ACCEPTED_STATUS,

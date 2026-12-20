@@ -50,6 +50,7 @@ class FakePromptService:
         gate: object = None,
         handler: str = "submit",
         background: bool = False,
+        turn_id: str | None = None,
     ) -> SubmissionResult:
         self.submit_calls.append(
             {
@@ -60,6 +61,7 @@ class FakePromptService:
                 "gate": gate,
                 "handler": handler,
                 "background": background,
+                "turn_id": turn_id,
             }
         )
         if self.submit_hook is not None:
@@ -156,6 +158,49 @@ def test_idempotent_retry_returns_same_turn(tmp_path: Path) -> None:
     assert first.json()["turn_id"] == second.json()["turn_id"]
     assert len(service.submit_calls) == 1
     assert len(idempotency) == 1
+    assert service.submit_calls[0]["turn_id"] == first.json()["turn_id"]
+
+
+def test_busy_with_client_msg_id_rolls_back_reservation(tmp_path: Path) -> None:
+    service = FakePromptService(
+        submit_result=SubmissionResult(
+            accepted=False, busy=True, reason="session_busy"
+        )
+    )
+    idempotency = IdempotencyStore(window=600.0)
+    client, _store, token, _cid = build_client(
+        _core(service), tmp_path, idempotency=idempotency
+    )
+    payload = {"text": "hello", "client_msg_id": "msg-busy"}
+    with client:
+        first = client.post("/v1/prompts", json=payload, headers=auth(token))
+        assert first.status_code == 409
+        assert len(idempotency) == 0
+        service.submit_result = SubmissionResult(accepted=True)
+        retry = client.post("/v1/prompts", json=payload, headers=auth(token))
+    assert retry.status_code == 202
+    assert len(idempotency) == 1
+    assert len(service.submit_calls) == 2
+
+
+def test_forbidden_with_client_msg_id_rolls_back_reservation(tmp_path: Path) -> None:
+    service = FakePromptService(
+        submit_result=SubmissionResult(accepted=False, busy=False)
+    )
+    idempotency = IdempotencyStore(window=600.0)
+    client, _store, token, _cid = build_client(
+        _core(service), tmp_path, idempotency=idempotency
+    )
+    payload = {"text": "hello", "client_msg_id": "msg-denied"}
+    with client:
+        first = client.post("/v1/prompts", json=payload, headers=auth(token))
+        assert first.status_code == 403
+        assert len(idempotency) == 0
+        service.submit_result = SubmissionResult(accepted=True)
+        retry = client.post("/v1/prompts", json=payload, headers=auth(token))
+    assert retry.status_code == 202
+    assert len(idempotency) == 1
+    assert len(service.submit_calls) == 2
 
 
 def test_cancel_is_idempotent(tmp_path: Path) -> None:

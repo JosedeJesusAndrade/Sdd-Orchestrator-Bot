@@ -26,8 +26,10 @@ the core seam and the transport-only sink.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 
 from api.metrics import MetricsRegistry
 from api.sse import ConversationEventSink
@@ -122,6 +124,7 @@ class ApiChatView:
         metrics: MetricsRegistry | None = None,
         source_label: str | None = None,
         strings: CoreStrings | Mapping[str, str] | None = None,
+        on_terminal: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.conversation = conversation
         self.turn_id = turn_id
@@ -129,6 +132,8 @@ class ApiChatView:
         self.session_name = session_name
         self._sink = sink
         self._metrics = metrics
+        self._on_terminal = on_terminal
+        self._terminal_tasks: set[asyncio.Task[None]] = set()
         self._started_at: float | None = None
         if source_label is not None:
             self.source_label = source_label
@@ -182,14 +187,58 @@ class ApiChatView:
         """
         self._sink.end_turn(self.turn_id, self.session_name)
         self.emit(event_type, payload)
-        if self._metrics is not None:
-            outcome = _TERMINAL_OUTCOME.get(event_type)
-            if outcome is not None:
-                elapsed = (
-                    None if self._started_at is None else time.monotonic() - self._started_at
-                )
-                self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
+        outcome = _TERMINAL_OUTCOME.get(event_type)
+        if self._metrics is not None and outcome is not None:
+            elapsed = (
+                None if self._started_at is None else time.monotonic() - self._started_at
+            )
+            self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
+        if outcome is not None:
+            self._schedule_terminal_callback(outcome)
         self._log_turn("turn_finished", extra={"terminal_event": event_type})
+
+    def _schedule_terminal_callback(self, status: str) -> None:
+        """Schedule the fail-open terminal callback without blocking the stream."""
+        callback = self._on_terminal
+        if callback is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            logger.warning(
+                "terminal callback skipped without running loop",
+                extra={
+                    "event": "terminal_callback_skipped",
+                    "turn_id": self.turn_id,
+                    "status": status,
+                },
+            )
+            return
+
+        async def _run() -> None:
+            try:
+                await callback(status)
+            except Exception as exc:
+                logger.warning(
+                    "terminal callback failed",
+                    extra={
+                        "event": "terminal_callback_failed",
+                        "turn_id": self.turn_id,
+                        "status": status,
+                        "error_type": type(exc).__name__,
+                    },
+                )
+
+        task = loop.create_task(_run())
+        self._terminal_tasks.add(task)
+
+        def _discard(done: asyncio.Task[None]) -> None:
+            self._terminal_tasks.discard(done)
+            if not done.cancelled():
+                with contextlib.suppress(asyncio.CancelledError):
+                    done.exception()
+
+        task.add_done_callback(_discard)
 
     def _log_turn(self, event: str, *, extra: dict[str, object] | None = None) -> None:
         """Log a turn lifecycle line with request_id, client_id, conv and session."""

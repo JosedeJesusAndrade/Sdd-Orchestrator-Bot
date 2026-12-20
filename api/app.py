@@ -17,7 +17,10 @@ from fastapi.responses import JSONResponse
 
 from api.config import ApiSettings
 from api.errors import install_exception_handlers
-from api.idempotency import IdempotencyStore
+from api.idempotency import (
+    IdempotencyPort,
+    PersistentIdempotencyStore,
+)
 from api.metrics import MetricsRegistry
 from api.middleware import RequestContextMiddleware
 from api.pairing import PairingStore
@@ -38,9 +41,13 @@ from api.routers.settings import router as settings_router
 from api.routers.status import router as status_router
 from api.routers.workdir import router as workdir_router
 from api.sse import EventBroker
+from api.state_db import SqliteStateStore
 from api.tokens import TokenStore
 from services.composition import CoreStack
 from services.ports import ConcurrencyStatusSource
+from utils.logging import get_module_logger
+
+logger = get_module_logger(__name__)
 
 API_TITLE = "SDD Orchestrator Bot API"
 API_VERSION = "1"
@@ -78,7 +85,61 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             add_presenter(presenter)
             app.state.permission_presenter = presenter
-    yield
+    state_store = cast(SqliteStateStore | None, getattr(app.state, "state_store", None))
+    idempotency_store = cast(
+        IdempotencyPort | None, getattr(app.state, "idempotency", None)
+    )
+    try:
+        initialized_by_idempotency = False
+        init_idempotency = getattr(idempotency_store, "initialize", None)
+        if callable(init_idempotency):
+            try:
+                await init_idempotency()
+                initialized_by_idempotency = True
+            except Exception as exc:
+                logger.warning(
+                    "idempotency store initialize failed",
+                    extra={
+                        "event": "state_db_startup_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+        if state_store is not None and not initialized_by_idempotency:
+            try:
+                await state_store.initialize()
+            except Exception as exc:
+                logger.warning(
+                    "state store initialize failed",
+                    extra={
+                        "event": "state_db_startup_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
+        yield
+    finally:
+        try:
+            close_idempotency = getattr(idempotency_store, "aclose", None)
+            if callable(close_idempotency):
+                await close_idempotency()
+        except Exception as exc:
+            logger.warning(
+                "idempotency store shutdown failed",
+                extra={
+                    "event": "state_db_shutdown_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+        if state_store is not None:
+            try:
+                await state_store.aclose()
+            except Exception as exc:
+                logger.warning(
+                    "state store shutdown failed",
+                    extra={
+                        "event": "state_db_shutdown_failed",
+                        "error_type": type(exc).__name__,
+                    },
+                )
 
 
 def create_app(
@@ -88,7 +149,8 @@ def create_app(
     broker: EventBroker | None = None,
     token_store: TokenStore | None = None,
     pairing: PairingStore | None = None,
-    idempotency: IdempotencyStore | None = None,
+    idempotency: IdempotencyPort | None = None,
+    state_store: SqliteStateStore | None = None,
     session_conv_index: SessionConvIndex | None = None,
     metrics: MetricsRegistry | None = None,
 ) -> FastAPI:
@@ -125,10 +187,20 @@ def create_app(
     )
     app.state.token_store = store
     app.state.pairing = pairing_store
+    state = (
+        state_store
+        if state_store is not None
+        else SqliteStateStore(
+            resolved.state_db_path,
+            max_events=resolved.event_log_max_events,
+            ttl=float(resolved.event_log_ttl_seconds),
+        )
+    )
+    app.state.state_store = state
     app.state.idempotency = (
         idempotency
         if idempotency is not None
-        else IdempotencyStore(window=resolved.idempotency_window)
+        else PersistentIdempotencyStore(state, window=resolved.idempotency_window)
     )
     app.state.session_conv_index = (
         session_conv_index if session_conv_index is not None else SessionConvIndex()

@@ -426,6 +426,60 @@ API_CORS_ORIGINS = _csv(os.getenv("API_CORS_ORIGINS", ""))
 API_PAIRING_TTL = _int(os.getenv("API_PAIRING_TTL"), 300)
 #: SQLite path for the device token store.
 API_TOKENS_PATH = os.getenv("API_TOKENS_PATH", "data/api_tokens.db")
+#: Default path for the API state SQLite database (idempotency + event log).
+DEFAULT_API_STATE_DB = "data/api_state.db"
+#: Default bounds for durable event-log retention.
+DEFAULT_EVENT_LOG_MAX_EVENTS = 512
+DEFAULT_EVENT_LOG_TTL_SECONDS = 86400
+MIN_EVENT_LOG_MAX_EVENTS = 1
+MAX_EVENT_LOG_MAX_EVENTS = 100000
+MIN_EVENT_LOG_TTL_SECONDS = 1
+MAX_EVENT_LOG_TTL_SECONDS = 31536000
+
+
+def normalize_state_db_path(raw: str | None) -> str:
+    """Normalize ``API_STATE_DB``: unset/blank falls back to the default path."""
+    if raw is None:
+        return DEFAULT_API_STATE_DB
+    text = raw.strip()
+    if text == "":
+        _warn_invalid_env("API_STATE_DB", raw, DEFAULT_API_STATE_DB)
+        return DEFAULT_API_STATE_DB
+    return text
+
+
+def normalize_event_log_max_events(raw: str | None) -> int:
+    """Parse ``API_EVENT_LOG_MAX_EVENTS`` (default 512, valid 1..100000)."""
+    return _bounded_int(
+        "API_EVENT_LOG_MAX_EVENTS",
+        raw,
+        DEFAULT_EVENT_LOG_MAX_EVENTS,
+        minimum=MIN_EVENT_LOG_MAX_EVENTS,
+        maximum=MAX_EVENT_LOG_MAX_EVENTS,
+    )
+
+
+def normalize_event_log_ttl_seconds(raw: str | None) -> int:
+    """Parse ``API_EVENT_LOG_TTL_SECONDS`` (default 86400, valid 1..31536000)."""
+    return _bounded_int(
+        "API_EVENT_LOG_TTL_SECONDS",
+        raw,
+        DEFAULT_EVENT_LOG_TTL_SECONDS,
+        minimum=MIN_EVENT_LOG_TTL_SECONDS,
+        maximum=MAX_EVENT_LOG_TTL_SECONDS,
+    )
+
+
+#: SQLite path for API state (idempotency + durable SSE event log).
+API_STATE_DB = normalize_state_db_path(os.getenv("API_STATE_DB"))
+#: Maximum durable events retained per conversation.
+API_EVENT_LOG_MAX_EVENTS = normalize_event_log_max_events(
+    os.getenv("API_EVENT_LOG_MAX_EVENTS")
+)
+#: Maximum age (seconds) of durable events retained per conversation.
+API_EVENT_LOG_TTL_SECONDS = normalize_event_log_ttl_seconds(
+    os.getenv("API_EVENT_LOG_TTL_SECONDS")
+)
 #: SSE heartbeat interval, seconds (D-SPEC-03: 15-25 recommended).
 API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)
 #: Max simultaneous turns across DISTINCT sessions of one conversation (P2).

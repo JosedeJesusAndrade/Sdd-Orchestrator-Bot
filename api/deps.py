@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from api.config import ApiSettings
 from api.errors import ApiError
-from api.idempotency import IdempotencyStore
+from api.idempotency import IdempotencyPort
 from api.keys import mint_conversation_key
 from api.metrics import MetricsRegistry
 from api.pairing import PairingStore
@@ -60,9 +60,9 @@ def get_broker(request: Request) -> EventBroker:
     return cast(EventBroker, request.app.state.broker)
 
 
-def get_idempotency(request: Request) -> IdempotencyStore:
-    """Return the prompt-idempotency map attached by ``create_app``."""
-    return cast(IdempotencyStore, request.app.state.idempotency)
+def get_idempotency(request: Request) -> IdempotencyPort:
+    """Return the prompt-idempotency store attached by ``create_app``."""
+    return cast(IdempotencyPort, request.app.state.idempotency)
 
 
 def get_session_conv_index(request: Request) -> SessionConvIndex:

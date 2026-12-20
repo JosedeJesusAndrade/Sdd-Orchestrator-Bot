@@ -41,6 +41,9 @@ EXPECTED_KEYS = {
     "API_CORS_ORIGINS",
     "API_PAIRING_TTL",
     "API_TOKENS_PATH",
+    "API_STATE_DB",
+    "API_EVENT_LOG_MAX_EVENTS",
+    "API_EVENT_LOG_TTL_SECONDS",
     "API_SSE_HEARTBEAT",
     "API_SSE_MAX_BUFFER",
     "API_SSE_RETRY_MS",
@@ -83,6 +86,9 @@ def test_env_example_contract(content: str) -> None:
     assert "OPENCODE_SERVER_PORT=4096" in content
     assert "OPENCODE_TIMEOUT=300" in content
     assert "BOT_LOG_FORMAT=text" in content
+    assert "API_STATE_DB=data/api_state.db" in content
+    assert "API_EVENT_LOG_MAX_EVENTS=512" in content
+    assert "API_EVENT_LOG_TTL_SECONDS=86400" in content
 
 
 def test_env_example_documents_two_process_split_and_chat_tokens(content: str) -> None:

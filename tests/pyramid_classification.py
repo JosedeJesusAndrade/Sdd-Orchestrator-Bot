@@ -38,10 +38,14 @@ from __future__ import annotations
 # relative_time/message_count_label, _normalize_markdown):
 # unit=998, component=448, integration=466, architecture=44, static=50, e2e=4
 # (B=1912, G=94, E=4, T=2010).
+# Plus g3-streaming-and-persistence F1/F2 (SQLite state DB + persistent
+# idempotency; unit/component/integration): unit=1022, component=450,
+# integration=473, architecture=44, static=50, e2e=4
+# (B=1945, G=94, E=4, T=2043).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 998,
-    'component': 448,
-    'integration': 466,
+    'unit': 1022,
+    'component': 450,
+    'integration': 473,
     'architecture': 44,
     'static': 50,
     'e2e': 4,
@@ -104,6 +108,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/api/test_sse_replay.py': 'unit',
     'tests/api/test_sse_resync.py': 'unit',
     'tests/api/test_sse_sink.py': 'unit',
+    'tests/api/test_state_db.py': 'unit',
     'tests/api/test_sse_stream.py': 'unit',
     'tests/api/test_terminal_survives_overflow.py': 'unit',
     'tests/api/test_tokens.py': 'integration',

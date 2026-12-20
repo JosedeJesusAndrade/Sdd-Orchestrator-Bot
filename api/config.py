@@ -21,6 +21,9 @@ API_PORT: int = core_config.API_PORT
 API_CORS_ORIGINS: tuple[str, ...] = core_config.API_CORS_ORIGINS
 API_PAIRING_TTL: int = core_config.API_PAIRING_TTL
 API_TOKENS_PATH: str = core_config.API_TOKENS_PATH
+API_STATE_DB: str = core_config.API_STATE_DB
+API_EVENT_LOG_MAX_EVENTS: int = core_config.API_EVENT_LOG_MAX_EVENTS
+API_EVENT_LOG_TTL_SECONDS: int = core_config.API_EVENT_LOG_TTL_SECONDS
 API_SSE_HEARTBEAT: float = core_config.API_SSE_HEARTBEAT
 API_SSE_MAX_BUFFER: int = core_config.API_SSE_MAX_BUFFER
 API_SSE_RETRY_MS: int = core_config.API_SSE_RETRY_MS
@@ -41,6 +44,9 @@ class ApiSettings:
     cors_origins: tuple[str, ...]
     pairing_ttl: int
     tokens_path: str
+    state_db_path: str
+    event_log_max_events: int
+    event_log_ttl_seconds: int
     sse_heartbeat: float
     sse_max_buffer: int
     sse_retry_ms: int
@@ -59,6 +65,9 @@ class ApiSettings:
             cors_origins=API_CORS_ORIGINS,
             pairing_ttl=API_PAIRING_TTL,
             tokens_path=API_TOKENS_PATH,
+            state_db_path=API_STATE_DB,
+            event_log_max_events=API_EVENT_LOG_MAX_EVENTS,
+            event_log_ttl_seconds=API_EVENT_LOG_TTL_SECONDS,
             sse_heartbeat=API_SSE_HEARTBEAT,
             sse_max_buffer=API_SSE_MAX_BUFFER,
             sse_retry_ms=API_SSE_RETRY_MS,

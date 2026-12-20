@@ -23,10 +23,11 @@ from services.conversation import ConversationKey
 
 
 def make_settings(tmp_path: Path, *, idempotency_window: float = 600.0) -> ApiSettings:
-    """Return settings with an isolated SQLite token store."""
+    """Return settings with isolated SQLite token and state stores."""
     return replace(
         ApiSettings.from_config(),
         tokens_path=str(tmp_path / "tokens.db"),
+        state_db_path=str(tmp_path / "api_state.db"),
         idempotency_window=idempotency_window,
     )
 

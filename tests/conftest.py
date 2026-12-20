@@ -26,6 +26,13 @@ _TEST_ENGINE_CAPACITY = _TEST_LOG_DIR / "engine_capacity.json"
 _TEST_ENGINE_CAPACITY.unlink(missing_ok=True)
 os.environ["API_ENGINE_CAPACITY_PATH"] = str(_TEST_ENGINE_CAPACITY)
 
+# Isolate the API state SQLite database: tests that build an app with default
+# settings must never create/touch the real ``data/api_state.db`` in the repo.
+# Set BEFORE importing core_config (it is read at import time).
+_TEST_STATE_DB = _TEST_LOG_DIR / "api_state.db"
+_TEST_STATE_DB.unlink(missing_ok=True)
+os.environ["API_STATE_DB"] = str(_TEST_STATE_DB)
+
 # Neutralize the master API switch so a developer's local .env (e.g.
 # API_ENABLED=1 to run the server) can never leak into the suite: the
 # documented code default is OFF, and load_dotenv() will not overwrite a key

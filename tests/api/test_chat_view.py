@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+
+import pytest
 
 from api.chat_view import API_STRINGS, ApiChatView
 from api.sse import ConversationEventSink
@@ -20,6 +24,7 @@ def _view(
     sink: ConversationEventSink | None = None,
     source_label: str | None = None,
     strings: CoreStrings | Mapping[str, str] | None = None,
+    on_terminal: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[ConversationEventSink, ApiChatView]:
     resolved = sink if sink is not None else ConversationEventSink(str(_CID))
     return resolved, ApiChatView(
@@ -30,6 +35,7 @@ def _view(
         session_name=session_name,
         source_label=source_label,
         strings=strings,
+        on_terminal=on_terminal,
     )
 
 
@@ -213,3 +219,63 @@ def test_explicit_core_strings_bundle_is_preserved() -> None:
     )
     _sink, view = _view(strings=custom)
     assert view.strings is custom
+
+
+async def test_terminal_callback_receives_mapped_statuses() -> None:
+    observed: list[str] = []
+
+    async def on_terminal(status: str) -> None:
+        observed.append(status)
+
+    sink = ConversationEventSink(str(_CID))
+    completed_view = ApiChatView(
+        _CID, "t-ok", sink, session_name="chat-1", on_terminal=on_terminal
+    )
+    handle = await completed_view.start_progress()
+    await handle.finish("done")
+    for _ in range(100):
+        if observed:
+            break
+        await asyncio.sleep(0)
+
+    error_sink = ConversationEventSink(str(_CID))
+    error_view = ApiChatView(
+        _CID, "t-err", error_sink, session_name="chat-2", on_terminal=on_terminal
+    )
+    error_handle = await error_view.start_progress()
+    await error_handle.error("boom")
+    for _ in range(100):
+        if len(observed) == 2:
+            break
+        await asyncio.sleep(0)
+
+    cancelled_sink = ConversationEventSink(str(_CID))
+    cancelled_view = ApiChatView(
+        _CID, "t-cancel", cancelled_sink, session_name="chat-3", on_terminal=on_terminal
+    )
+    cancelled_handle = await cancelled_view.start_progress()
+    await cancelled_handle.error(cancelled_view.strings.cancelled)
+    for _ in range(100):
+        if len(observed) == 3:
+            break
+        await asyncio.sleep(0)
+
+    assert observed == ["completed", "error", "cancelled"]
+
+
+async def test_terminal_callback_failure_is_fail_open(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def on_terminal(_status: str) -> None:
+        raise RuntimeError("persistence down")
+
+    sink, view = _view(on_terminal=on_terminal)
+    handle = await view.start_progress()
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        await handle.finish("done")
+        await asyncio.sleep(0)
+
+    assert sink.terminal is not None
+    assert sink.terminal.type == "turn.completed"
+    events = [getattr(record, "event", None) for record in caplog.records]
+    assert "terminal_callback_failed" in events

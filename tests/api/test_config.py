@@ -77,6 +77,30 @@ def test_api_defaults() -> None:
     assert core_config.API_MAX_CONCURRENT_TURNS == 3
 
 
+def test_state_and_event_log_helpers_defaults_and_valid_values() -> None:
+    assert core_config.normalize_state_db_path(None) == "data/api_state.db"
+    assert core_config.normalize_state_db_path(" /tmp/state.db ") == "/tmp/state.db"
+    assert core_config.normalize_event_log_max_events(None) == 512
+    assert core_config.normalize_event_log_max_events("10") == 10
+    assert core_config.normalize_event_log_max_events("100000") == 100000
+    assert core_config.normalize_event_log_ttl_seconds(None) == 86400
+    assert core_config.normalize_event_log_ttl_seconds("3600") == 3600
+    assert core_config.normalize_event_log_ttl_seconds("31536000") == 31536000
+
+
+def test_state_and_event_log_invalid_fall_back_and_warn(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="opencode_bot"):
+        assert core_config.normalize_state_db_path("") == "data/api_state.db"
+        assert core_config.normalize_state_db_path("   ") == "data/api_state.db"
+        for raw in ("0", "100001", "x"):
+            assert core_config.normalize_event_log_max_events(raw) == 512
+        for raw in ("0", "31536001", "nope"):
+            assert core_config.normalize_event_log_ttl_seconds(raw) == 86400
+    assert len(_warn_events(caplog)) == 8
+
+
 def test_max_concurrent_turns_valid_range_is_accepted() -> None:
     # 1..8 are valid; unset (None) keeps the default silently.
     assert core_config.normalize_max_concurrent_turns("1") == 1
@@ -101,6 +125,12 @@ def test_api_config_reexports_match_core() -> None:
     assert settings.port == core_config.API_PORT
     assert settings.enabled == core_config.API_ENABLED
     assert settings.sse_max_buffer == core_config.API_SSE_MAX_BUFFER
+    assert api_config.API_STATE_DB == core_config.API_STATE_DB
+    assert api_config.API_EVENT_LOG_MAX_EVENTS == core_config.API_EVENT_LOG_MAX_EVENTS
+    assert api_config.API_EVENT_LOG_TTL_SECONDS == core_config.API_EVENT_LOG_TTL_SECONDS
+    assert settings.state_db_path == core_config.API_STATE_DB
+    assert settings.event_log_max_events == core_config.API_EVENT_LOG_MAX_EVENTS
+    assert settings.event_log_ttl_seconds == core_config.API_EVENT_LOG_TTL_SECONDS
     # The effective limit is owned by the core/PromptService; ApiSettings no
     # longer stores a (misleading) configured value.
     assert not hasattr(settings, "max_concurrent_turns")
