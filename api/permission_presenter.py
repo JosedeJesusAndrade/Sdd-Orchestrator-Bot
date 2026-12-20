@@ -133,7 +133,8 @@ class ApiPermissionPresenter:
             return
 
         self._routes[request.id] = (conversation, request.session_id)
-        self._broker.sink_for(str(conversation)).append(
+        sink = await self._broker.asink_for(str(conversation))
+        sink.append(
             "permission.asked",
             {
                 "request_id": request.id,
@@ -163,7 +164,8 @@ class ApiPermissionPresenter:
             return
 
         conversation, session_id = route
-        self._broker.sink_for(str(conversation)).append(
+        sink = await self._broker.asink_for(str(conversation))
+        sink.append(
             "permission.resolved",
             {
                 "request_id": request_id,

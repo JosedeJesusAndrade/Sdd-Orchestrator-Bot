@@ -42,10 +42,14 @@ from __future__ import annotations
 # idempotency; unit/component/integration): unit=1022, component=450,
 # integration=473, architecture=44, static=50, e2e=4
 # (B=1945, G=94, E=4, T=2043).
+# Plus F3 (durable SSE event-log/replay/resync; test_sse_persistence component,
+# delta sink unit, restart replay integration): unit=1024, component=464,
+# integration=475, architecture=44, static=50, e2e=4
+# (B=1963, G=94, E=4, T=2061).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1022,
-    'component': 450,
-    'integration': 473,
+    'unit': 1024,
+    'component': 464,
+    'integration': 475,
     'architecture': 44,
     'static': 50,
     'e2e': 4,
@@ -105,6 +109,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/api/test_sse_broker.py': 'unit',
     'tests/api/test_sse_envelope.py': 'unit',
     'tests/api/test_sse_logs.py': 'unit',
+    'tests/api/test_sse_persistence.py': 'component',
     'tests/api/test_sse_replay.py': 'unit',
     'tests/api/test_sse_resync.py': 'unit',
     'tests/api/test_sse_sink.py': 'unit',

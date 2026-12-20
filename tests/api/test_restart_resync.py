@@ -1,9 +1,12 @@
-"""Restart -> ``resync`` + server reconciliation (task 9.2 / R-SSE-04, R-RES-03).
+"""Restart reconnect: durable replay vs ``resync`` + reconciliation (R-SSE-04, R-RES-03).
 
-A restart loses the in-memory sink, so a client that reconnects with an old
-``Last-Event-ID`` gets ``resync`` (there is no durable event log in v1). After
-the resync the client re-fetches history and the server-derived turn state, and
-the API answers from the reconciled truth instead of leaving the UI "loading".
+Without a durable store (in-memory broker) a restart loses the sink, so a client
+that reconnects with an old ``Last-Event-ID`` gets ``resync`` with ``unknown``.
+With the durable event-log (``SqliteStateStore`` on the same DB path) a retained
+id replays persisted events and continues live; only expired ids (retention/TTL)
+or unknown/invalid ids produce ``resync`` (``expired``/``unknown``). After any
+resync the client re-fetches history and the server-derived turn state, and the
+API answers from the reconciled truth instead of leaving the UI "loading".
 
 The SSE handshake uses a brand-new broker (a restart) while the REST re-fetch
 runs through the REAL app/router with fake services, matching the documented
@@ -19,8 +22,15 @@ from typing import Any, cast
 import httpx
 
 from api.app import create_app
+from api.event_log import SqliteEventLog
 from api.keys import mint_conversation_key
-from api.sse import EventBroker, event_stream
+from api.sse import (
+    RESYNC_EXPIRED,
+    RESYNC_UNKNOWN,
+    EventBroker,
+    event_stream,
+)
+from api.state_db import SqliteStateStore
 from api.tokens import TokenStore
 from services.agent_sessions import Message
 from services.conversation import ConversationKey
@@ -152,6 +162,90 @@ async def test_restart_empty_buffer_emits_resync_then_state_is_reconciled(
 
     # The REST path used a different token; the resync conversation is unaffected.
     assert str(cid) != _CID
+
+
+async def test_restart_with_durable_log_replays_retained_events(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "api_state.db"
+    old_store = SqliteStateStore(str(path))
+    await old_store.initialize()
+    old_broker = EventBroker(event_log=SqliteEventLog(old_store))
+    try:
+        old_sink = await old_broker.asink_for(_CID)
+        first = old_sink.append("turn.started", {}, turn_id="t-1")
+        old_sink.append("turn.text", {"text": "hola"}, turn_id="t-1")
+        terminal = old_sink.append("turn.completed", {"text": "hola"}, turn_id="t-1")
+        await old_sink.flush()
+    finally:
+        await old_broker.aclose()
+        await old_store.aclose()
+
+    new_store = SqliteStateStore(str(path))
+    await new_store.initialize()
+    new_broker = EventBroker(event_log=SqliteEventLog(new_store))
+    try:
+        sink, subscription, replay = await new_broker.asubscribe(
+            _CID, last_event_id=first.event_id
+        )
+        assert replay.resync_reason is None
+        assert [event.event_id for event in replay.events] == [
+            terminal.event_id - 1,
+            terminal.event_id,
+        ]
+        assert replay.events[-1].type == "turn.completed"
+
+        # Hydrated cursor keeps ids strictly increasing after the restart.
+        nxt = sink.append("turn.started", {}, turn_id="t-2")
+        assert nxt.event_id == terminal.event_id + 1
+        await sink.flush()
+        new_broker.unsubscribe(_CID, subscription)
+    finally:
+        await new_broker.aclose()
+        await new_store.aclose()
+
+
+async def test_restart_with_durable_log_distinguishes_expired_and_unknown(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "api_state.db"
+    old_store = SqliteStateStore(str(path), max_events=2)
+    await old_store.initialize()
+    old_broker = EventBroker(event_log=SqliteEventLog(old_store))
+    try:
+        old_sink = await old_broker.asink_for(_CID)
+        for index in range(4):
+            old_sink.append("turn.text", {"i": index}, turn_id="t-1")
+        await old_sink.flush()
+    finally:
+        await old_broker.aclose()
+        await old_store.aclose()
+
+    new_store = SqliteStateStore(str(path), max_events=2)
+    await new_store.initialize()
+    new_broker = EventBroker(event_log=SqliteEventLog(new_store))
+    try:
+        _sink, expired_sub, expired = await new_broker.asubscribe(
+            _CID, last_event_id=0
+        )
+        assert expired.resync_reason == RESYNC_EXPIRED
+        new_broker.unsubscribe(_CID, expired_sub)
+
+        _sink, unknown_sub, unknown = await new_broker.asubscribe(
+            _CID, last_event_id=99
+        )
+        assert unknown.resync_reason == RESYNC_UNKNOWN
+        new_broker.unsubscribe(_CID, unknown_sub)
+
+        _sink, retained_sub, retained = await new_broker.asubscribe(
+            _CID, last_event_id=2
+        )
+        assert retained.resync_reason is None
+        assert [event.event_id for event in retained.events] == [3, 4]
+        new_broker.unsubscribe(_CID, retained_sub)
+    finally:
+        await new_broker.aclose()
+        await new_store.aclose()
 
 
 class FakePermissionRouter:

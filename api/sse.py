@@ -30,7 +30,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol, TypeAlias
 
 from utils.logging import get_module_logger, mask_conversation_key
 
@@ -42,15 +42,32 @@ PROTOCOL_VERSION = 1
 TERMINAL_EVENT_TYPES = frozenset({"turn.completed", "turn.error", "turn.cancelled"})
 #: The single coalesced progress type (never stored in the ring).
 PROGRESS_EVENT_TYPE = "turn.progress"
+#: Ephemeral incremental text delta (never stored in the ring or durable log).
+DELTA_EVENT_TYPE = "turn.delta"
+#: Event types persisted to the durable per-conversation event log.
+DURABLE_EVENT_TYPES = frozenset(
+    {
+        "turn.started",
+        "turn.text",
+        "turn.completed",
+        "turn.cancelled",
+        "turn.error",
+        "permission.asked",
+        "permission.resolved",
+    }
+)
 #: Default ring capacity per conversation (``API_SSE_MAX_BUFFER``).
 DEFAULT_MAX_BUFFER = 256
 #: Default per-subscriber queue capacity.
 DEFAULT_MAX_QUEUE = 64
 #: Default number of idle sinks kept before LRU eviction.
 DEFAULT_MAX_SINKS = 128
+#: Coalescing window for persisting the cursor after ephemeral/transient ids.
+DEFAULT_CURSOR_FLUSH_SECONDS = 0.05
 
 #: Reasons attached to a ``resync`` event.
 RESYNC_UNKNOWN = "unknown"
+RESYNC_EXPIRED = "expired"
 RESYNC_OVERFLOW = "overflow"
 RESYNC_BACKPRESSURE = "backpressure"
 
@@ -110,6 +127,55 @@ class EventEnvelope:
 
 
 @dataclass(frozen=True, slots=True)
+class LogPruneOutcome:
+    """Outcome of a durable event-log prune (removed rows + retention floor)."""
+
+    removed: int
+    floor: int
+
+
+@dataclass(frozen=True, slots=True)
+class EventLogState:
+    """Hydration snapshot for one conversation's durable event log."""
+
+    cursor: int
+    evicted_upto: int
+    events: tuple[EventEnvelope, ...]
+
+
+class EventLogPort(Protocol):
+    """Durable event-log operations consumed by the SSE sink/broker.
+
+    Implementations wrap the SQLite state store (F1) but the SSE layer only
+    depends on this structural contract so it stays transport-only and unit
+    testable without a database. ``None``/``False`` returns signal a fail-open
+    persistence failure instead of raising.
+    """
+
+    async def append_event(
+        self, event: EventEnvelope, *, now: float
+    ) -> LogPruneOutcome | None: ...
+
+    async def read_after(
+        self, conversation: str, last_event_id: int, up_to: int
+    ) -> tuple[EventEnvelope, ...] | None: ...
+
+    async def load_conversation(
+        self, conversation: str, *, max_buffer: int
+    ) -> EventLogState | None: ...
+
+    async def save_cursor(
+        self, conversation: str, cursor: int, *, now: float
+    ) -> bool: ...
+
+    async def prune_conversation(
+        self, conversation: str
+    ) -> LogPruneOutcome | None: ...
+
+    async def prune_all(self) -> int | None: ...
+
+
+@dataclass(frozen=True, slots=True)
 class ReplayResult:
     """Outcome of a ``Last-Event-ID`` replay attempt."""
 
@@ -119,6 +185,24 @@ class ReplayResult:
     @property
     def needs_resync(self) -> bool:
         return self.resync_reason is not None
+
+
+@dataclass(slots=True)
+class _AppendItem:
+    event: EventEnvelope
+
+
+@dataclass(slots=True)
+class _CursorItem:
+    cursor: int
+
+
+@dataclass(slots=True)
+class _BarrierItem:
+    future: asyncio.Future[None]
+
+
+_WriteItem: TypeAlias = _AppendItem | _CursorItem | _BarrierItem
 
 
 # ── Per-subscriber backpressure (task 2.7) ─────────────────────────────
@@ -162,6 +246,17 @@ class Subscription:
 
         if self.queue.full() and not self._drop_oldest_non_terminal():
             self._flag_resync(RESYNC_BACKPRESSURE)
+            return
+        self.queue.put_nowait(event)
+
+    def offer_delta(self, event: EventEnvelope) -> None:
+        """Enqueue an ephemeral delta, dropping only the delta when full.
+
+        Deltas are non-authoritative (``turn.text`` reconciles), so a slow
+        consumer never evicts durable events, never flags ``resync`` and never
+        blocks the producer.
+        """
+        if self.closed or self.queue.full():
             return
         self.queue.put_nowait(event)
 
@@ -224,12 +319,18 @@ class ConversationEventSink:
         *,
         max_buffer: int = DEFAULT_MAX_BUFFER,
         clock: Clock | None = None,
+        event_log: EventLogPort | None = None,
+        now_seconds: Callable[[], float] | None = None,
+        cursor_flush_interval: float = DEFAULT_CURSOR_FLUSH_SECONDS,
     ) -> None:
         if max_buffer < 1:
             raise ValueError("max_buffer must be >= 1")
         self.conversation = conversation
         self.max_buffer = max_buffer
         self._clock: Clock = clock or (lambda: datetime.now(UTC))
+        self._event_log: EventLogPort | None = event_log
+        self._now_seconds: Callable[[], float] = now_seconds or time.time
+        self._cursor_flush_interval = max(0.0, float(cursor_flush_interval))
         self._ring: deque[EventEnvelope] = deque()
         self._counter = 0
         self._evicted_upto = 0
@@ -245,6 +346,16 @@ class ConversationEventSink:
         #: Active turns counted per ``session_name`` (busy is ``any(count>0)``).
         self._busy_counts: dict[str, int] = {}
         self._subscribers: set[Subscription] = set()
+        # -- durable event-log state (in-memory no-ops when no log is injected)
+        self._hydrated = event_log is None
+        self._hydrate_lock = asyncio.Lock()
+        self._hydration_failed = False
+        self._persistence_degraded = False
+        self._degraded_from_id: int | None = None
+        self._outbox: deque[_WriteItem] = deque()
+        self._writer_task: asyncio.Task[None] | None = None
+        self._pending_cursor: int | None = None
+        self._cursor_timer: asyncio.TimerHandle | None = None
 
     # -- identity / lifecycle ------------------------------------------
 
@@ -259,8 +370,23 @@ class ConversationEventSink:
 
     @property
     def evicted_upto(self) -> int:
-        """Highest discrete id evicted from the ring (0 when none)."""
+        """Retention floor: highest id no longer replayable (0 when none)."""
         return self._evicted_upto
+
+    @property
+    def hydrated(self) -> bool:
+        """Whether the durable log (if any) was loaded for this sink."""
+        return self._hydrated
+
+    @property
+    def persistence_degraded(self) -> bool:
+        """Whether durable persistence failed and the sink fell back in memory."""
+        return self._persistence_degraded
+
+    @property
+    def degraded_from_id(self) -> int | None:
+        """First event id affected by a persistence failure (if degraded)."""
+        return self._degraded_from_id
 
     @property
     def terminal(self) -> EventEnvelope | None:
@@ -369,6 +495,8 @@ class ConversationEventSink:
         """
         if event_type == PROGRESS_EVENT_TYPE:
             raise ValueError("use update_progress() for coalesced turn.progress")
+        if event_type == DELTA_EVENT_TYPE:
+            raise ValueError("use emit_delta() for ephemeral turn.delta")
         event = self._build(
             event_type,
             payload,
@@ -383,6 +511,33 @@ class ConversationEventSink:
         if event_type in TERMINAL_EVENT_TYPES:
             self._remember_terminal(turn_id, event)
         self._dispatch(event)
+        if event_type in DURABLE_EVENT_TYPES:
+            self._schedule_persist(event)
+        return event
+
+    def emit_delta(
+        self,
+        payload: dict[str, Any],
+        *,
+        turn_id: str | None = None,
+        session_id: str | None = None,
+        session_name: str | None = None,
+    ) -> EventEnvelope:
+        """Emit an ephemeral ``turn.delta`` (no ring, no DB, no terminal state).
+
+        Deltas consume a monotonic conversation id so ordering/cursor semantics
+        stay uniform, but they are never replayed and never persisted.
+        """
+        event = self._build(
+            DELTA_EVENT_TYPE,
+            payload,
+            event_id=self._next_id(),
+            turn_id=turn_id,
+            session_id=session_id,
+            session_name=session_name,
+        )
+        self._note_ephemeral_cursor()
+        self._dispatch_delta(event)
         return event
 
     def update_progress(
@@ -436,6 +591,8 @@ class ConversationEventSink:
                     replace(envelope, event_id=self._next_id(), ts=self._now()),
                 )
             )
+        if emitted:
+            self._note_ephemeral_cursor()
         return emitted
 
     def emit_transient(
@@ -448,19 +605,117 @@ class ConversationEventSink:
         session_name: str | None = None,
     ) -> EventEnvelope:
         """Build a per-connection event (``hello``/``resync``) without storing it."""
+        event_id = self._next_id()
+        self._note_ephemeral_cursor()
         return self._build(
             event_type,
             payload,
-            event_id=self._next_id(),
+            event_id=event_id,
             turn_id=turn_id,
             session_id=session_id,
             session_name=session_name,
         )
 
-    # -- replay (task 2.5) ---------------------------------------------
+    # -- durable log lifecycle -----------------------------------------
+
+    async def ahydrate(self) -> None:
+        """Load cursor, floor, ring and terminals from the durable log once."""
+        if self._hydrated:
+            return
+        if self._event_log is None:
+            self._hydrated = True
+            return
+        async with self._hydrate_lock:
+            if self._hydrated:
+                return
+            try:
+                state = await self._event_log.load_conversation(
+                    self.conversation, max_buffer=self.max_buffer
+                )
+            except Exception as exc:
+                self._mark_degraded(0, operation="load_conversation", exc=exc)
+                self._hydration_failed = True
+                self._hydrated = True
+                return
+            if state is None:
+                self._mark_degraded(0, operation="load_conversation")
+                self._hydration_failed = True
+                self._hydrated = True
+                return
+            self._counter = max(self._counter, state.cursor)
+            self._evicted_upto = max(self._evicted_upto, state.evicted_upto)
+            for envelope in state.events:
+                if envelope.event_id <= self._evicted_upto:
+                    continue
+                self._store(envelope)
+                if envelope.type in TERMINAL_EVENT_TYPES:
+                    self._remember_terminal(envelope.turn_id, envelope)
+            self._hydrated = True
+
+    async def flush(self) -> None:
+        """Wait until every queued durable write and pending cursor is applied."""
+        if self._event_log is None or self._hydration_failed:
+            return
+        self._flush_pending_cursor()
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[None] = loop.create_future()
+        self._outbox.append(_BarrierItem(future))
+        self._ensure_writer()
+        await future
+        task = self._writer_task
+        if task is not None and not task.done():
+            with contextlib.suppress(Exception):
+                await task
+
+    async def aclose(self) -> None:
+        """Flush pending writes/cursor and stop the write-behind task."""
+        self._cancel_cursor_timer()
+        if self._event_log is None:
+            return
+        try:
+            await self.flush()
+        except Exception as exc:
+            logger.warning(
+                "SSE event-log flush failed on shutdown",
+                extra={
+                    "event": "sse_event_persist_failed",
+                    "operation": "flush",
+                    "chat_id_masked": mask_conversation_key(self.conversation),
+                    "error_type": type(exc).__name__,
+                },
+            )
+        task = self._writer_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def aprune(self) -> LogPruneOutcome | None:
+        """Prune this conversation's durable log and advance the floor/ring."""
+        log = self._event_log
+        if log is None or self._hydration_failed:
+            return None
+        try:
+            outcome = await log.prune_conversation(self.conversation)
+        except Exception as exc:
+            self._mark_degraded(self._counter, operation="prune_conversation", exc=exc)
+            return None
+        if outcome is None:
+            self._mark_degraded(self._counter, operation="prune_conversation")
+            return None
+        if outcome.floor > self._evicted_upto:
+            self._evicted_upto = outcome.floor
+            self._trim_ring(outcome.floor)
+        return outcome
+
+    # -- replay (task 2.5 / F3) ----------------------------------------
 
     def replay(self, last_event_id: int | None) -> ReplayResult:
-        """Replay discrete events after ``last_event_id`` or ask for a resync."""
+        """Replay discrete events after ``last_event_id`` or ask for a resync.
+
+        In-memory ring semantics (no durable log injected, or persistence
+        degraded before hydration). Durable replay goes through :meth:`areplay`.
+        """
         if last_event_id is None:
             return ReplayResult()
 
@@ -470,6 +725,64 @@ class ConversationEventSink:
         if last_event_id < self._evicted_upto:
             return ReplayResult(resync_reason=RESYNC_OVERFLOW)
 
+        return ReplayResult(events=self._merge_memory_replay(last_event_id))
+
+    async def areplay(
+        self, last_event_id: int | None, *, snapshot_max: int | None = None
+    ) -> ReplayResult:
+        """Durable replay with ``floor``/``cursor`` semantics, fail-open.
+
+        * ``L < 0`` or ``L > cursor`` -> ``resync unknown``.
+        * ``L < floor`` -> ``resync expired`` (retention/TTL eviction).
+        * ``floor <= L <= cursor`` -> replay durable events ``id > L`` up to
+          ``snapshot_max`` merged with the in-memory ring (deduped by id) plus
+          the live queue for ids above the snapshot.
+        """
+        if last_event_id is None:
+            return ReplayResult()
+        if self._event_log is None:
+            return self.replay(last_event_id)
+        if not self._hydrated:
+            await self.ahydrate()
+
+        if last_event_id < 0 or last_event_id > self._counter:
+            return ReplayResult(resync_reason=RESYNC_UNKNOWN)
+        floor = self._evicted_upto
+        if last_event_id < floor:
+            return ReplayResult(resync_reason=RESYNC_EXPIRED)
+        if self._hydration_failed:
+            return self.replay(last_event_id)
+
+        upper = self._counter if snapshot_max is None else min(snapshot_max, self._counter)
+        if self._persistence_degraded:
+            if last_event_id < upper:
+                return ReplayResult(resync_reason=RESYNC_OVERFLOW)
+            return ReplayResult()
+
+        log = self._event_log
+        try:
+            stored = await log.read_after(self.conversation, last_event_id, upper)
+        except Exception as exc:
+            self._mark_degraded(last_event_id, operation="read_after", exc=exc)
+            return ReplayResult(resync_reason=RESYNC_UNKNOWN)
+        if stored is None:
+            self._mark_degraded(last_event_id, operation="read_after")
+            return ReplayResult(resync_reason=RESYNC_UNKNOWN)
+
+        merged: dict[int, EventEnvelope] = {}
+        for event in stored:
+            if last_event_id < event.event_id <= upper and event.event_id > floor:
+                merged[event.event_id] = event
+        for event in self._ring:
+            if last_event_id < event.event_id <= upper and event.event_id > floor:
+                merged[event.event_id] = event
+        for terminal in self._terminals.values():
+            if last_event_id < terminal.event_id <= upper and terminal.event_id > floor:
+                merged.setdefault(terminal.event_id, terminal)
+        events = tuple(sorted(merged.values(), key=lambda event: event.event_id))
+        return ReplayResult(events=events)
+
+    def _merge_memory_replay(self, last_event_id: int) -> tuple[EventEnvelope, ...]:
         # Union the ring with EVERY per-turn terminal so a reconnect recovers all
         # terminals, not just the latest one (R-SINK-01/R-API-05).
         events = [event for event in self._ring if event.event_id > last_event_id]
@@ -479,7 +792,7 @@ class ConversationEventSink:
                 events.append(terminal)
                 seen_ids.add(terminal.event_id)
         events.sort(key=lambda event: event.event_id)
-        return ReplayResult(events=tuple(events))
+        return tuple(events)
 
     # -- internals -----------------------------------------------------
 
@@ -520,9 +833,10 @@ class ConversationEventSink:
         # Terminals live in ``_terminals`` even after leaving the ring, so a ring
         # eviction of a still-registered terminal is never counted as "lost".
         protected_ids = {terminal.event_id for terminal in self._terminals.values()}
+        memory_floor = self._event_log is None or self._hydration_failed
         while len(self._ring) >= self.max_buffer:
             oldest = self._ring.popleft()
-            if oldest.event_id not in protected_ids:
+            if memory_floor and oldest.event_id not in protected_ids:
                 self._evicted_upto = max(self._evicted_upto, oldest.event_id)
         self._ring.append(event)
 
@@ -553,12 +867,168 @@ class ConversationEventSink:
             terminal = self._terminals.pop(victim)
             with contextlib.suppress(ValueError):
                 self._terminal_order.remove(victim)
-            if all(event.event_id != terminal.event_id for event in self._ring):
+            memory_floor = self._event_log is None or self._hydration_failed
+            if memory_floor and all(
+                event.event_id != terminal.event_id for event in self._ring
+            ):
                 self._evicted_upto = max(self._evicted_upto, terminal.event_id)
 
     def _dispatch(self, event: EventEnvelope) -> None:
         for subscription in tuple(self._subscribers):
             subscription.offer(event)
+
+    def _dispatch_delta(self, event: EventEnvelope) -> None:
+        for subscription in tuple(self._subscribers):
+            subscription.offer_delta(event)
+
+    def _trim_ring(self, floor: int) -> None:
+        while self._ring and self._ring[0].event_id <= floor:
+            self._ring.popleft()
+        stale = [
+            key
+            for key, terminal in self._terminals.items()
+            if terminal.event_id <= floor
+        ]
+        for key in stale:
+            self._terminals.pop(key, None)
+            with contextlib.suppress(ValueError):
+                self._terminal_order.remove(key)
+
+    # -- write-behind persistence --------------------------------------
+
+    def _can_persist(self) -> bool:
+        return (
+            self._event_log is not None
+            and self._hydrated
+            and not self._hydration_failed
+            and not self._persistence_degraded
+        )
+
+    def _mark_degraded(
+        self, event_id: int, *, operation: str, exc: Exception | None = None
+    ) -> None:
+        self._persistence_degraded = True
+        if self._degraded_from_id is None or event_id < self._degraded_from_id:
+            self._degraded_from_id = event_id
+        extra: dict[str, Any] = {
+            "event": "sse_event_persist_failed",
+            "operation": operation,
+            "event_id": event_id,
+            "chat_id_masked": mask_conversation_key(self.conversation),
+        }
+        if exc is not None:
+            extra["error_type"] = type(exc).__name__
+        logger.error("SSE durable event-log operation failed", extra=extra)
+
+    def _schedule_persist(self, event: EventEnvelope) -> None:
+        if not self._can_persist():
+            return
+        self._outbox.append(_AppendItem(event))
+        self._ensure_writer()
+
+    def _ensure_writer(self) -> None:
+        if self._writer_task is not None and not self._writer_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._writer_task = loop.create_task(self._drain_outbox())
+
+    async def _drain_outbox(self) -> None:
+        while True:
+            while self._outbox:
+                item = self._outbox.popleft()
+                await self._process_item(item)
+            if not self._outbox:
+                self._writer_task = None
+                return
+
+    async def _process_item(self, item: _WriteItem) -> None:
+        if isinstance(item, _BarrierItem):
+            if not item.future.done():
+                item.future.set_result(None)
+            return
+        log = self._event_log
+        if log is None or self._hydration_failed:
+            return
+        if isinstance(item, _AppendItem):
+            if self._persistence_degraded:
+                return
+            try:
+                outcome = await log.append_event(item.event, now=self._now_seconds())
+            except Exception as exc:
+                self._mark_degraded(
+                    item.event.event_id, operation="append_event", exc=exc
+                )
+                return
+            if outcome is None:
+                self._mark_degraded(
+                    item.event.event_id, operation="append_event"
+                )
+                return
+            if outcome.floor > self._evicted_upto:
+                self._evicted_upto = outcome.floor
+                self._trim_ring(outcome.floor)
+            return
+        # _CursorItem
+        if self._persistence_degraded:
+            return
+        try:
+            saved = await log.save_cursor(
+                self.conversation, item.cursor, now=self._now_seconds()
+            )
+        except Exception as exc:
+            self._mark_degraded(item.cursor, operation="save_cursor", exc=exc)
+            return
+        if not saved:
+            self._mark_degraded(item.cursor, operation="save_cursor")
+
+    def _note_ephemeral_cursor(self) -> None:
+        log = self._event_log
+        if (
+            log is None
+            or not self._hydrated
+            or self._hydration_failed
+            or self._persistence_degraded
+        ):
+            return
+        cursor = self._counter
+        self._pending_cursor = (
+            cursor if self._pending_cursor is None else max(self._pending_cursor, cursor)
+        )
+        if self._cursor_timer is not None:
+            return
+        if self._cursor_flush_interval <= 0:
+            self._flush_pending_cursor()
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._cursor_timer = loop.call_later(
+            self._cursor_flush_interval, self._on_cursor_timer
+        )
+
+    def _on_cursor_timer(self) -> None:
+        self._cursor_timer = None
+        self._flush_pending_cursor()
+
+    def _flush_pending_cursor(self) -> None:
+        self._cancel_cursor_timer()
+        cursor = self._pending_cursor
+        self._pending_cursor = None
+        if cursor is None:
+            return
+        if not self._can_persist():
+            return
+        self._outbox.append(_CursorItem(cursor))
+        self._ensure_writer()
+
+    def _cancel_cursor_timer(self) -> None:
+        if self._cursor_timer is not None:
+            self._cursor_timer.cancel()
+            self._cursor_timer = None
 
 
 # ── Broker (task 2.6) ──────────────────────────────────────────────────
@@ -573,12 +1043,18 @@ class EventBroker:
         max_buffer: int = DEFAULT_MAX_BUFFER,
         max_queue: int = DEFAULT_MAX_QUEUE,
         max_sinks: int = DEFAULT_MAX_SINKS,
+        event_log: EventLogPort | None = None,
+        now_seconds: Callable[[], float] | None = None,
+        cursor_flush_interval: float = DEFAULT_CURSOR_FLUSH_SECONDS,
     ) -> None:
         if max_sinks < 1:
             raise ValueError("max_sinks must be >= 1")
         self._max_buffer = max_buffer
         self._max_queue = max_queue
         self._max_sinks = max_sinks
+        self._event_log = event_log
+        self._now_seconds = now_seconds
+        self._cursor_flush_interval = cursor_flush_interval
         self._sinks: dict[str, ConversationEventSink] = {}
         self._access: dict[str, int] = {}
         self._access_seq = 0
@@ -596,10 +1072,22 @@ class EventBroker:
     def sink_for(self, conversation: str) -> ConversationEventSink:
         sink = self._sinks.get(conversation)
         if sink is None:
-            sink = ConversationEventSink(conversation, max_buffer=self._max_buffer)
+            sink = ConversationEventSink(
+                conversation,
+                max_buffer=self._max_buffer,
+                event_log=self._event_log,
+                now_seconds=self._now_seconds,
+                cursor_flush_interval=self._cursor_flush_interval,
+            )
             self._sinks[conversation] = sink
         self._touch(conversation)
         self._evict_idle(keep=conversation)
+        return sink
+
+    async def asink_for(self, conversation: str) -> ConversationEventSink:
+        """Return the conversation sink, hydrated from the durable log if any."""
+        sink = self.sink_for(conversation)
+        await sink.ahydrate()
         return sink
 
     def subscribe(
@@ -608,10 +1096,40 @@ class EventBroker:
         *,
         last_event_id: int | None = None,
     ) -> tuple[ConversationEventSink, Subscription, ReplayResult]:
+        """In-memory subscribe path (no hydration/replay awaits)."""
         sink = self.sink_for(conversation)
         subscription = sink.subscribe(max_queue=self._max_queue)
         self._touch(conversation)
         return sink, subscription, sink.replay(last_event_id)
+
+    async def asubscribe(
+        self,
+        conversation: str,
+        *,
+        last_event_id: int | None = None,
+    ) -> tuple[ConversationEventSink, Subscription, ReplayResult]:
+        """Durable-aware subscribe: hydrate, register, snapshot and replay.
+
+        The subscription is registered BEFORE the replay snapshot so events
+        emitted while the durable read is in flight land exactly once in the
+        live queue (ids above ``snapshot_max``).
+        """
+        sink = await self.asink_for(conversation)
+        subscription = sink.subscribe(max_queue=self._max_queue)
+        self._touch(conversation)
+        snapshot_max = sink.last_event_id
+        replay = await sink.areplay(last_event_id, snapshot_max=snapshot_max)
+        return sink, subscription, replay
+
+    async def aprune_live(self) -> None:
+        """Advance floors/rings of live sinks after a periodic prune."""
+        for sink in tuple(self._sinks.values()):
+            await sink.aprune()
+
+    async def aclose(self) -> None:
+        """Flush and close every live sink's write-behind persistence."""
+        for sink in tuple(self._sinks.values()):
+            await sink.aclose()
 
     def unsubscribe(self, conversation: str, subscription: Subscription) -> None:
         sink = self._sinks.get(conversation)
@@ -712,6 +1230,8 @@ async def event_stream(
         },
     )
 
+    replayed_max_id: int | None = None
+
     try:
         yield f"retry: {retry_ms}\n\n"
         yield hello.to_wire()
@@ -735,6 +1255,7 @@ async def event_stream(
             )
             yield resync.to_wire()
         elif replay.events:
+            replayed_max_id = max(event.event_id for event in replay.events)
             replayed = [
                 event for event in replay.events if _matches_session(event, session_filter)
             ]
@@ -793,6 +1314,8 @@ async def event_stream(
                     event = subscription.queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
+                if replayed_max_id is not None and event.event_id <= replayed_max_id:
+                    continue
                 if _matches_session(event, session_filter):
                     frames.append(deliver(event))
 

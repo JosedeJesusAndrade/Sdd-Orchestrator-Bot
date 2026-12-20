@@ -180,3 +180,37 @@ def test_active_turn_terminal_is_never_evicted() -> None:
 
     assert sink.terminal_for("A") is not None  # live turn protected
     assert sink.terminal_for("B") is None
+
+
+# ── F3 task 3.1: ephemeral turn.delta ────────────────────────────────────
+
+
+def test_emit_delta_is_monotonic_and_never_enters_ring_or_replay() -> None:
+    from api.sse import DELTA_EVENT_TYPE
+
+    sink = ConversationEventSink("api:abc")
+    started = sink.append("turn.started", {}, turn_id="t")
+    first = sink.emit_delta(
+        {"turn_id": "t", "seq": 1, "delta": "a", "kind": "text"}, turn_id="t"
+    )
+    second = sink.emit_delta(
+        {"turn_id": "t", "seq": 2, "delta": "b", "kind": "text"}, turn_id="t"
+    )
+    assert first.event_id == started.event_id + 1
+    assert second.event_id == first.event_id + 1
+    assert first.type == DELTA_EVENT_TYPE
+    assert sink.ring_size == 1
+    assert sink.terminal is None
+    replay = sink.replay(0)
+    assert [event.event_id for event in replay.events] == [started.event_id]
+    assert all(event.type != DELTA_EVENT_TYPE for event in replay.events)
+
+
+def test_append_rejects_delta_event_type() -> None:
+    sink = ConversationEventSink("api:abc")
+    try:
+        sink.append("turn.delta", {"kind": "text"})
+    except ValueError as exc:
+        assert "emit_delta" in str(exc)
+    else:  # pragma: no cover - guard against a regression
+        raise AssertionError("append() must reject turn.delta")

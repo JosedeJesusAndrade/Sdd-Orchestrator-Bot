@@ -200,7 +200,7 @@ async def submit_prompt(
         reserved_turn_id = turn_id
 
     # ``create_app`` always installs the broker (O14); there is no orphan sink.
-    sink = broker.sink_for(str(identity.cid))
+    sink = await broker.asink_for(str(identity.cid))
     on_terminal: Callable[[str], Awaitable[None]] | None = None
     if body.client_msg_id is not None:
         message_id = body.client_msg_id

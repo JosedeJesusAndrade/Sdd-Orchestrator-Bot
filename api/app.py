@@ -8,6 +8,8 @@ routers are mounted. Importing this module never pulls in ``flet``/``telegram``.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import cast
@@ -17,6 +19,7 @@ from fastapi.responses import JSONResponse
 
 from api.config import ApiSettings
 from api.errors import install_exception_handlers
+from api.event_log import SqliteEventLog
 from api.idempotency import (
     IdempotencyPort,
     PersistentIdempotencyStore,
@@ -62,6 +65,58 @@ class _Utf8JSONResponse(JSONResponse):
     media_type = _JSON_MEDIA_TYPE
 
 
+#: Periodic durable event-log prune interval (seconds).
+_PRUNE_INTERVAL_SECONDS = 60.0
+
+
+async def _run_prune(store: SqliteStateStore, broker: EventBroker) -> None:
+    """Prune expired/over-cap durable events (fail-open, never raises)."""
+    try:
+        await store.prune_all()
+    except Exception as exc:
+        logger.warning(
+            "state db prune failed",
+            extra={
+                "event": "state_db_prune_failed",
+                "error_type": type(exc).__name__,
+            },
+        )
+    prune_live = getattr(broker, "aprune_live", None)
+    if callable(prune_live):
+        try:
+            await prune_live()
+        except Exception as exc:
+            logger.warning(
+                "live sink prune failed",
+                extra={
+                    "event": "state_db_prune_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
+
+
+async def _periodic_prune(store: SqliteStateStore, broker: EventBroker) -> None:
+    while True:
+        await asyncio.sleep(_PRUNE_INTERVAL_SECONDS)
+        await _run_prune(store, broker)
+
+
+async def _close_broker(broker: EventBroker) -> None:
+    close_broker = getattr(broker, "aclose", None)
+    if not callable(close_broker):
+        return
+    try:
+        await close_broker()
+    except Exception as exc:
+        logger.warning(
+            "event broker shutdown failed",
+            extra={
+                "event": "sse_broker_shutdown_failed",
+                "error_type": type(exc).__name__,
+            },
+        )
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Expose shared state to the dependency layer for the app's lifetime."""
@@ -85,10 +140,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
             add_presenter(presenter)
             app.state.permission_presenter = presenter
+    broker = cast(EventBroker, app.state.broker)
     state_store = cast(SqliteStateStore | None, getattr(app.state, "state_store", None))
     idempotency_store = cast(
         IdempotencyPort | None, getattr(app.state, "idempotency", None)
     )
+    prune_task: asyncio.Task[None] | None = None
     try:
         initialized_by_idempotency = False
         init_idempotency = getattr(idempotency_store, "initialize", None)
@@ -115,8 +172,16 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                         "error_type": type(exc).__name__,
                     },
                 )
+        if state_store is not None:
+            await _run_prune(state_store, broker)
+            prune_task = asyncio.create_task(_periodic_prune(state_store, broker))
         yield
     finally:
+        if prune_task is not None:
+            prune_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await prune_task
+        await _close_broker(broker)
         try:
             close_idempotency = getattr(idempotency_store, "aclose", None)
             if callable(close_idempotency):
@@ -179,14 +244,6 @@ def create_app(
         lifespan=_lifespan,
         default_response_class=_Utf8JSONResponse,
     )
-    app.state.core = core
-    app.state.settings = resolved
-    app.state.metrics = registry
-    app.state.broker = (
-        broker if broker is not None else EventBroker(max_buffer=resolved.sse_max_buffer)
-    )
-    app.state.token_store = store
-    app.state.pairing = pairing_store
     state = (
         state_store
         if state_store is not None
@@ -196,6 +253,19 @@ def create_app(
             ttl=float(resolved.event_log_ttl_seconds),
         )
     )
+    app.state.core = core
+    app.state.settings = resolved
+    app.state.metrics = registry
+    app.state.broker = (
+        broker
+        if broker is not None
+        else EventBroker(
+            max_buffer=resolved.sse_max_buffer,
+            event_log=SqliteEventLog(state),
+        )
+    )
+    app.state.token_store = store
+    app.state.pairing = pairing_store
     app.state.state_store = state
     app.state.idempotency = (
         idempotency
