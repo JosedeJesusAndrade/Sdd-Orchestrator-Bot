@@ -63,6 +63,24 @@ class TopBar:
         self.edit_icon_switcher.content = _edit_icon(icon)
         self.edit_button.tooltip = "Listo" if editing else "Renombrar sesiones"
 
+    def apply_horizontal_padding(self, padding: int) -> None:
+        """Apply the responsive lateral padding, preserving vertical spacing."""
+        current = self.control.padding
+        top = (
+            current.top
+            if isinstance(current, ft.Padding)
+            else DS.spacing.md + DS.spacing.xs // 4
+        )
+        bottom = (
+            current.bottom if isinstance(current, ft.Padding) else DS.spacing.md
+        )
+        self.control.padding = ft.Padding.only(
+            left=padding,
+            right=padding,
+            top=top,
+            bottom=bottom,
+        )
+
 
 def build_top_bar(
     model: str,
@@ -78,6 +96,9 @@ def build_top_bar(
         size=DS.typography.title_size,
         weight=DS.typography.title_weight,
         color=DS.colors.text_primary,
+        max_lines=1,
+        overflow=ft.TextOverflow.ELLIPSIS,
+        expand=True,
     )
 
     def handle_model(_: ft.Event[ft.Container]) -> None:
@@ -85,6 +106,7 @@ def build_top_bar(
             on_open_model()
 
     model_selector = ft.Container(
+        expand=True,
         content=ft.Row(
             controls=[
                 model_text,
@@ -142,6 +164,8 @@ def build_top_bar(
 
     edit_button = ft.IconButton(
         icon=edit_icon_switcher,
+        width=DS.sizes.touch_target,
+        height=DS.sizes.touch_target,
         tooltip="Renombrar sesiones",
         disabled=on_edit is None,
         on_click=handle_edit,
@@ -153,17 +177,20 @@ def build_top_bar(
                 icon=ft.Icons.MENU,
                 icon_color=DS.colors.text_primary,
                 icon_size=DS.sizes.icon_lg,
+                width=DS.sizes.touch_target,
+                height=DS.sizes.touch_target,
                 tooltip="Sesiones",
                 disabled=on_toggle is None,
                 on_click=handle_toggle,
             ),
             model_selector,
-            ft.Container(expand=True),
             cli_badge,
             ft.IconButton(
                 icon=ft.Icons.ADD_COMMENT,
                 icon_color=DS.colors.text_primary,
                 icon_size=DS.sizes.icon_md,
+                width=DS.sizes.touch_target,
+                height=DS.sizes.touch_target,
                 tooltip="Nuevo chat",
                 disabled=on_new_chat is None,
                 on_click=handle_new_chat,

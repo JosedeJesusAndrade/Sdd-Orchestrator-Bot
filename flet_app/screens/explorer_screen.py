@@ -23,6 +23,12 @@ import flet as ft
 
 from flet_app.components.app_background import app_background
 from flet_app.core.design_system import DS
+from flet_app.core.layout import (
+    H_PADDING_REGULAR,
+    Viewport,
+    horizontal_padding,
+    viewport_from_page,
+)
 from flet_app.ui_strings import (
     CANCEL,
     EXPLORER_BACK,
@@ -51,6 +57,21 @@ from flet_app.ui_strings import (
 from services.workdir_service import DirectoryEntry, DirectoryListing, WorkdirFailure
 
 logger = logging.getLogger(__name__)
+
+
+def _with_horizontal_padding(padding: object, horizontal: int) -> ft.Padding:
+    if isinstance(padding, ft.Padding):
+        top = padding.top or 0
+        bottom = padding.bottom or 0
+    else:
+        top = 0
+        bottom = 0
+    return ft.Padding.only(
+        left=horizontal,
+        right=horizontal,
+        top=top,
+        bottom=bottom,
+    )
 
 
 class ExplorerScreen:
@@ -82,6 +103,7 @@ class ExplorerScreen:
         self._path: Path | None = None
         self._recent: tuple[Path, ...] = ()
         self._loading = False
+        self._h_padding = H_PADDING_REGULAR
 
         self.breadcrumb = ft.Row(
             controls=[],
@@ -108,7 +130,7 @@ class ExplorerScreen:
         self.error_holder = ft.Container(
             visible=False,
             padding=ft.Padding.symmetric(
-                horizontal=DS.spacing.xl,
+                horizontal=self._h_padding,
                 vertical=DS.spacing.md,
             ),
             content=ft.Column(
@@ -139,6 +161,19 @@ class ExplorerScreen:
         )
 
         self.control = self._compose()
+
+    def apply_viewport(self, viewport: Viewport) -> None:
+        """Apply the responsive lateral padding to the explorer chrome."""
+        padding = horizontal_padding(viewport)
+        self._h_padding = padding
+        for holder in (
+            self.header,
+            self.breadcrumb_holder,
+            self.toolbar,
+            self.footer,
+            self.error_holder,
+        ):
+            holder.padding = _with_horizontal_padding(holder.padding, padding)
 
     # ── Read-only state (for verification/tests) ───────────────────────
 
@@ -267,8 +302,8 @@ class ExplorerScreen:
     def _recent_header(self) -> ft.Control:
         return ft.Container(
             padding=ft.Padding.only(
-                left=DS.spacing.xl,
-                right=DS.spacing.xl,
+                left=self._h_padding,
+                right=self._h_padding,
                 bottom=DS.spacing.xxs,
             ),
             content=ft.Text(
@@ -439,6 +474,8 @@ class ExplorerScreen:
 
         dialog = ft.AlertDialog(
             modal=True,
+            scrollable=True,
+            inset_padding=self._dialog_inset_padding(),
             title=ft.Text(value=NON_GIT_TITLE),
             content=ft.Text(value=NON_GIT_PROMPT),
             actions=[
@@ -467,11 +504,14 @@ class ExplorerScreen:
 
         dialog = ft.AlertDialog(
             modal=True,
+            scrollable=True,
+            inset_padding=self._dialog_inset_padding(),
             title=ft.Text(value=EXPLORER_NEW_FOLDER),
             content=ft.Column(
                 controls=[name_field, init_git],
                 spacing=DS.spacing.sm,
                 tight=True,
+                scroll=ft.ScrollMode.AUTO,
             ),
             actions=[
                 ft.TextButton(content=CANCEL, on_click=handle_cancel),
@@ -485,6 +525,7 @@ class ExplorerScreen:
             label=EXPLORER_FOLDER_NAME,
             value=current_name,
             autofocus=True,
+            keyboard_type=ft.KeyboardType.TEXT,
         )
 
         def handle_cancel(_: ft.Event[ft.TextButton]) -> None:
@@ -498,8 +539,15 @@ class ExplorerScreen:
 
         dialog = ft.AlertDialog(
             modal=True,
+            scrollable=True,
+            inset_padding=self._dialog_inset_padding(),
             title=ft.Text(value=EXPLORER_RENAME_TITLE),
-            content=name_field,
+            content=ft.Column(
+                controls=[name_field],
+                spacing=DS.spacing.sm,
+                tight=True,
+                scroll=ft.ScrollMode.AUTO,
+            ),
             actions=[
                 ft.TextButton(content=CANCEL, on_click=handle_cancel),
                 ft.FilledButton(content=EXPLORER_SAVE, on_click=handle_save),
@@ -517,6 +565,8 @@ class ExplorerScreen:
 
         dialog = ft.AlertDialog(
             modal=True,
+            scrollable=True,
+            inset_padding=self._dialog_inset_padding(),
             title=ft.Text(value=EXPLORER_DELETE_TITLE),
             content=ft.Text(value=EXPLORER_DELETE_PROMPT.format(name=name)),
             actions=[
@@ -527,6 +577,17 @@ class ExplorerScreen:
         self._page.show_dialog(dialog)
 
     # ── Event handlers ─────────────────────────────────────────────────
+
+    def _dialog_inset_padding(self) -> ft.Padding:
+        """Keep dialog content above the on-screen keyboard (R-UI-01/03)."""
+        viewport = viewport_from_page(self._page)
+        base = DS.spacing.xl
+        return ft.Padding.only(
+            left=base,
+            right=base,
+            top=base,
+            bottom=base + viewport.keyboard_inset,
+        )
 
     def _handle_retry(self, _: ft.Event[ft.TextButton]) -> None:
         self._on_retry()
@@ -555,10 +616,10 @@ class ExplorerScreen:
     # ── Composition ────────────────────────────────────────────────────
 
     def _compose(self) -> ft.Container:
-        header = ft.Container(
+        self.header = ft.Container(
             padding=ft.Padding.only(
-                left=DS.spacing.sm,
-                right=DS.spacing.xl,
+                left=self._h_padding,
+                right=self._h_padding,
                 top=DS.spacing.sm,
                 bottom=DS.spacing.sm,
             ),
@@ -568,6 +629,8 @@ class ExplorerScreen:
                         icon=ft.Icons.ARROW_BACK,
                         icon_color=DS.colors.text_primary,
                         icon_size=DS.sizes.icon_lg,
+                        width=DS.sizes.touch_target,
+                        height=DS.sizes.touch_target,
                         tooltip=EXPLORER_BACK,
                         on_click=self._handle_back,
                     ),
@@ -583,27 +646,27 @@ class ExplorerScreen:
             ),
         )
 
-        breadcrumb_holder = ft.Container(
+        self.breadcrumb_holder = ft.Container(
             padding=ft.Padding.only(
-                left=DS.spacing.xl,
-                right=DS.spacing.xl,
+                left=self._h_padding,
+                right=self._h_padding,
                 bottom=DS.spacing.xs,
             ),
             content=self.breadcrumb,
         )
 
-        toolbar = ft.Container(
-            padding=ft.Padding.symmetric(horizontal=DS.spacing.lg),
+        self.toolbar = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=self._h_padding),
             content=ft.Row(
                 controls=[self.new_button],
                 alignment=ft.MainAxisAlignment.START,
             ),
         )
 
-        footer = ft.Container(
+        self.footer = ft.Container(
             padding=ft.Padding.only(
-                left=DS.spacing.xl,
-                right=DS.spacing.xl,
+                left=self._h_padding,
+                right=self._h_padding,
                 top=DS.spacing.sm,
                 bottom=DS.spacing.md,
             ),
@@ -615,13 +678,13 @@ class ExplorerScreen:
 
         body = ft.Column(
             controls=[
-                header,
-                breadcrumb_holder,
-                toolbar,
+                self.header,
+                self.breadcrumb_holder,
+                self.toolbar,
                 self.recent_view,
                 self.error_holder,
                 self.entries_view,
-                footer,
+                self.footer,
             ],
             expand=True,
             spacing=0,

@@ -130,9 +130,10 @@ class Sizes:
     """Fixed component dimensions (avatar, icons, chrome rows, glows)."""
 
     avatar: int = 32
-    send: int = 40
+    send: int = 48
     top_bar_min: int = 56
-    status_bar: int = 28
+    status_bar: int = 48
+    touch_target: int = 48
     tile_min_height: int = 52
     # Icon sizes: 18 (chevrons), 20 (pencil / composer send), 22 (chrome).
     icon_sm: int = 18

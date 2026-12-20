@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import flet as ft
 
 from flet_app.core.design_system import DS
+from flet_app.core.layout import H_PADDING_REGULAR
 
 if TYPE_CHECKING:
     from services.status_service import StatusSnapshot
@@ -57,6 +58,7 @@ def status_strip(
     *,
     on_refresh: Callable[[], None],
     loading: bool = False,
+    horizontal_padding: int = H_PADDING_REGULAR,
 ) -> ft.Control:
     """Render the four status fields plus a refresh button in one thin row.
 
@@ -79,7 +81,7 @@ def status_strip(
 
     return ft.Container(
         height=DS.sizes.status_bar,
-        padding=ft.Padding.symmetric(horizontal=DS.spacing.xl),
+        padding=ft.Padding.symmetric(horizontal=horizontal_padding),
         content=ft.Row(
             controls=[
                 ft.Text(
@@ -96,8 +98,8 @@ def status_strip(
                     icon_color=DS.colors.text_secondary,
                     tooltip="Actualizar estado",
                     on_click=handle_refresh,
-                    width=DS.sizes.status_bar,
-                    height=DS.sizes.status_bar,
+                    width=DS.sizes.touch_target,
+                    height=DS.sizes.touch_target,
                 ),
             ],
             spacing=DS.spacing.xs,

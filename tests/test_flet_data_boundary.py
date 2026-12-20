@@ -39,6 +39,7 @@ _DATA_MODULES = (
     "flet_app.data.effects",
     "flet_app.data.event_pump",
     "flet_app.data.gateway_sources",
+    "flet_app.data.message_pager",
 )
 
 
@@ -50,6 +51,7 @@ def test_data_package_exists() -> None:
         "event_pump.py",
         "explorer.py",
         "gateway_sources.py",
+        "message_pager.py",
         "model_selector.py",
         "session_switch.py",
         "sidebar.py",

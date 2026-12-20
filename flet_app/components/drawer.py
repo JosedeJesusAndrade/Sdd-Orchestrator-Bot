@@ -35,6 +35,7 @@ from flet_app.components.search_placeholder import SearchPlaceholder, search_pla
 from flet_app.components.section_header import section_header
 from flet_app.components.sidebar_tile import session_tile
 from flet_app.core.design_system import DS
+from flet_app.core.layout import drawer_width, viewport_from_page
 from flet_app.core.session_buckets import bucket_sessions
 from flet_app.data.sidebar import SidebarSnapshot
 from flet_app.data.state import LoadError
@@ -46,15 +47,6 @@ from flet_app.ui_strings import (
     SESSIONS_ERROR,
     TOAST_COMING_SOON,
 )
-
-_FALLBACK_WIDTH = 360.0
-_FALLBACK_HEIGHT = 720.0
-
-
-def _dimension(page: ft.Page, name: str, fallback: float) -> float:
-    """Read ``page.<name>`` as a float, falling back when unset/None."""
-    value = getattr(page, name, fallback)
-    return float(value) if value is not None else fallback
 
 
 def _now_ms() -> int:
@@ -96,6 +88,7 @@ def _option_row(
             spacing=DS.spacing.md,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         ),
+        height=DS.sizes.touch_target,
         padding=ft.Padding.symmetric(
             horizontal=DS.spacing.md,
             vertical=DS.spacing.sm,
@@ -257,8 +250,9 @@ def build_drawer(
     on_search: Callable[[], None] | None = None,
 ) -> Drawer:
     """Build the page-level drawer for ``snapshot`` (once; re-render on load)."""
-    width = _dimension(page, "width", _FALLBACK_WIDTH)
-    height = _dimension(page, "height", _FALLBACK_HEIGHT)
+    viewport = viewport_from_page(page)
+    width = drawer_width(viewport)
+    height = viewport.height
 
     search = search_placeholder(on_search if on_search is not None else _noop)
 
@@ -301,11 +295,17 @@ def build_drawer(
     content = ft.Container(
         height=height,
         bgcolor=DS.colors.drawer_bg,
-        content=ft.Column(
-            controls=[header, sessions_view, footer],
-            spacing=0,
+        content=ft.SafeArea(
             expand=True,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            avoid_intrusions_top=True,
+            avoid_intrusions_bottom=True,
+            maintain_bottom_view_padding=True,
+            content=ft.Column(
+                controls=[header, sessions_view, footer],
+                spacing=0,
+                expand=True,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+            ),
         ),
     )
 

@@ -20,6 +20,11 @@ from flet_app.components.greeting import build_greeting
 from flet_app.components.status_strip import status_strip
 from flet_app.components.top_bar import TopBar, build_top_bar
 from flet_app.core.design_system import DS, REDUCED_MOTION
+from flet_app.core.layout import (
+    H_PADDING_REGULAR,
+    Viewport,
+    horizontal_padding,
+)
 
 if TYPE_CHECKING:
     from services.status_service import StatusSnapshot
@@ -36,13 +41,15 @@ class ChatScreen:
     control: ft.Container
     top_bar: TopBar
     composer: Composer
-    conversation: ft.Column
+    conversation: ft.ListView
     greeting: ft.Container
     conversation_holder: ft.Container
+    composer_holder: ft.Container
     status_holder: ft.Container
     background: ft.Container
     glows: list[ft.Control]
     status_refresh: Callable[[], None]
+    h_padding: int = H_PADDING_REGULAR
 
     def set_model(self, model: str) -> None:
         self.top_bar.set_model(model)
@@ -60,7 +67,31 @@ class ChatScreen:
             snapshot,
             on_refresh=self.status_refresh,
             loading=loading,
+            horizontal_padding=self.h_padding,
         )
+
+    def apply_viewport(self, viewport: Viewport) -> None:
+        """Apply responsive paddings and keyboard inset to the chat screen."""
+        padding = horizontal_padding(viewport)
+        self.h_padding = padding
+        self.top_bar.apply_horizontal_padding(padding)
+        status = self.status_holder.content
+        if isinstance(status, ft.Container):
+            status.padding = ft.Padding.symmetric(horizontal=padding)
+        self.conversation_holder.padding = ft.Padding.only(
+            left=padding,
+            right=padding,
+            top=DS.spacing.sm,
+        )
+        self.composer_holder.padding = ft.Padding.only(
+            left=padding,
+            right=padding,
+            top=DS.spacing.sm,
+            bottom=max(DS.spacing.md, viewport.keyboard_inset),
+        )
+        greeting_content = self.greeting.content
+        if isinstance(greeting_content, ft.Container):
+            greeting_content.padding = ft.Padding.symmetric(horizontal=padding)
 
     def set_edit_mode(self, editing: bool) -> None:
         self.top_bar.set_edit_mode(editing)
@@ -69,7 +100,7 @@ class ChatScreen:
         """Show the CLI serial-mode badge (only when ``backend == "cli"``)."""
         self.top_bar.set_cli_mode(enabled)
 
-    def set_conversation(self, column: ft.Column) -> None:
+    def set_conversation(self, column: ft.ListView) -> None:
         """Mount ``column`` as the displayed conversation (R-UI-03/05).
 
         Only the displayed session's column is attached to the holder; every
@@ -142,11 +173,12 @@ def build_chat_screen(
         content=status_strip(None, on_refresh=status_refresh),
     )
 
-    conversation = ft.Column(
+    conversation = ft.ListView(
         controls=[],
         spacing=DS.spacing.chat_turn_gap,
         scroll=ft.ScrollMode.AUTO,
         auto_scroll=True,
+        build_controls_on_demand=True,
         expand=True,
     )
     conversation_holder = ft.Container(
@@ -208,6 +240,7 @@ def build_chat_screen(
         conversation=conversation,
         greeting=greeting,
         conversation_holder=conversation_holder,
+        composer_holder=composer_holder,
         status_holder=status_holder,
         background=shell,
         glows=glows,

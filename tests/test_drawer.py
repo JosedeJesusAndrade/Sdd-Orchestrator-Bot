@@ -230,10 +230,15 @@ def test_drawer_shimmer_sweeps_once_per_open_and_rearms_on_dismiss() -> None:
     assert drawer.search.shimmer.animate_offset is None
 
 
+def _drawer_column(drawer: Drawer) -> ft.Column:
+    safe_area = cast(ft.SafeArea, drawer.content.content)
+    return cast(ft.Column, safe_area.content)
+
+
 def test_drawer_zone_order_and_24px_gap() -> None:
     drawer, _ = _build(_snapshot(_summary()))
 
-    column = cast(ft.Column, drawer.content.content)
+    column = _drawer_column(drawer)
     assert len(column.controls) == 3
     assert column.controls[1] is drawer.sessions_view
     assert column.controls[2] is drawer.footer
@@ -260,7 +265,7 @@ def test_drawer_options_wire_new_chat_explorer_and_settings_toast() -> None:
         on_open_settings=lambda: calls.append("settings"),
     )
 
-    column = cast(ft.Column, drawer.content.content)
+    column = _drawer_column(drawer)
     header = cast(ft.Container, column.controls[0])
     header_column = cast(ft.Column, header.content)
     options = cast(ft.Column, header_column.controls[0])
@@ -294,7 +299,7 @@ def test_drawer_settings_is_inert_without_a_callback() -> None:
         on_open_settings=None,
     )
 
-    column = cast(ft.Column, drawer.content.content)
+    column = _drawer_column(drawer)
     header = cast(ft.Container, column.controls[0])
     options = cast(ft.Column, cast(ft.Column, header.content).controls[0])
     _, _, settings = options.controls

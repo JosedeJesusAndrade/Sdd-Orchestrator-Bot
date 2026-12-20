@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 import flet as ft
@@ -18,6 +19,9 @@ _MONO_FONT = "monospace"
 _HEADING_TOP = {1: 12, 2: 12, 3: 10, 4: 8, 5: 8, 6: 8}
 _HEADING_HEIGHT = {1: 1.3, 2: 1.35, 3: 1.4, 4: 1.45, 5: 1.5, 6: 1.5}
 _BLANK_LINE_RUN = re.compile(r"\n{3,}")
+_TABLE_SEPARATOR = re.compile(
+    r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
+)
 
 
 def _heading_style(size: int, level: int) -> tuple[ft.TextStyle, ft.Padding]:
@@ -32,8 +36,13 @@ def _heading_style(size: int, level: int) -> tuple[ft.TextStyle, ft.Padding]:
     return style, ft.Padding.only(top=_HEADING_TOP[level], bottom=0)
 
 
+@lru_cache(maxsize=1)
 def _chat_markdown_style() -> tuple[ft.MarkdownStyleSheet, ft.MarkdownStyleSheet]:
-    """Return the (general, code-block) markdown style sheets from the tokens."""
+    """Return the (general, code-block) markdown style sheets from the tokens.
+
+    Cached as a single pair at module level (D9): every rendered message shares
+    the same style-sheet objects instead of rebuilding them per bubble.
+    """
     colors = DS.colors
     typo = DS.typography
 
@@ -157,6 +166,33 @@ def build_markdown(
         md_style_sheet=md_style_sheet,
         code_style_sheet=code_style_sheet,
         on_tap_link=on_tap_link,
+    )
+
+
+def _has_markdown_table(text: str) -> bool:
+    """True when ``text`` contains a pipe table header + ``|---|`` separator."""
+    lines = text.splitlines()
+    for index in range(len(lines) - 1):
+        header = lines[index]
+        separator = lines[index + 1]
+        if "|" in header and "|" in separator and _TABLE_SEPARATOR.match(separator):
+            return True
+    return False
+
+
+def render_message_content(text: str) -> ft.Control:
+    """Render message text; wide markdown tables get horizontal scroll (D9).
+
+    Tables are wrapped in a horizontally scrollable ``ft.Row`` so they never
+    break the chat layout on narrow screens; plain markdown renders directly.
+    """
+    markdown = build_markdown(text)
+    if not _has_markdown_table(text):
+        return markdown
+    return ft.Row(
+        controls=[markdown],
+        scroll=ft.ScrollMode.AUTO,
+        vertical_alignment=ft.CrossAxisAlignment.START,
     )
 
 

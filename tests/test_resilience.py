@@ -480,7 +480,7 @@ async def test_reconnect_reconciles_each_session_and_clears_orphans(
 
 def test_render_history_replaces_a_stale_partial() -> None:
     partial = ft.Text("RESPUESTA PARCIAL CONGELADA")
-    column = ft.Column(controls=[partial])
+    column = ft.ListView(controls=[partial])
 
     rendered = render_history(
         column,

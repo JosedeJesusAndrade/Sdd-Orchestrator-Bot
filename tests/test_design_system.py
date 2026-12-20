@@ -77,9 +77,10 @@ def test_sizes_tokens_are_present() -> None:
     sizes = DS.sizes
     assert isinstance(sizes, Sizes)
     assert sizes.avatar == 32
-    assert sizes.send == 40
+    assert sizes.send == 48
     assert sizes.top_bar_min == 56
-    assert sizes.status_bar == 28
+    assert sizes.status_bar == 48
+    assert sizes.touch_target == 48
     assert sizes.tile_min_height == 52
 
 

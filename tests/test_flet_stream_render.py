@@ -77,9 +77,10 @@ def _handle(
     clock = FakeClock()
     scheduler = FakeScheduler(clock)
     control = ft.Text(value="⏳")
+    holder = ft.Container(content=control)
     handle = FletProgressHandle(
         cast(ft.Page, page),
-        control,
+        holder,
         max_fps=max_fps,
         clock=clock,
         schedule=scheduler,
@@ -134,23 +135,26 @@ async def test_show_final_pins_turn_text_and_cancels_pending_trailing() -> None:
     handle, control, page, _clock, scheduler = _handle(max_fps=20)
     await handle.delta("parcial ")
     await handle.delta("viejo")
+    assert control.value == "parcial "
     assert page.update_calls == 1
 
     await handle.show_final("texto final exacto")
     assert handle.final_locked is True
-    assert control.value == "texto final exacto"
+    final = handle.holder.content
+    assert isinstance(final, ft.Markdown)
+    assert final.value == "texto final exacto"
     assert page.update_calls == 2
 
-    # The cancelled trailing tick must not overwrite the final text.
+    # The cancelled trailing tick must not overwrite the final markdown.
     scheduler.advance(1.0)
-    assert control.value == "texto final exacto"
+    assert handle.holder.content is final
     assert page.update_calls == 2
 
     # Terminal/progress writes never clobber the pinned final.
     await handle.update("⏳ procesando")
     await handle.finish("✅ Completado.")
     await handle.error("❌ Error")
-    assert control.value == "texto final exacto"
+    assert handle.holder.content is final
 
 
 async def test_progress_update_keeps_semantics_before_and_during_stream() -> None:
@@ -198,7 +202,7 @@ def test_flet_stream_max_fps_knob_normalization() -> None:
 
 async def test_view_stream_keeps_one_bubble_and_final_is_authoritative() -> None:
     page = FakePage()
-    column = ft.Column(controls=[])
+    column = ft.ListView(controls=[])
     view = FletChatView(cast(ft.Page, page), column, "chat-1", max_fps=20)
 
     handle = await view.start_progress()
@@ -210,8 +214,10 @@ async def test_view_stream_keeps_one_bubble_and_final_is_authoritative() -> None
     assert len(column.controls) == 1, "streaming must not duplicate the bubble"
     bubble = column.controls[0]
     assert isinstance(bubble, ft.Container)
-    assert isinstance(bubble.content, ft.Text)
-    assert bubble.content.value == "Hola mundo"
+    holder = bubble.content
+    assert isinstance(holder, ft.Container)
+    assert isinstance(holder.content, ft.Markdown)
+    assert holder.content.value == "Hola mundo"
 
 
 async def test_show_final_works_without_prior_delta() -> None:
@@ -219,7 +225,10 @@ async def test_show_final_works_without_prior_delta() -> None:
 
     await handle.show_final("solo final")
 
-    assert control.value == "solo final"
+    final = handle.holder.content
+    assert isinstance(final, ft.Markdown)
+    assert final.value == "solo final"
+    assert control.value == "⏳"
     assert page.update_calls == 1
     assert handle.final_locked is True
     # The event loop stays healthy after out-of-band writes.

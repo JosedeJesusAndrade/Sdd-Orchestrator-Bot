@@ -59,6 +59,9 @@ RESULT_TURN_ENDED = "⏹️ Permiso cerrado: el turno terminó antes de que resp
 ResolveCallback = Callable[[str, PermissionDecision], Awaitable[bool]]
 DecisionHandler = Callable[[str, PermissionDecision], Awaitable[None]]
 
+#: Maximum pending permission requests (visible dialog + queued) (D9/R-MEM-03).
+MAX_PENDING_PERMISSIONS = 8
+
 
 def result_text(decision: PermissionDecision) -> str:
     """Return the one-line outcome rendered into the conversation.
@@ -168,6 +171,7 @@ def build_details(request: PermissionRequest) -> ft.Column:
         controls=rows,
         spacing=DS.spacing.md,
         tight=True,
+        scroll=ft.ScrollMode.AUTO,
     )
 
 
@@ -197,6 +201,7 @@ def build_permission_dialog(
     """Build the modal dialog with the three decisions (pure, testable)."""
     return ft.AlertDialog(
         modal=True,
+        scrollable=True,
         title=ft.Text(
             value=TITLE,
             size=DS.typography.title_size,
@@ -239,21 +244,59 @@ class FletPermissionPresenter:
         self,
         page: ft.Page,
         resolve: ResolveCallback,
+        *,
+        max_pending: int = MAX_PENDING_PERMISSIONS,
     ) -> None:
         self._page = page
         self._resolve = resolve
+        self._max_pending = max(1, int(max_pending))
         self._queue: list[PermissionRequest] = []
         self._current: PermissionRequest | None = None
         self._dialog: ft.AlertDialog | None = None
+
+    @property
+    def max_pending(self) -> int:
+        """Maximum pending requests (visible dialog + queued)."""
+        return self._max_pending
 
     @property
     def pending_count(self) -> int:
         """Requests visible or waiting for their turn."""
         return len(self._queue) + (1 if self._current is not None else 0)
 
+    async def _drop_overflow(self, request: PermissionRequest) -> None:
+        """Fail-closed: reject a dropped request and log the overflow."""
+        logger.warning(
+            "Permission queue overflow dropped",
+            extra={
+                "event": "permission_queue_overflow_dropped",
+                "presenter": "flet",
+                "request_id": request.id,
+                "max_pending": self._max_pending,
+                "pending": self.pending_count,
+            },
+        )
+        await self._decide(request.id, PermissionDecision(reply="reject"))
+
     async def show(self, request: PermissionRequest) -> None:
-        """Show the request, or queue it behind the visible dialog."""
+        """Show the request, or queue it behind the visible dialog.
+
+        The pending set (visible dialog + queue) is bounded by ``max_pending``
+        (D9). On overflow the OLDEST QUEUED request (never the visible one) is
+        dropped and deterministically rejected over the router so the turn
+        never hangs; the incoming request then takes its place.
+        """
         queued = self._current is not None
+        visible_slots = 1 if self._current is not None else 0
+        while (
+            len(self._queue) + visible_slots >= self._max_pending
+            and self._queue
+        ):
+            dropped = self._queue.pop(0)
+            await self._drop_overflow(dropped)
+        if len(self._queue) + visible_slots >= self._max_pending:
+            await self._drop_overflow(request)
+            return
         self._queue.append(request)
         logger.info(
             "Permission presenter show",

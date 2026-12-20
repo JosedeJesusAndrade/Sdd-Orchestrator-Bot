@@ -86,9 +86,22 @@ from __future__ import annotations
 # [test_storage_safety subprocess probes]):
 # unit=1112, component=516, integration=478, architecture=55, static=62, e2e=4
 # (B=2106, G=117, E=4, T=2227).
+# Plus apk-build-readiness P5 (bounded chat pager, ListView on-demand, LRU
+# registry/switcher, permission queue cap, Markdown cache/table scroll/final
+# Markdown/batch updates: +22 unit in test_memory_perf [new file, default unit],
+# +3 component in test_message_bubble, +2 component in
+# test_flet_permission_presenter):
+# unit=1134, component=521, integration=478, architecture=55, static=62, e2e=4
+# (B=2133, G=117, E=4, T=2254).
+# Plus apk-build-readiness P6 (mobile layout viewport helpers, drawer
+# SafeArea/width policy, touch targets >=48, responsive paddings, keyboard
+# insets, scrollable dialogs: +6 unit overrides, +13 component in
+# test_mobile_layout [new file, default component]):
+# unit=1140, component=534, integration=478, architecture=55, static=62, e2e=4
+# (B=2152, G=117, E=4, T=2273).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1112,
-    'component': 516,
+    'unit': 1140,
+    'component': 534,
     'integration': 478,
     'architecture': 55,
     'static': 62,
@@ -255,7 +268,9 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_log_exception.py': 'unit',
     'tests/test_log_format_selection.py': 'architecture',
     'tests/test_logger_propagation.py': 'unit',
+    'tests/test_memory_perf.py': 'unit',
     'tests/test_message_bubble.py': 'component',
+    'tests/test_mobile_layout.py': 'component',
     'tests/test_model_catalog.py': 'unit',
     'tests/test_model_picker.py': 'component',
     'tests/test_navigation.py': 'component',
@@ -366,6 +381,12 @@ OVERRIDES: dict[str, str] = {
     'tests/test_engine_capacity.py::test_composition_caps_limit_from_verdict': 'integration',
     'tests/test_engine_capacity.py::test_write_then_load_round_trips': 'integration',
     'tests/test_message_bubble.py::test_normalize_collapses_blank_lines_and_preserves_emojis': 'unit',
+    'tests/test_mobile_layout.py::test_breakpoints_padding_and_drawer_width': 'unit',
+    'tests/test_mobile_layout.py::test_layout_constants_and_touch_target': 'unit',
+    'tests/test_mobile_layout.py::test_layout_module_is_flet_free': 'unit',
+    'tests/test_mobile_layout.py::test_viewport_from_page_accepts_mapping_edges': 'unit',
+    'tests/test_mobile_layout.py::test_viewport_from_page_reads_size_and_media_insets': 'unit',
+    'tests/test_mobile_layout.py::test_viewport_from_page_tolerates_missing_or_partial_fake': 'unit',
     'tests/test_sidebar_tile.py::test_message_count_label': 'unit',
     'tests/test_sidebar_tile.py::test_relative_time_labels': 'unit',
     'tests/test_status_strip.py::test_format_uptime': 'unit',

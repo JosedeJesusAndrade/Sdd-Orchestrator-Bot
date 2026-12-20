@@ -21,6 +21,7 @@ import core_config
 from flet_app.components.message_bubble import (
     assistant_message,
     build_markdown,
+    render_message_content,
     user_message,
 )
 from flet_app.core.design_system import DS
@@ -125,22 +126,30 @@ class StreamThrottle:
         self._pending = None
 
 
-def render_history(column: ft.Column, messages: Iterable[Message]) -> int:
+def message_control(message: Message) -> ft.Control | None:
+    """Build one rendered turn control (or ``None`` for blank text)."""
+    text = (message.text or "").strip()
+    if not text:
+        return None
+    content = render_message_content(text)
+    return user_message(content) if message.role == "user" else assistant_message(content)
+
+
+def render_history(column: ft.ListView, messages: Iterable[Message]) -> int:
     """Clear ``column`` and render stored messages with the chat atoms.
 
     ``Message.role == "user"`` gets the user bubble; every other role renders
-    as assistant markdown. Blank text is skipped; an all-blank history leaves
-    one muted placeholder so the screen is never empty. Returns the number of
-    rendered turns.
+    as assistant markdown (tables get horizontal scroll). Blank text is skipped;
+    an all-blank history leaves one muted placeholder so the screen is never
+    empty. Never calls ``page.update()`` (batch contract, R-MEM-01). Returns the
+    number of rendered turns.
     """
     column.controls.clear()
     rendered = 0
     for message in messages:
-        text = (message.text or "").strip()
-        if not text:
+        bubble = message_control(message)
+        if bubble is None:
             continue
-        content = build_markdown(text)
-        bubble = user_message(content) if message.role == "user" else assistant_message(content)
         column.controls.append(bubble)
         rendered += 1
 
@@ -157,17 +166,17 @@ def render_history(column: ft.Column, messages: Iterable[Message]) -> int:
 
 
 class FletProgressHandle(ProgressHandle):
-    """In-place progress row backed by one ``ft.Text`` control.
+    """In-place progress row backed by one ``ft.Text`` inside a container.
 
-    Implements the additive :class:`DeltaHandle` so the same placeholder
-    accumulates streamed ``turn.delta`` text with a throttled refresh, and
-    reconciles ``turn.text`` as the authoritative final text.
+    Streaming keeps a throttled ``ft.Text`` (``turn.delta`` ~20 fps), and the
+    authoritative final text reconciles the SAME row to ``ft.Markdown`` via the
+    holder's content (R-MEM-04 / D9) without duplicating the bubble.
     """
 
     def __init__(
         self,
         page: ft.Page,
-        control: ft.Text,
+        holder: ft.Container | ft.Text,
         *,
         max_fps: int | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -175,7 +184,17 @@ class FletProgressHandle(ProgressHandle):
         cancel: Canceler | None = None,
     ) -> None:
         self._page = page
-        self._control = control
+        if isinstance(holder, ft.Container):
+            self._holder = holder
+            content = holder.content
+            if isinstance(content, ft.Text):
+                self._control = content
+            else:
+                self._control = ft.Text(value="")
+                holder.content = self._control
+        else:
+            self._control = holder
+            self._holder = ft.Container(content=holder)
         self._accumulated = ""
         self._streaming = False
         self._final_locked = False
@@ -202,17 +221,34 @@ class FletProgressHandle(ProgressHandle):
         """The streamed text accumulated so far."""
         return self._accumulated
 
-    async def _set_text(self, text: str) -> None:
+    @property
+    def holder(self) -> ft.Container:
+        """The row container whose content switches Text -> Markdown."""
+        return self._holder
+
+    async def _set_text(self, text: str, *, update: bool = True) -> None:
+        self._holder.content = self._control
         self._control.value = text
-        self._page.update()
+        if update:
+            self._page.update()
 
     def _render_stream(self) -> None:
-        self._control.value = self._accumulated
+        if isinstance(self._holder.content, ft.Text):
+            self._control.value = self._accumulated
 
-    async def update(self, text: str) -> None:
+    def _render_markdown(self, text: str, *, update: bool = True) -> None:
+        self._holder.content = build_markdown(text)
+        if update:
+            self._page.update()
+
+    def cancel(self) -> None:
+        """Cancel any pending throttled refresh (resync/reset/close cleanup)."""
+        self._throttle.cancel()
+
+    async def update(self, text: str, *, update: bool = True) -> None:
         if self._final_locked or self._streaming:
             return
-        await self._set_text(text)
+        await self._set_text(text, update=update)
 
     async def delta(self, text: str) -> None:
         if not text or self._final_locked:
@@ -221,36 +257,40 @@ class FletProgressHandle(ProgressHandle):
         self._accumulated += text
         self._throttle.request(self._render_stream)
 
-    async def show_final(self, text: str) -> None:
-        """Pin the authoritative ``turn.text`` without duplicating the bubble."""
+    async def show_final(self, text: str, *, update: bool = True) -> None:
+        """Pin the authoritative ``turn.text`` as Markdown (no duplicate bubble)."""
         self._throttle.cancel()
         self._accumulated = text
         self._streaming = True
         self._final_locked = True
-        self._control.value = text
-        self._page.update()
+        self._render_markdown(text, update=update)
 
-    async def finish(self, text: str) -> None:
+    async def finish(self, text: str, *, update: bool = True) -> None:
         if self._final_locked:
             self._throttle.cancel()
             return
         self._throttle.cancel()
-        await self._set_text(text)
+        if self._streaming or self._accumulated:
+            self._accumulated = text
+            self._render_markdown(text, update=update)
+            return
+        await self._set_text(text, update=update)
 
-    async def error(self, text: str) -> None:
+    async def error(self, text: str, *, update: bool = True) -> None:
         if self._final_locked:
             self._throttle.cancel()
             return
         self._throttle.cancel()
-        await self._set_text(text)
+        await self._set_text(text, update=update)
 
 
 class FletChatView(ChatView):
-    """Render conversation turns as Markdown in a per-session scrollable Column.
+    """Render conversation turns as Markdown in a per-session scrollable ListView.
 
     The view is bound to ONE session ``name`` and writes exclusively into its own
-    column. A background turn's view therefore renders into a detached column
-    (R-UI-03): the visible session never receives another session's progress.
+    conversation. A background turn's view therefore renders into a detached
+    control (R-UI-03): the visible session never receives another session's
+    progress.
     """
 
     source_label = "📱 Flet"
@@ -259,7 +299,7 @@ class FletChatView(ChatView):
     def __init__(
         self,
         page: ft.Page,
-        conversation_column: ft.Column,
+        conversation_column: ft.ListView,
         session_name: str,
         *,
         max_fps: int | None = None,
@@ -274,27 +314,35 @@ class FletChatView(ChatView):
         self._column.controls.clear()
         self._page.update()
 
-    def _append(self, control: ft.Control) -> None:
+    def _append(self, control: ft.Control, *, update: bool = True) -> None:
         self._column.controls.append(control)
-        self._page.update()
+        if update:
+            self._page.update()
 
-    async def send(self, text: str, *, role: MessageRole = "assistant") -> bool:
+    async def send(
+        self,
+        text: str,
+        *,
+        role: MessageRole = "assistant",
+        update: bool = True,
+    ) -> bool:
         if not text:
             return False
         try:
-            content = build_markdown(text)
+            content = render_message_content(text)
             bubble = user_message(content) if role == "user" else assistant_message(content)
-            self._append(bubble)
+            self._append(bubble, update=update)
         except Exception:
             return False
         return True
 
-    async def start_progress(self) -> FletProgressHandle:
+    async def start_progress(self, *, update: bool = True) -> FletProgressHandle:
         control = ft.Text(
             value=self.strings.processing,
             size=DS.typography.small_size,
             color=DS.colors.text_secondary,
             italic=True,
         )
-        self._append(assistant_message(control))
-        return FletProgressHandle(self._page, control, max_fps=self._max_fps)
+        holder = ft.Container(content=control)
+        self._append(assistant_message(holder), update=update)
+        return FletProgressHandle(self._page, holder, max_fps=self._max_fps)

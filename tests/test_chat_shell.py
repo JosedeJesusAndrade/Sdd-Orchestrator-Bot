@@ -168,11 +168,13 @@ def test_chat_screen_reveal_releases_gestures_to_the_conversation() -> None:
 
 
 def test_conversation_column_is_the_single_scrollable() -> None:
-    """The chat scroll lives on the expanded conversation ``Column``."""
+    """The chat scroll lives on the expanded on-demand conversation ``ListView``."""
     chat = build_chat_screen(model="deepseek/deepseek-flash", workdir=".")
 
+    assert isinstance(chat.conversation, ft.ListView)
     assert chat.conversation.scroll == ft.ScrollMode.AUTO
     assert chat.conversation.auto_scroll is True
+    assert chat.conversation.build_controls_on_demand is True
     assert chat.conversation.expand is True
     assert chat.conversation_holder.expand is True
     assert chat.conversation_holder.content is chat.conversation

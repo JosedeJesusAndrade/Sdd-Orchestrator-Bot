@@ -69,8 +69,8 @@ async def test_send_appends_to_the_attached_visible_column() -> None:
 async def test_view_writes_only_to_its_own_column() -> None:
     """Two session views never cross-render (the core P1 invariant)."""
     page = FakePage()
-    column_a = ft.Column(controls=[])
-    column_b = ft.Column(controls=[])
+    column_a = ft.ListView(controls=[])
+    column_b = ft.ListView(controls=[])
     view_a = FletChatView(cast(ft.Page, page), column_a, "chat-1")
     view_b = FletChatView(cast(ft.Page, page), column_b, "chat-2")
 

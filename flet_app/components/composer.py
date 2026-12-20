@@ -17,7 +17,11 @@ from pathlib import Path
 import flet as ft
 
 from flet_app.core.design_system import DS
-from flet_app.ui_strings import WORKDIR_PEER_BANNER, WORKDIR_PEER_INDICATOR
+from flet_app.ui_strings import (
+    TOAST_COMING_SOON,
+    WORKDIR_PEER_BANNER,
+    WORKDIR_PEER_INDICATOR,
+)
 
 # Number of trailing path segments kept in the muted workdir caption. Two is
 # enough to recognize the project (`…\python\Sdd-Orchestrator-Telegram-Bot`)
@@ -184,14 +188,20 @@ def build_composer(*, workdir: str) -> Composer:
                     icon=ft.Icons.ADD,
                     icon_color=DS.colors.text_secondary,
                     icon_size=DS.sizes.icon_lg,
-                    tooltip="Adjuntar (próximamente)",
+                    tooltip=TOAST_COMING_SOON,
+                    disabled=True,
+                    width=DS.sizes.touch_target,
+                    height=DS.sizes.touch_target,
                 ),
                 field,
                 ft.IconButton(
                     icon=ft.Icons.MIC,
                     icon_color=DS.colors.text_secondary,
                     icon_size=DS.sizes.icon_lg,
-                    tooltip="Voz (próximamente)",
+                    tooltip=TOAST_COMING_SOON,
+                    disabled=True,
+                    width=DS.sizes.touch_target,
+                    height=DS.sizes.touch_target,
                 ),
                 send_button,
             ],

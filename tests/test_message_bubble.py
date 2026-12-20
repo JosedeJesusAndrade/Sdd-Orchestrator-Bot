@@ -10,9 +10,11 @@ from __future__ import annotations
 import flet as ft
 
 from flet_app.components.message_bubble import (
+    _chat_markdown_style,
     _normalize_markdown,
     assistant_message,
     build_markdown,
+    render_message_content,
     user_message,
 )
 from flet_app.core.design_system import DS
@@ -231,3 +233,32 @@ def test_assistant_message_has_no_vertical_padding() -> None:
     padding = _as_padding(container.padding)
     assert padding.top == 0
     assert padding.bottom == 0
+
+
+def test_markdown_style_sheets_are_cached_and_reused_across_messages() -> None:
+    _chat_markdown_style.cache_clear()
+    first = build_markdown("uno")
+    sheets = _chat_markdown_style()
+    for index in range(49):
+        md = build_markdown(f"mensaje {index}")
+        assert md.md_style_sheet is sheets[0] is first.md_style_sheet
+        assert md.code_style_sheet is sheets[1] is first.code_style_sheet
+    assert _chat_markdown_style.cache_info().maxsize == 1
+    assert _chat_markdown_style.cache_info().currsize == 1
+
+
+def test_render_message_content_wraps_tables_in_horizontal_scroll() -> None:
+    table = "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |"
+    control = render_message_content(table)
+
+    assert isinstance(control, ft.Row)
+    assert control.scroll == ft.ScrollMode.AUTO
+    assert control.vertical_alignment == ft.CrossAxisAlignment.START
+    assert len(control.controls) == 1
+    assert isinstance(control.controls[0], ft.Markdown)
+
+
+def test_render_message_content_returns_plain_markdown_without_table() -> None:
+    control = render_message_content("hola **mundo**\n\n- uno\n- dos")
+
+    assert isinstance(control, ft.Markdown)

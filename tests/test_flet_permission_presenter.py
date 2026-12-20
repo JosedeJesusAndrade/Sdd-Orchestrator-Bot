@@ -400,3 +400,56 @@ async def test_pop_failure_is_swallowed_but_the_notice_is_shown() -> None:
 
     assert len(page.snackbars) == 1
     assert _notice_value(page) == RESULT_REJECTED
+
+
+async def test_queue_overflow_rejects_oldest_queued_not_visible(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    page = FakePage()
+    decisions: list[tuple[str, PermissionDecision]] = []
+
+    async def resolve(request_id: str, decision: PermissionDecision) -> bool:
+        decisions.append((request_id, decision))
+        return True
+
+    presenter = FletPermissionPresenter(
+        cast(ft.Page, page),
+        resolve=resolve,
+        max_pending=3,
+    )
+
+    with caplog.at_level(logging.INFO, logger="opencode_bot.flet_app.flet_permission_presenter"):
+        await presenter.show(_request("per_1"))
+        await presenter.show(_request("per_2"))
+        await presenter.show(_request("per_3"))
+        assert presenter.pending_count == 3
+        await presenter.show(_request("per_4"))
+
+    assert presenter.pending_count == 3
+    assert len(page.dialogs) == 1
+    assert [item.id for item in presenter._queue] == ["per_3", "per_4"]
+    assert [(rid, decision.reply) for rid, decision in decisions] == [("per_2", "reject")]
+    dropped = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", "") == "permission_queue_overflow_dropped"
+    ]
+    assert len(dropped) == 1
+    assert getattr(dropped[0], "request_id", None) == "per_2"
+
+    await presenter.resolve("per_1", PermissionDecision(reply="once"))
+    assert len(page.dialogs) == 2
+    assert presenter._current is not None
+    assert presenter._current.id == "per_3"
+
+
+async def test_pending_queue_never_grows_past_the_cap() -> None:
+    presenter, _, decisions = _presenter()
+
+    for index in range(25):
+        await presenter.show(_request(f"per_{index}"))
+
+    assert presenter.pending_count == 8
+    assert presenter.max_pending == 8
+    assert len(decisions) == 17
+    assert all(decision.reply == "reject" for _rid, decision in decisions)

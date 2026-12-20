@@ -125,8 +125,10 @@ def session_tile(
             text_size=DS.typography.tile_title_size,
             color=DS.colors.text_primary,
             cursor_color=DS.colors.accent,
+            keyboard_type=ft.KeyboardType.TEXT,
             content_padding=ft.Padding.symmetric(vertical=DS.spacing.xxs),
             multiline=False,
+            max_lines=1,
         )
     else:
         title = ft.Text(
@@ -181,6 +183,7 @@ def session_tile(
         )
 
     return ft.Container(
+        height=DS.sizes.tile_min_height,
         content=ft.Row(
             controls=row,
             spacing=DS.spacing.md,

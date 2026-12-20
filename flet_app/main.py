@@ -52,6 +52,11 @@ setup_logger()
 from flet_app.components.drawer import build_drawer  # noqa: E402
 from flet_app.components.model_picker import model_picker  # noqa: E402
 from flet_app.core.design_system import DS  # noqa: E402
+from flet_app.core.layout import (  # noqa: E402
+    Viewport,
+    drawer_width,
+    viewport_from_page,
+)
 from flet_app.core.navigation import ScreenHost  # noqa: E402
 from flet_app.data.effects import SerialEffectScheduler  # noqa: E402
 from flet_app.data.event_pump import CursorWriteCoalescer, FletEventPump  # noqa: E402
@@ -65,13 +70,29 @@ from flet_app.data.gateway_sources import (  # noqa: E402
     GatewayWorkdirSummarySource,
     message_from_dto,
 )
+from flet_app.data.message_pager import (  # noqa: E402
+    MAX_LOADED_MESSAGES,
+    MESSAGE_PAGE_SIZE,
+    MessagePager,
+)
 from flet_app.data.model_selector import ModelSelectorController  # noqa: E402
-from flet_app.data.session_switch import SessionSwitcher, SwitchResult  # noqa: E402
+from flet_app.data.session_switch import (  # noqa: E402
+    MAX_CACHED_SESSIONS as SWITCHER_MAX_SESSIONS,
+)
+from flet_app.data.session_switch import (  # noqa: E402
+    MAX_MESSAGES_PER_SESSION,
+    SessionSwitcher,
+    SwitchResult,
+)
 from flet_app.data.sidebar import SidebarController, last_session_name  # noqa: E402
 from flet_app.data.sidebar_snapshot import SidebarSnapshotCache  # noqa: E402
 from flet_app.data.status_strip import StatusStripController  # noqa: E402
 from flet_app.edit_mode import EditMode, rename_failure_notice  # noqa: E402
-from flet_app.flet_chat_view import FletProgressHandle, render_history  # noqa: E402
+from flet_app.flet_chat_view import (  # noqa: E402
+    FletProgressHandle,
+    message_control,
+    render_history,
+)
 from flet_app.flet_permission_presenter import (  # noqa: E402
     FletPermissionPresenter,
     decision_from_event,
@@ -100,6 +121,9 @@ from flet_app.screens.onboarding_screen import (  # noqa: E402
 from flet_app.screens.settings_screen import (  # noqa: E402
     SettingsScreen,
     build_settings_screen,
+)
+from flet_app.session_views import (  # noqa: E402
+    MAX_CACHED_SESSIONS as REGISTRY_MAX_SESSIONS,
 )
 from flet_app.session_views import (  # noqa: E402
     ActiveTurns,
@@ -313,7 +337,7 @@ def client_msg_id_for_send(
 class MountTarget(Protocol):
     """The chat-screen operations a session mount drives."""
 
-    def set_conversation(self, column: ft.Column) -> None: ...
+    def set_conversation(self, column: ft.ListView) -> None: ...
 
     def reveal_conversation(self) -> None: ...
 
@@ -664,25 +688,47 @@ async def main(
     explorer = ExplorerController(workdir_source, CONVERSATION_ID)
 
     async def load_history(name: str) -> list[Message]:
-        rows = await gateway.messages(name, limit=50)
+        rows = await gateway.messages(name, limit=MESSAGE_PAGE_SIZE)
         return [message_from_dto(row) for row in rows]
 
     # Switching skips the active session and caches each session's history, so a
-    # tap costs zero history reads after the first visit (BUG #2).
-    switcher = SessionSwitcher(sidebar, load_history)
+    # tap costs zero history reads after the first visit (BUG #2). The cache is
+    # bounded (LRU 8 sessions x last 50 messages, D9).
+    switcher = SessionSwitcher(
+        sidebar,
+        load_history,
+        max_sessions=SWITCHER_MAX_SESSIONS,
+        max_messages=MAX_MESSAGES_PER_SESSION,
+    )
 
     initial_snapshot = await sidebar.load()
     model = initial_snapshot.model or DEFAULT_MODEL
     workdir = initial_snapshot.workdir or str(workdir_source.roots()[0])
     edit_mode: EditMode | None = None
 
-    # Per-session render models: one column + one FletChatView per session
-    # handle. Only the displayed session's column is mounted at a time, so a
-    # background turn writes into a detached column (R-UI-03/05).
-    registry = SessionViewRegistry(page)
+    #: Frontend-local running tracker + the stable handle whose conversation is
+    #: currently mounted and being composed.
     active_turns = ActiveTurns()
-    #: The stable handle whose column is currently mounted and being composed.
     displayed_session: str = initial_snapshot.active_name or "default"
+    #: Bounded history window for the displayed session (R-MEM-01).
+    pager = MessagePager()
+
+    def registry_protected(name: str) -> bool:
+        """Never evict the displayed session or one with a live turn (D9)."""
+        return name == displayed_session or active_turns.is_local_running(
+            CONVERSATION_ID, name
+        )
+
+    # Per-session render models: one ListView + one FletChatView per session
+    # handle, bounded LRU (8). Only the displayed session's conversation is
+    # mounted at a time, so a background turn writes into a detached control
+    # (R-UI-03/05). Evicting drops the view/control; returning reloads history.
+    registry = SessionViewRegistry(
+        page,
+        max_sessions=REGISTRY_MAX_SESSIONS,
+        protected=registry_protected,
+        on_evict=switcher.invalidate,
+    )
     #: First-occurrence workdir warning state, keyed by the displayed session.
     workdir_notice = WorkdirPeerNoticeState()
     #: Progress handle per (session, turn), created from ``turn.started``.
@@ -876,15 +922,104 @@ async def main(
         page.update()
 
     def clear_turn_progress(session: str | None = None) -> None:
-        """Drop stale progress handles (all sessions or just one)."""
+        """Drop stale progress handles and turn tracking (all or one session).
+
+        Cancels each throttled handle (no trailing refresh), removes its dict
+        entry and clears the matching ``active_turns`` flag. Invoked at resync
+        start, new_chat/reset and page close (R-MEM-03 / D9).
+        """
         keys = [
             key for key in turn_progress if session is None or key[0] == session
         ]
         for key in keys:
             handle = turn_progress.pop(key, None)
-            cancel = getattr(handle, "cancel", None)
-            if callable(cancel):
-                cancel()
+            if handle is not None:
+                handle.cancel()
+        if session is None:
+            active_turns.clear()
+        else:
+            active_turns.discard(session)
+
+    def _load_more_control() -> ft.Control:
+        """The 'Cargar más' row prepended when older history exists."""
+
+        async def _handle_click(_event: object = None) -> None:
+            await load_more_history()
+
+        return ft.Row(
+            controls=[
+                ft.TextButton(
+                    content=ft.Text(value="Cargar más"),
+                    on_click=_handle_click,
+                )
+            ],
+            alignment=ft.MainAxisAlignment.CENTER,
+            data="load-more",
+        )
+
+    def _attach_load_more(column: ft.ListView) -> None:
+        """Keep exactly one load-more row at the top when ``has_more``."""
+        stale = [
+            control
+            for control in column.controls
+            if getattr(control, "data", None) == "load-more"
+        ]
+        for control in stale:
+            column.controls.remove(control)
+        if pager.has_more:
+            column.controls.insert(0, _load_more_control())
+
+    def render_pager_history(column: ft.ListView) -> None:
+        """Render the bounded window plus the optional load-more trigger."""
+        render_history(column, pager.messages)
+        _attach_load_more(column)
+
+    async def load_more_history() -> None:
+        """Fetch the page just older than ``pager.messages`` (R-MEM-01)."""
+        before = pager.before_cursor
+        if not pager.has_more or before is None:
+            return
+        if active_turns.is_local_running(CONVERSATION_ID, displayed_session):
+            return
+        try:
+            rows = await gateway.messages(
+                displayed_session,
+                limit=MESSAGE_PAGE_SIZE,
+                before=before,
+            )
+        except GatewayAuthError as exc:
+            await handle_auth_failure(exc)
+            return
+        except GatewayError:
+            logger.debug(
+                "No se pudo cargar historial anterior",
+                extra={"event": "flet_history_older_failed"},
+            )
+            return
+        messages = [message_from_dto(row) for row in rows]
+        known_ids = {message.id for message in pager.messages}
+        pager.merge_older(messages, max_loaded=MAX_LOADED_MESSAGES)
+        column = registry.column_for(displayed_session)
+        chat.set_conversation(column)
+        stale = [
+            existing
+            for existing in column.controls
+            if getattr(existing, "data", None) == "load-more"
+        ]
+        for existing in stale:
+            column.controls.remove(existing)
+        older = [message for message in pager.messages if message.id not in known_ids]
+        older_controls: list[ft.Control] = []
+        for message in older:
+            rendered = message_control(message)
+            if rendered is not None:
+                older_controls.append(rendered)
+        if older_controls:
+            column.controls[0:0] = older_controls
+        if pager.has_more:
+            column.controls.insert(0, _load_more_control())
+        chat.reveal_conversation()
+        page.update()
 
     dispatcher = SerialEffectScheduler()
     dispatcher.start()
@@ -905,17 +1040,23 @@ async def main(
         chat.composer.set_busy(running)
 
     def mount_session(name: str, messages: Iterable[Message]) -> None:
-        """Mount ``name``'s isolated column and render its history (R-UI-03/05)."""
+        """Mount ``name``'s isolated conversation and render its history (R-UI-03/05)."""
         nonlocal displayed_session
         displayed_session = name
+        history = tuple(messages)
+        running = active_turns.is_local_running(CONVERSATION_ID, name)
+        pager.clear()
+        pager.merge_newer(list(history), limit=MESSAGE_PAGE_SIZE)
 
         def _after_mount() -> None:
+            if not running:
+                _attach_load_more(registry.column_for(name))
             sync_composer()
             page.update()
 
         mount_session_column(
             name,
-            messages,
+            history,
             registry=registry,
             chat=chat,
             prompt_service=active_turns,
@@ -948,13 +1089,13 @@ async def main(
         )
         try:
             # Clear the composer and show the user bubble BEFORE the turn so the
-            # assistant placeholder (from ``turn.started``) lands below it.
+            # assistant placeholder (from ``turn.started``) lands below it. The
+            # append is batched into the single update below (R-MEM-01).
             chat.composer.field.value = ""
             chat.composer.set_busy(True)
             chat.composer.set_running(True)
             chat.reveal_conversation()
-            page.update()
-            await view.send(text, role="user")
+            await view.send(text, role="user", update=False)
 
             # R-FLET-08 timing: evaluate the same-workdir peer warning BEFORE the
             # submit so the banner shows AT SEND; it never blocks the turn.
@@ -977,16 +1118,19 @@ async def main(
                 chat.composer.field.value = text
                 limit = await _status_limit() if exc.reason == "concurrency_limit" else None
                 await view.send(
-                    reason_notice(exc.reason, retry_after=exc.retry_after, limit=limit)
+                    reason_notice(exc.reason, retry_after=exc.retry_after, limit=limit),
+                    update=False,
                 )
                 result = None
             except GatewayError as exc:
                 chat.composer.field.value = text
-                await view.send(f"❌ Error: `{exc.detail or exc.code}`")
+                await view.send(
+                    f"❌ Error: `{exc.detail or exc.code}`", update=False
+                )
                 result = None
             except Exception as exc:
                 chat.composer.field.value = text
-                await view.send(f"❌ Error inesperado: `{exc}`")
+                await view.send(f"❌ Error inesperado: `{exc}`", update=False)
                 result = None
 
             if result is not None:
@@ -1029,6 +1173,8 @@ async def main(
         switcher.reset_current()
         name = sidebar.snapshot.active_name or "default"
         registry.reset(name)
+        clear_turn_progress(name)
+        pager.clear()
         displayed_session = name
         chat.set_conversation(registry.column_for(name))
         chat.reset()
@@ -1091,7 +1237,7 @@ async def main(
         (reconnect/restart) instead of leaving a frozen snapshot on screen.
         """
         try:
-            rows = await gateway.messages(displayed_session, limit=50)
+            rows = await gateway.messages(displayed_session, limit=MESSAGE_PAGE_SIZE)
             messages: list[Message] | None = [message_from_dto(row) for row in rows]
         except GatewayAuthError as exc:
             await handle_auth_failure(exc)
@@ -1105,10 +1251,13 @@ async def main(
         column = registry.column_for(displayed_session)
         chat.set_conversation(column)
         if messages:
-            render_history(column, messages)
+            pager.clear()
+            pager.merge_newer(messages, limit=MESSAGE_PAGE_SIZE)
+            render_pager_history(column)
             chat.reveal_conversation()
             switcher.invalidate(displayed_session)
         elif force:
+            pager.clear()
             chat.reset()
         page.update()
         return bool(messages)
@@ -1153,15 +1302,6 @@ async def main(
     #: The SSE ``permission.resolved`` event pops the dialog; the button reply
     #: itself does NOT pop (the server confirms via the stream).
 
-    async def recover_permissions() -> None:
-        """Recover pending permissions after a (re)connect (R-FLET-04)."""
-        try:
-            pending = await gateway.list_permissions()
-        except GatewayError:
-            return
-        for item in pending:
-            await permission_presenter.show(_permission_request_from_dto(item))
-
     async def apply_startup_state(state: StartupState) -> None:
         """Render one consolidated startup/reconnect snapshot into the shell."""
         render_chrome(
@@ -1173,9 +1313,11 @@ async def main(
             active_turns.discard(displayed_session)
         column = registry.column_for(displayed_session)
         chat.set_conversation(column)
-        messages = list(state.messages)
-        if messages:
-            render_history(column, messages)
+        pager.clear()
+        pager.merge_newer(list(state.messages), limit=MESSAGE_PAGE_SIZE)
+        pager.has_more = state.has_more_history
+        if pager.messages:
+            render_pager_history(column)
             chat.reveal_conversation()
             switcher.invalidate(displayed_session)
         else:
@@ -1219,7 +1361,7 @@ async def main(
 
         if event_type == "turn.started":
             active_turns.add(session_name)
-            turn_progress[key] = await view.start_progress()
+            turn_progress[key] = await view.start_progress(update=False)
         elif event_type == "turn.delta":
             if payload.get("kind") != "text":
                 return
@@ -1228,7 +1370,7 @@ async def main(
                 return
             handle = turn_progress.get(key)
             if handle is None:
-                handle = await view.start_progress()
+                handle = await view.start_progress(update=False)
                 turn_progress[key] = handle
             await handle.delta(delta)
             # The throttle owns ``page.update()`` for streamed deltas.
@@ -1236,28 +1378,34 @@ async def main(
         elif event_type == "turn.progress":
             handle = turn_progress.get(key)
             if handle is None:
-                handle = await view.start_progress()
+                handle = await view.start_progress(update=False)
                 turn_progress[key] = handle
-            await handle.update(str(payload.get("text") or view.strings.processing))
+            await handle.update(
+                str(payload.get("text") or view.strings.processing), update=False
+            )
         elif event_type == "turn.text":
             text = str(payload.get("text") or "")
             if text:
                 handle = turn_progress.get(key)
                 if handle is not None and handle.streaming:
-                    await handle.show_final(text)
+                    await handle.show_final(text, update=False)
                 else:
-                    await view.send(text)
+                    await view.send(text, update=False)
         elif event_type == "turn.completed":
             handle = turn_progress.pop(key, None)
             if handle is not None:
-                await handle.finish(str(payload.get("text") or view.strings.completed))
+                await handle.finish(
+                    str(payload.get("text") or view.strings.completed), update=False
+                )
             active_turns.discard(session_name)
             switcher.invalidate(session_name)
             dispatcher.submit("refresh", refresh_all)
         elif event_type == "turn.cancelled":
             handle = turn_progress.pop(key, None)
             if handle is not None:
-                await handle.error(str(payload.get("text") or view.strings.cancelled))
+                await handle.error(
+                    str(payload.get("text") or view.strings.cancelled), update=False
+                )
             active_turns.discard(session_name)
             switcher.invalidate(session_name)
             dispatcher.submit("refresh", refresh_all)
@@ -1265,7 +1413,7 @@ async def main(
             handle = turn_progress.pop(key, None)
             detail = payload.get("detail") or payload.get("text") or view.strings.error
             if handle is not None:
-                await handle.error(str(detail))
+                await handle.error(str(detail), update=False)
             active_turns.discard(session_name)
             switcher.invalidate(session_name)
             dispatcher.submit("refresh", refresh_all)
@@ -1467,17 +1615,37 @@ async def main(
     # both ``show_drawer``/``close_drawer`` are async in flet 1.0.3.
     page.drawer = drawer.control
 
+    def apply_layout(viewport: Viewport) -> None:
+        """Propagate the viewport to the drawer policy and responsive screens (D10)."""
+        drawer.set_width(drawer_width(viewport))
+        drawer.set_height(viewport.height)
+        chat.apply_viewport(viewport)
+        explorer_screen.apply_viewport(viewport)
+
     def on_resize(event: ft.PageResizeEvent | None = None) -> None:
-        """Keep the 100%-wide drawer and its pinned footer in step (SH-01/A3)."""
-        width = event.width if event is not None else page.width
-        height = event.height if event is not None else page.height
-        if width is not None:
-            drawer.set_width(float(width))
-        if height is not None:
-            drawer.set_height(float(height))
+        """Keep the drawer width policy and paddings in step on resize (SH-01/A3)."""
+        viewport = viewport_from_page(page)
+        if event is not None:
+            width = event.width if event.width is not None else viewport.width
+            height = event.height if event.height is not None else viewport.height
+            viewport = Viewport(
+                width=float(width),
+                height=float(height),
+                top_inset=viewport.top_inset,
+                bottom_inset=viewport.bottom_inset,
+                keyboard_inset=viewport.keyboard_inset,
+            )
+        apply_layout(viewport)
         page.update()
 
+    def on_media_change(event: ft.PageMediaData | None = None) -> None:
+        """React to inset/rotation/keyboard media changes (R-UI-01)."""
+        apply_layout(viewport_from_page(page))
+        page.update()
+
+    apply_layout(viewport_from_page(page))
     page.on_resize = on_resize
+    page.on_media_change = on_media_change
     page.update()
 
     startup_state = await load_startup_state(
@@ -1498,6 +1666,7 @@ async def main(
     def on_page_close(event: object = None) -> None:
         # Closing the GUI never stops the shared server nor aborts a turn: the
         # server owns the turn and finishes it. Only the local transport stops.
+        clear_turn_progress()
         cursor_writer.flush()
         logger.info(
             "Flet cerrado; el servidor sigue",
