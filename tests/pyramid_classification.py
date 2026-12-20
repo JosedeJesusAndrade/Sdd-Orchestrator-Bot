@@ -99,12 +99,25 @@ from __future__ import annotations
 # test_mobile_layout [new file, default component]):
 # unit=1140, component=534, integration=478, architecture=55, static=62, e2e=4
 # (B=2152, G=117, E=4, T=2273).
+# Plus apk-build-readiness P7 (APK security guards: permissions,
+# allowBackup/cleartext, TLS bypass AST scan, tracked keystores/secrets,
+# workflows without native builds, package hygiene excludes:
+# +5 static, +1 architecture [git ls-files probe override] in
+# test_apk_security [new file, default static]):
+# unit=1140, component=534, integration=478, architecture=56, static=67, e2e=4
+# (B=2152, G=123, E=4, T=2279).
+# Plus apk-build-readiness P8 (APK-first docs/ADR/workshop launcher guards:
+# +3 static in test_documentation_copy [needles/stale/ADR 0003 + api docs],
+# +1 static in test_launchers [run_workshop.bat dev-only], +1 static override
+# in test_source_label [shared "📱 App" label read statically]):
+# unit=1140, component=534, integration=478, architecture=56, static=72, e2e=4
+# (B=2152, G=128, E=4, T=2284).
 SNAPSHOT_COUNTS: dict[str, int] = {
     'unit': 1140,
     'component': 534,
     'integration': 478,
-    'architecture': 55,
-    'static': 62,
+    'architecture': 56,
+    'static': 72,
     'e2e': 4,
 }
 
@@ -201,6 +214,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_admin_handler.py': 'component',
     'tests/test_agent_sessions.py': 'unit',
     'tests/test_apk_build_config.py': 'static',
+    'tests/test_apk_security.py': 'static',
     'tests/test_authorized.py': 'component',
     'tests/test_backend_timeout.py': 'unit',
     'tests/test_bot_lazy_api.py': 'architecture',
@@ -347,6 +361,7 @@ OVERRIDES: dict[str, str] = {
     'tests/services/test_concurrency_guard.py::test_telegram_turn_occupies_a_global_slot': 'component',
     'tests/services/test_submit_active.py::test_submit_active_blank_bootstraps_the_default_session': 'integration',
     'tests/test_agent_sessions.py::test_agent_sessions_module_is_ptb_free': 'architecture',
+    'tests/test_apk_security.py::test_no_keystores_secrets_or_env_files_tracked': 'architecture',
     'tests/test_bot_lazy_api.py::test_api_main_source_has_no_telegram_or_flet_imports': 'static',
     'tests/test_bot_lazy_api.py::test_bot_source_has_no_core_or_embedded_api_symbols': 'static',
     'tests/test_bot_lazy_api.py::test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter': 'static',
@@ -387,6 +402,7 @@ OVERRIDES: dict[str, str] = {
     'tests/test_mobile_layout.py::test_viewport_from_page_accepts_mapping_edges': 'unit',
     'tests/test_mobile_layout.py::test_viewport_from_page_reads_size_and_media_insets': 'unit',
     'tests/test_mobile_layout.py::test_viewport_from_page_tolerates_missing_or_partial_fake': 'unit',
+    'tests/test_source_label.py::test_flet_chat_view_source_label_is_shared_app': 'static',
     'tests/test_sidebar_tile.py::test_message_count_label': 'unit',
     'tests/test_sidebar_tile.py::test_relative_time_labels': 'unit',
     'tests/test_status_strip.py::test_format_uptime': 'unit',

@@ -56,7 +56,7 @@ class StreamThrottle:
     The first render in a window is applied immediately; later renders are
     coalesced into a single trailing render scheduled for the end of the
     interval, so the last streamed text is never lost and the update rate never
-    exceeds the configured FPS. Shared by Flet desktop/web and the APK.
+    exceeds the configured FPS. Shared by the APK and the dev workshop.
     """
 
     def __init__(
@@ -293,7 +293,7 @@ class FletChatView(ChatView):
     progress.
     """
 
-    source_label = "📱 Flet"
+    source_label = "📱 App"
     strings = FLET_STRINGS
 
     def __init__(

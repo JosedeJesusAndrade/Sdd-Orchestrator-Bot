@@ -1,5 +1,7 @@
 @echo off
 REM Telegram Bridge - arranque manual de dos procesos concurrentes
+REM Fallback Telegram (sin VPS). El producto principal es el APK Android
+REM (docs/flet-apk.md); el taller dev-only de la UI es run_workshop.bat.
 REM Levanta api_main.py (API /v1 y lifecycle del motor) y bot.py (cliente HTTP/SSE).
 cd /d %~dp0
 if exist ".venv\Scripts\activate.bat" (

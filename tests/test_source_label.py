@@ -10,6 +10,7 @@ a forgotten label adds NO prefix, while Telegram keeps passing its explicit
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from services.opencode_cli_backend import OpenCodeCLIBackend
 
@@ -58,3 +59,11 @@ async def test_explicit_source_label_adds_prefix(monkeypatch) -> None:
 
 async def test_empty_source_label_adds_no_prefix(monkeypatch) -> None:
     assert await _labeled_prompt(monkeypatch, source_label="") == "hello world"
+
+
+def test_flet_chat_view_source_label_is_shared_app() -> None:
+    source = (
+        Path(__file__).resolve().parent.parent / "flet_app" / "flet_chat_view.py"
+    ).read_text(encoding="utf-8")
+    assert 'source_label = "📱 App"' in source
+    assert "📱 Flet" not in source

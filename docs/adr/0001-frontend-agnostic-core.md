@@ -132,6 +132,24 @@ misma frontera sin añadir capas nuevas:
 El límite de importación no cambia: `services/**` sigue sin importar
 `telegram`/`flet`/`frontends`/`api`/`fastapi`/`uvicorn`, ahora comprobado por AST.
 
+## Actualización — jerarquía de clientes (ADR 0003)
+
+El principio de core frontend-agnóstico sigue vigente. El
+[ADR 0003](0003-apk-first-workshop-telegram.md) fija la jerarquía de clientes
+sobre esa misma frontera:
+
+- el **APK Android** (`flet_app` + shim raíz `main.py` + `[tool.flet]`) es la
+  interfaz principal y única real del producto;
+- la UI Flet de escritorio/web es el **taller de desarrollo** dev-only
+  (comparte `flet_app` sin fork; `run_workshop.bat` con
+  `FLET_APP_RUNTIME=workshop`);
+- **Telegram** (`frontends/telegram/`, `bot.py`) es el **fallback** sin VPS.
+
+La regla de importación no cambia: `services/**` no importa
+`telegram`/`flet`/`frontends`/`api`/`fastapi`/`uvicorn`. El detalle de layout
+(Opción 1 sin reestructura), alternativas rechazadas y taxonomía vive en el ADR
+0003.
+
 ## Alternativas consideradas
 
 1. **Core como librería embebida en cada frontend (rechazada).** Cada frontend
@@ -164,3 +182,5 @@ El límite de importación no cambia: `services/**` sigue sin importar
 - Diseño: `sdd/core-isolation/design` (#513).
 - Tareas y fases: `sdd/core-isolation/tasks` (#514).
 - ADR relacionado: `docs/adr/0002-conversation-key.md`.
+- Jerarquía de clientes (APK principal / taller dev-only / Telegram fallback):
+  `docs/adr/0003-apk-first-workshop-telegram.md`.

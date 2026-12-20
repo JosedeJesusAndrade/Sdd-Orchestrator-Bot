@@ -21,6 +21,8 @@ _EXPECTED_EXCLUDES = [
     "api",
     "api_main.py",
     "bot.py",
+    "get_chat_id.py",
+    "telegram_config.py",
     "frontends",
     "handlers",
     "opencode",
@@ -45,6 +47,7 @@ _EXPECTED_EXCLUDES = [
     "sessions.json",
     "sessions.json.bak",
     "sessions.json.lock",
+    "sessions.example.json",
     "bot.log",
     "bot.log.1",
     "bot.log.2",
@@ -63,15 +66,10 @@ _REQUIRED_CLIENT_ROOTS = {
     "formatting",
 }
 
-# Deny-by-default allowlist: client code roots + benign tracked repo files that
-# the design's exact exclude list intentionally keeps (LICENSE, helper scripts,
-# example sessions file). Any new packaged top-level entry must be reviewed.
-_ALLOWED_PACKAGED = _REQUIRED_CLIENT_ROOTS | {
-    "LICENSE",
-    "get_chat_id.py",
-    "telegram_config.py",
-    "sessions.example.json",
-}
+# Deny-by-default allowlist: client code roots + the license file. Telegram
+# helper scripts and the example sessions file are excluded from the APK for
+# package hygiene (P7); any new packaged top-level entry must be reviewed.
+_ALLOWED_PACKAGED = _REQUIRED_CLIENT_ROOTS | {"LICENSE"}
 
 _FORBIDDEN_NAMES = {
     "data",
@@ -82,6 +80,9 @@ _FORBIDDEN_NAMES = {
     "requirements.txt",
     "pyproject.toml",
     "sessions.json",
+    "sessions.example.json",
+    "get_chat_id.py",
+    "telegram_config.py",
 }
 _FORBIDDEN_PREFIXES = (".env", "sessions.json.", "bot.log")
 _FORBIDDEN_SUFFIXES = (".egg-info",)
@@ -161,16 +162,36 @@ def test_android_build_config_deps_split_jni_and_allowbackup() -> None:
     assert overrides["jni"] == "^1.3.0"
 
 
+_DANGEROUS_PERMISSION_TOKENS = (
+    "RECORD_AUDIO",
+    "CAMERA",
+    "ACCESS_FINE_LOCATION",
+    "ACCESS_COARSE_LOCATION",
+    "ACCESS_BACKGROUND_LOCATION",
+    "READ_EXTERNAL_STORAGE",
+    "WRITE_EXTERNAL_STORAGE",
+    "READ_MEDIA_IMAGES",
+    "READ_MEDIA_VIDEO",
+    "READ_MEDIA_AUDIO",
+    "MANAGE_EXTERNAL_STORAGE",
+)
+
+
 def test_cleartext_and_permissions_are_not_enabled() -> None:
     text = _PYPROJECT.read_text(encoding="utf-8")
     active_lines = [
         line for line in text.splitlines() if not line.lstrip().startswith("#")
     ]
     assert not any("usesCleartextTraffic" in line for line in active_lines)
-    assert not any("RECORD_AUDIO" in line for line in active_lines)
+    for token in _DANGEROUS_PERMISSION_TOKENS:
+        assert not any(token in line for line in active_lines), (
+            f"dangerous permission enabled in pyproject.toml: {token}"
+        )
     config = _load_pyproject()
     android = config["tool"]["flet"]["android"]
-    assert "permission" not in android, "no [tool.flet.android.permission] in P1"
+    assert "permission" not in android, "no [tool.flet.android.permission] extras"
+    manifest_app = android["manifest_application"]
+    assert manifest_app.get("allowBackup") == "false"
 
 
 def test_flet_exclude_list_is_exact_and_glob_free() -> None:

@@ -1,7 +1,7 @@
 # Contrato de la API `/v1`
 
 - **Ámbito:** superficie pública HTTP/SSE de `bot-api` (v1).
-- **Audiencia:** autores de clientes (APK principal, Telegram, Flet como taller de desarrollo) y operadores.
+- **Audiencia:** autores de clientes (APK principal, taller Flet dev-only y Telegram como fallback) y operadores.
 - **Fuente de verdad:** el código de `api/routers/` y `api/schemas.py`. Este documento describe lo que está implementado hoy.
 
 ## 1. Convenciones generales
@@ -17,7 +17,7 @@
 
 El mecanismo primario es `Authorization: Bearer <token>`. Hay dos clases de token:
 
-- **Token de dispositivo (pairing):** se obtiene con el flujo de pairing (ver [`pairing.md`](./pairing.md)) y resuelve a `api:{client_id}` (Flet/APK).
+- **Token de dispositivo (pairing):** se obtiene con el flujo de pairing (ver [`pairing.md`](./pairing.md)) y resuelve a `api:{client_id}` (APK principal y taller Flet dev-only).
 - **Token de chat de Telegram:** se emite solo por loopback con `POST /v1/admin/chat-tokens`, queda fijado a `telegram:{chat_id}` y se devuelve una sola vez; el servidor persiste solo `sha256(token)`.
 
 La identidad se deriva únicamente del bearer token. Los headers de delegación (`X-Conversation-Key`, `X-Telegram-Chat-Id`, etc.) se ignoran. En `/v1/events` existe un fallback opcional por query string (`?access_token=`) que solo se habilita con `API_SSE_ALLOW_QUERY_TOKEN` y está apagado por defecto.
@@ -112,7 +112,7 @@ Leyenda: **(P)** = protegida con Bearer. Los DTO se describen con sus campos; el
 
 Tokens de chat (Telegram): `POST /v1/admin/chat-tokens` emite un token hash-only con identidad fijada `telegram:{chat_id}` y devuelve el secreto una sola vez. `DELETE /v1/admin/chat-tokens/{client_id}` lo revoca; la siguiente petición con ese token responde `401`. El CLI loopback equivalente es `scripts/provision_chat_token.py issue <chat_id>` / `revoke <client_id>`; el bot guarda el token por chat en `data/telegram_tokens.json`. Los tokens de pairing de Flet/APK conservan `api:{client_id}` sin re-pairing.
 
-El código de pairing (`POST /v1/pairing/code`) es loopback-admin: un cliente remoto como el APK no llama a esa ruta desde el dispositivo. El APK canjea un código entregado fuera de banda por `POST /v1/pairing/exchange` o arranca con un token pre-provisionado en almacenamiento escribible; el flujo completo está en [`../flet-apk.md`](../flet-apk.md).
+El código de pairing (`POST /v1/pairing/code`) es loopback-admin: un cliente remoto como el APK no llama a esa ruta desde el dispositivo. El APK es exchange-only en dispositivo: canjea un código entregado fuera de banda por `POST /v1/pairing/exchange` o arranca con un token pre-provisionado en almacenamiento escribible (`FLET_APP_STORAGE_DATA`); el taller Flet dev-only conserva el flujo loopback. El contrato `/v1` no cambia por cliente; el flujo completo está en [`../flet-apk.md`](../flet-apk.md).
 
 ### 4.2 Salud y métricas
 
@@ -404,7 +404,7 @@ Todos los knobs se leen de forma defensiva (valor inválido o fuera de rango →
 
 - `API_STATE_DB` usa SQLite single-writer con WAL y `busy_timeout`, y el I/O corre fuera del event loop (executor de un hilo) para no bloquear peticiones ni SSE.
 - **Fail-open:** un fallo de SQLite se registra y degrada a memoria (idempotencia en memoria / event-log en vivo); nunca convierte una respuesta HTTP en `5xx`.
-- **Clientes:** Flet desktop/web y el APK comparten el mismo código `flet_app` (mismos `turn.delta`/`turn.text`/terminales, idempotencia y throttle `FLET_STREAM_MAX_FPS`); la diferencia es el runtime (Python en la PC frente a Python en el dispositivo). El APK es el cliente principal; su build, red, almacenamiento y pairing fuera de banda se documentan en [`../flet-apk.md`](../flet-apk.md).
+- **Clientes:** el APK (principal) y el taller Flet desktop/web dev-only comparten el mismo código `flet_app` (mismos `turn.delta`/`turn.text`/terminales, idempotencia y throttle `FLET_STREAM_MAX_FPS`); la diferencia es el runtime (Python en la PC frente a Python en el dispositivo). El taller usa `run_workshop.bat`/`FLET_APP_RUNTIME=workshop`; el APK es exchange-only en onboarding/Ajustes. Su build, red, almacenamiento y pairing fuera de banda se documentan en [`../flet-apk.md`](../flet-apk.md).
 
 ## 6. Referencias
 

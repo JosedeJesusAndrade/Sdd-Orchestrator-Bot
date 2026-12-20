@@ -1,1 +1,1 @@
-"""Design tokens for the Flet GUI (atomic-design ``core`` layer)."""
+"""Design tokens for the shared Flet UI (APK + dev workshop; atomic-design ``core`` layer)."""

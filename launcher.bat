@@ -9,6 +9,10 @@ REM  y el motor siguen corriendo.
 REM
 REM  USO:         launcher.bat
 REM  ALTERNATIVA: run_bot.bat (arranque manual de ambos procesos)
+REM
+REM  Contexto: Telegram es el fallback sin VPS; el producto principal
+REM  es el APK Android (docs/flet-apk.md) y el taller dev-only de la UI
+REM  compartida es run_workshop.bat.
 REM ================================================================
 title OpenCode Telegram Bridge Launcher (API + Bot)
 cd /d %~dp0

@@ -1,4 +1,4 @@
-"""Neutral-Spanish copy owned by the Flet UI (TX-01 / TX-02 / TX-03).
+"""Neutral-Spanish copy owned by the shared Flet UI (APK + dev workshop; TX-01 / TX-02 / TX-03).
 
 This module is pure: it holds only constants and one lookup helper, imports no
 ``flet`` and performs no I/O. Components read the copy from here so no literal

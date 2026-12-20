@@ -6,7 +6,7 @@
 ## 1. Resumen del flujo
 
 ```
-operador                      cliente (APK/Flet)                       bot/API
+operador                  cliente (APK/taller Flet)                   bot/API
    │                                   │                                 │
    │ POST /v1/pairing/code (loopback)  │                                 │
    ├─────────────────────────────────────────────────────────────────────▶│
@@ -28,8 +28,14 @@ operador                      cliente (APK/Flet)                       bot/API
 
 ## 1.1 Dos modelos de token
 
-- **Pairing (dispositivos: Flet/APK):** código de un solo uso canjeado por un token que resuelve a `api:{client_id}`.
-- **Token de chat (Telegram):** emitido solo por loopback admin (`POST /v1/admin/chat-tokens`), fijado a `telegram:{chat_id}` y revocable por `client_id`. No requiere pairing interactivo (detalle en §8).
+- **Pairing (dispositivos: APK principal y taller Flet dev-only):** código de un solo uso canjeado por un token que resuelve a `api:{client_id}`.
+- **Token de chat (Telegram, fallback):** emitido solo por loopback admin (`POST /v1/admin/chat-tokens`), fijado a `telegram:{chat_id}` y revocable por `client_id`. No requiere pairing interactivo (detalle en §8).
+
+### 1.1.1 APK exchange-only vs taller dev
+
+- **APK (dispositivo):** es *exchange-only*. El onboarding/Ajustes pide la URL HTTPS y el código entregado fuera de banda y llama únicamente `POST /v1/pairing/exchange`; **nunca** llama `POST /v1/pairing/code` desde el dispositivo (esa ruta es solo loopback/admin del host). El token y la URL se guardan bajo `FLET_APP_STORAGE_DATA` (`flet_client.json`, `flet_client_config.json`); un token preseed reutiliza el emparejamiento sin pedir código.
+- **Taller Flet dev-only:** conserva `.env`/loopback y puede usar `POST /v1/pairing/code` desde el mismo host (`run_workshop.bat`/`FLET_APP_RUNTIME=workshop`).
+- **Telegram (fallback):** no usa pairing de dispositivo; sus tokens de chat se provisionan por loopback/admin (§8).
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/v1/pairing/code
@@ -131,4 +137,4 @@ curl -s -X DELETE http://127.0.0.1:8000/v1/admin/chat-tokens/9c1d2e3f4a5b
 
 - El registro se guarda **hash-only** (`sha256`) con identidad fijada `telegram:{chat_id}`. La API ignora headers de delegación, así que un token de chat solo puede operar sobre su `telegram:{chat_id}`.
 - El bot persiste el token por chat en `data/telegram_tokens.json` (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo queda en modo `0600`; en Windows el endurecimiento es best-effort (los ACL dependen del sistema de archivos, por ejemplo el perfil del usuario). Ese archivo es local y no se versiona.
-- Revocar un token de chat no afecta a otros chats ni a tokens de pairing. Los tokens de pairing de Flet/APK siguen resolviendo `api:{client_id}` sin re-pairing.
+- Revocar un token de chat no afecta a otros chats ni a tokens de pairing. Los tokens de pairing del APK y del taller Flet siguen resolviendo `api:{client_id}` sin re-pairing.

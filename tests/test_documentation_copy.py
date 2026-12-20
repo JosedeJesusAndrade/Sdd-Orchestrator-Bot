@@ -21,6 +21,21 @@ _API_DOCS = (
     "docs/flet-apk.md",
 )
 _APK_DOC = "docs/flet-apk.md"
+_ADR_DOCS = (
+    "docs/adr/0001-frontend-agnostic-core.md",
+    "docs/adr/0003-apk-first-workshop-telegram.md",
+)
+# P8 (R-DOC-01/R-DOC-02): stale product framing that must never come back.
+_STALE_PHRASES = (
+    "APK futuro",
+    "eventual APK",
+    "un futuro APK",
+    "futuro APK",
+    "Flet GUI",
+    "Frontend Flet",
+    "Flet 1.0.3 para la interfaz móvil",
+)
+_CANDIDATE_COPY_DOCS = (*_DOCS, *_API_DOCS, *_ADR_DOCS, "docs/governance.md")
 
 
 def _read(relative_path: str) -> str:
@@ -149,8 +164,36 @@ def test_flet_apk_doc_covers_preconditions_without_secrets() -> None:
         "client_msg_id",
         "keystore",
         "no se ejecuta en CI",
+        # P7 security/release guidance (D11).
+        "truststore",
+        "self-signed",
+        "--template",
+        "--template-dir",
+        "allowBackup",
+        "apksigner verify",
+        "aapt2 dump xmltree",
+        "apkanalyzer",
+        "FLET_ANDROID_SIGNING_",
+        "sessions.example.json",
+        "get_chat_id.py",
+        "telegram_config.py",
+        "Onboarding",
+        "Ajustes",
+        "flet_client_config.json",
+        "verify=False",
+        "app.zip",
+        # P8 workshop/storage alignment (D12).
+        "FLET_APP_RUNTIME=workshop",
+        "run_workshop.bat",
+        "0003-apk-first-workshop-telegram.md",
     ):
         assert needle in text, f"flet-apk.md missing: {needle}"
+
+    # The in-app provisioning UI now exists (onboarding/Settings); only QR is a follow-up.
+    assert "UI de provisioning en dispositivo" not in text, "stale provisioning follow-up note"
+    assert "queda como seguimiento/precondición del APK" not in text, (
+        "docs/flet-apk.md must not describe in-app provisioning as a follow-up"
+    )
 
     assert _VOSEO.search(text) is None, "Voseo rioplatense en docs/flet-apk.md"
     assert not re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text)
@@ -162,3 +205,112 @@ def test_flet_apk_doc_covers_preconditions_without_secrets() -> None:
         line for line in pyproject.splitlines() if not line.lstrip().startswith("#")
     ]
     assert not any("usesCleartextTraffic" in line for line in active_lines)
+
+
+def test_docs_are_apk_first_dev_workshop_and_telegram_fallback() -> None:
+    common_needles = (
+        "APK Android",
+        "interfaz principal",
+        "dev-only",
+        "fallback",
+        "run_workshop.bat",
+        "FLET_APP_RUNTIME=workshop",
+        "docs/flet-apk.md",
+    )
+    for name in _DOCS:
+        text = _read(name)
+        for needle in common_needles:
+            assert needle in text, f"{name} missing APK-first needle: {needle}"
+    assert "taller de desarrollo" in _read("README.md")
+    assert "taller de desarrollo" in _read("docs/adr/0003-apk-first-workshop-telegram.md")
+
+    # No stale product framing survives in tracked copy docs (personal
+    # gitignored docs are never required here).
+    offenders: list[str] = []
+    for name in _CANDIDATE_COPY_DOCS:
+        path = _REPO_ROOT / name
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for phrase in _STALE_PHRASES:
+            if phrase in text:
+                offenders.append(f"{name}: {phrase!r}")
+    assert offenders == [], "Stale product framing in docs: " + ", ".join(offenders)
+
+
+def test_adr_0003_documents_apk_hierarchy_and_taxonomy() -> None:
+    adr = _REPO_ROOT / "docs/adr/0003-apk-first-workshop-telegram.md"
+    assert adr.is_file(), "ADR 0003 missing"
+    text = adr.read_text(encoding="utf-8")
+    for needle in (
+        "APK",
+        "taller de desarrollo",
+        "Telegram",
+        "fallback",
+        "Opción 1",
+        "main.py",
+        "[tool.flet]",
+        "tool.flet.app.path",
+        "--module-name",
+        "clients/",
+        "frontends/telegram/",
+        "flet_app",
+        "sitepackages.zip",
+        "FLET_APP_RUNTIME=workshop",
+    ):
+        assert needle in text, f"ADR 0003 missing: {needle}"
+
+    adr1 = _read("docs/adr/0001-frontend-agnostic-core.md")
+    for needle in (
+        "ADR 0003",
+        "0003-apk-first-workshop-telegram.md",
+        "APK Android",
+        "taller de desarrollo",
+        "Telegram",
+        "fallback",
+        "services/**",
+    ):
+        assert needle in adr1, f"ADR 0001 missing ADR 0003 note: {needle}"
+
+
+def test_api_docs_cover_apk_exchange_only_workshop_and_tls_guidance() -> None:
+    target = _read("docs/api/target-architecture.md")
+    for needle in (
+        "0003-apk-first-workshop-telegram.md",
+        "APK",
+        "taller de desarrollo",
+        "dev-only",
+        "fallback",
+        "contracts/schemas.py",
+    ):
+        assert needle in target, f"target-architecture.md missing: {needle}"
+
+    contract = _read("docs/api/contract.md")
+    for needle in (
+        "exchange-only",
+        "FLET_APP_STORAGE_DATA",
+        "taller Flet dev-only",
+        "run_workshop.bat",
+        "FLET_APP_RUNTIME=workshop",
+    ):
+        assert needle in contract, f"contract.md missing: {needle}"
+
+    pairing = _read("docs/api/pairing.md")
+    for needle in (
+        "exchange-only",
+        "nunca",
+        "/v1/pairing/code",
+        "FLET_APP_STORAGE_DATA",
+        "taller Flet dev-only",
+    ):
+        assert needle in pairing, f"pairing.md missing: {needle}"
+
+    tls = _read("docs/api/tls-reverse-proxy.md")
+    for needle in (
+        "verify=False",
+        "self-signed",
+        "truststore",
+        "cleartext",
+        "../flet-apk.md",
+    ):
+        assert needle in tls, f"tls-reverse-proxy.md missing: {needle}"

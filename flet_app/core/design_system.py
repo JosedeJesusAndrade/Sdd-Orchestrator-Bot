@@ -1,4 +1,4 @@
-"""Single source of truth for the Flet GUI design tokens (Slice 1).
+"""Single source of truth for the shared Flet UI design tokens (APK + dev workshop).
 
 Concept: *Gemini in form, DeepSeek in soul*. A near-black canvas slides into
 deep blue and a restrained purple, with electric blue as the primary action

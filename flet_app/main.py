@@ -1,13 +1,18 @@
-"""Flet GUI entry point — a pure ``/v1`` client (R-FLET-01..10).
+"""Shared Flet UI entry point — a pure ``/v1`` client (APK + dev workshop).
 
-Run (desktop):  .venv\\Scripts\\python.exe -m flet run flet_app/main.py
-Android (QR):   .venv\\Scripts\\python.exe -m flet run --android flet_app/main.py
+This module is the single shared UI code used by the Android APK (primary
+interface) and the dev-only desktop/web workshop; there is no fork. ``flet run``
+is a workshop-only workflow: ``run_workshop.bat`` sets
+``FLET_APP_RUNTIME=workshop`` so the dev workshop keeps ``.env``/loopback. The
+shipped product is the APK built via ``[tool.flet]``/``docs/flet-apk.md``.
 
-The app is now a THIN client of the API: it neither builds the core graph nor
-opens a second ``SessionStore``. On startup it pairs once (bearer token persisted
-in ``data/flet_client.json``), asks the server to migrate the legacy
-``flet:local`` history to its ``api:{client_id}`` key, and then reads/writes
-everything through :class:`gateway.http.HttpGateway`:
+The app is a THIN client of the API: it neither builds the core graph nor opens
+a second ``SessionStore``. Runtime is detected (APK vs workshop): on the APK the
+in-app onboarding/Settings exchange ``POST /v1/pairing/exchange`` and persist
+token/config/state under ``FLET_APP_STORAGE_DATA``; the workshop keeps its
+loopback ``/v1/pairing/code`` flow. History is migrated from the legacy
+``flet:local`` key to ``api:{client_id}``, and everything reads/writes through
+:class:`gateway.http.HttpGateway`:
 
 * REST for sidebar / conversations / messages / models / settings / workdir / status;
 * an SSE pump (:class:`flet_app.data.event_pump.FletEventPump`) for turns and

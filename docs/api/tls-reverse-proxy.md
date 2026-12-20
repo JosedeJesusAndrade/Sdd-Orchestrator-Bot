@@ -94,7 +94,7 @@ El `proxy_buffering off` y el `proxy_read_timeout` largo son importantes para `G
 - `GET /v1/health` es **abierta**: sirve para sondas de liveness del balanceador.
 - `GET /v1/ready` y `GET /metrics` son **protegidas** (Bearer). Si las sondas de readiness de un balanceador las necesitan, evalúa abrir `/v1/ready` en una versión futura; en v1 requieren token.
 - No publiques `/metrics` hacia Internet; restríngelo a la red de monitoreo.
-- Los clientes se autentican con bearer: pairing para Flet/APK (`api:{client_id}`) o tokens de chat provisionados por loopback para Telegram (`telegram:{chat_id}`).
+- Los clientes se autentican con bearer: pairing para el APK (exchange-only en dispositivo) y el taller Flet (`api:{client_id}`), o tokens de chat provisionados por loopback para Telegram (`telegram:{chat_id}`).
 - Restringe en el proxy las rutas de administración (`/v1/pairing/code`, `/v1/pairing/revoke`, `/v1/admin/chat-tokens`) para que solo se usen localmente; están pensadas para loopback directo.
 
 ## 6. Encabezados y SSE
@@ -121,3 +121,13 @@ curl -N -H "Authorization: Bearer $TOKEN" https://api.example.com/v1/events
 
 - El engine OpenCode (`127.0.0.1:4096`) no se publica; solo el proceso API (`api_main.py`) lo consulta (D1).
 - La API no bindea interfaces públicas: siempre `API_HOST=127.0.0.1`.
+
+## 9. TLS del cliente, self-signed y truststore
+
+- El cliente HTTP (`httpx`) usa verificación TLS estándar (almacén del sistema/`certifi`) y **nunca** desactiva la verificación: `verify=False`, `ssl._create_unverified_context`, `CERT_NONE` y `check_hostname = False` están prohibidos en el código cliente y un guard estático falla si aparecen.
+- Un certificado **self-signed** o de CA propia **no valida por defecto** y no se acepta en silencio. Opciones soportadas:
+  - publicar la API detrás del reverse proxy o túnel con certificado confiable (Let's Encrypt), recomendado;
+  - instalar la CA en el almacén confiable del dispositivo/sistema (APK y taller);
+  - en el taller de escritorio, usar `truststore` de forma opcional (no es dependencia obligatoria del proyecto) o configurar la CA del sistema.
+- El APK exige URLs `https://` en onboarding/Ajustes (rechaza `http://` y loopback). El **cleartext** (`usesCleartextTraffic`) queda solo como build dev-only explícitamente documentado y nunca se habilita en producción.
+- Guía de build, manifest y verificación en dispositivo: [`../flet-apk.md`](../flet-apk.md) (§5 red/TLS y §8 seguridad/release).

@@ -21,7 +21,7 @@ Está dirigida a quien necesita mantener, extender o desplegar el bot.
 6. [Backends de OpenCode](#6-backends-de-opencode)
 7. [Comandos](#7-comandos)
 8. [Permisos](#8-permisos)
-9. [Frontend Flet](#9-frontend-flet)
+9. [Taller dev (Flet) y APK principal](#9-taller-dev-flet-y-apk-principal)
 10. [Autenticación](#10-autenticación)
 11. [Logging](#11-logging)
 12. [Tests](#12-tests)
@@ -44,11 +44,17 @@ desarrollo contra un agente **OpenCode**. El core se expone como **API HTTP/SSE
 único del core, del guard de `sessions.json` y del ciclo de vida del motor
 OpenCode; todos los clientes consumen `/v1` a través de `GatewayClient`:
 
-- **Telegram** (`frontends/telegram/`, entry point `bot.py`), frontend opcional
+- **APK Android** (`flet_app/` compartido + shim raíz `main.py` + `[tool.flet]`),
+  **interfaz principal y única real** del producto; cliente HTTP/SSE
+  (`HttpGateway`) con onboarding/Ajustes, emparejamiento exchange-only en
+  dispositivo y almacenamiento bajo `FLET_APP_STORAGE_DATA`. Build manual con
+  checklist en [docs/flet-apk.md](docs/flet-apk.md).
+- **Taller Flet desktop/web** (`flet_app/` compartido, dev-only, sin fork), el
+  mismo cliente HTTP/SSE para iterar contra el contrato exacto del APK; se lanza
+  con `run_workshop.bat` (`FLET_APP_RUNTIME=workshop`) y conserva `.env`/loopback.
+- **Telegram** (`frontends/telegram/`, entry point `bot.py`), **fallback sin VPS**
   **cliente HTTP/SSE** (`HttpGateway` por chat con token fijado a
-  `telegram:{chat_id}`), orientado a uso móvil y operación remota.
-- **Flet** (`flet_app/`), una GUI de escritorio/Android de un solo usuario que es
-  cliente HTTP/SSE (`HttpGateway`) de la API; no construye el core.
+  `telegram:{chat_id}`), para operar sin APK ni servidor dedicado.
 
 `InProcessGateway` se conserva solo para pruebas, herramientas internas y
 rollback; no forma parte del camino de producción. El core vive en `services/` y
@@ -65,22 +71,26 @@ transporta prompts y respuestas.
 
 ### 1.2 Casos de uso
 
-- Enviar prompts SDD desde Telegram sin abrir una terminal.
+- Usar el **APK Android** como interfaz principal (chat, sesiones, explorador,
+  permisos y Ajustes) contra la API `/v1`.
+- Desarrollar y validar la UI compartida en el **taller Flet dev-only**
+  (`run_workshop.bat`) contra el mismo contrato.
+- Enviar prompts SDD desde Telegram (fallback sin VPS) sin abrir una terminal.
 - Gestionar varias sesiones por conversación (`/session`).
 - Cambiar modelo por chat (`/model`, `/config`).
 - Crear Pull Requests desde Telegram (`/pr`).
 - Reiniciar el bot tras un `git pull` (`/update` + `launcher.bat`).
 - Enviar notas de voz y transcribirlas con OpenAI Whisper (opcional).
-- Aprobar o rechazar permisos del agente desde Telegram o Flet.
-- Consultar el historial de conversaciones desde la GUI de Flet.
+- Aprobar o rechazar permisos del agente desde el APK/taller o Telegram.
+- Consultar el historial de conversaciones desde la UI compartida (`flet_app`).
 
 ### 1.3 Stack real
 
 | Componente | Tecnología | Observaciones |
 |---|---|---|
 | Lenguaje | Python `>=3.11` | `pyproject.toml` |
-| Bot | `python-telegram-bot>=21.0` | Probado con 22.8 |
-| GUI | `flet==1.0.3` (extra `gui`) | Cliente HTTP/SSE de la API; pensada primero para móvil |
+| Bot (fallback) | `python-telegram-bot>=21.0` | Probado con 22.8 |
+| UI compartida (APK principal + taller dev-only) | `flet==1.0.3` (extras `gui`/`workshop`) | Cliente HTTP/SSE de la API; mismo `flet_app` sin fork |
 | API | `fastapi` + `uvicorn` | API HTTP/SSE `/v1` sobre el core |
 | HTTP/SSE | `httpx>=0.28` | Cliente HTTP/SSE (API y servidor OpenCode) |
 | Orquestador | OpenCode (`server` o `cli`) | El binario se autodetecta |
@@ -99,7 +109,7 @@ transporta prompts y respuestas.
 | Capa | Ubicación | Responsabilidad | Puede importar |
 |---|---|---|---|
 | Core | `services/`, `core_config.py`, `formatting/`, `opencode/`, `persistence/` | Dominio, orquestación, persistencia y puertos | stdlib y módulos del core (`core_config`, `formatting`, `opencode`, `persistence`, `utils`) |
-| Frontends | `frontends/telegram/`, `flet_app/`, `handlers/`, `bot.py` | Transporte, UI, autenticación y clientes del contrato | `gateway/*`, DTOs y su propio frontend; `bot.py` no importa el core ni `api.*` |
+| Frontends | `flet_app/` (UI compartida APK + taller), `frontends/telegram/` (fallback), `handlers/`, `bot.py` | Transporte, UI, autenticación y clientes del contrato | `gateway/*`, DTOs y su propio frontend; `bot.py` no importa el core ni `api.*` |
 | API | `api/`, `api_main.py` | Expone el core por HTTP/SSE (`/v1`); es dueño único del core, guard y lifecycle del motor | el core |
 
 La regla que sostiene el diseño es verificable:
@@ -119,13 +129,18 @@ posee el lifecycle del servidor OpenCode. Es también el único escritor de
 `sessions.json`.
 
 ```text
-Telegram ──> bot.py (HttpGateway por chat) ──┐
-Flet ─────> HttpGateway ─────────────────────┼──> API /v1 (api_main.py) ──> CoreStack
-APK futuro (HTTP/SSE) ───────────────────────┘      ↑ guard + core + motor (dueño único)
+APK Android (principal) ──> HttpGateway ─────┐
+Taller Flet (dev-only)  ──> HttpGateway ─────┼──> API /v1 (api_main.py) ──> CoreStack
+Telegram (fallback) ──> bot.py (HttpGateway) ┘      ↑ guard + core + motor (dueño único)
 ```
 
+La jerarquía de clientes (APK principal / taller dev-only / Telegram fallback) y
+el layout Opción 1 (`main.py` raíz + `[tool.flet]`, sin reestructurar) están en
+el [ADR 0003](docs/adr/0003-apk-first-workshop-telegram.md).
+
 `bot.py` y `flet_app/main.py` **no** son composition roots del core: son
-clientes HTTP/SSE que no construyen el core ni abren `SessionStore`. El bot
+clientes HTTP/SSE que no construyen el core ni abren `SessionStore`; el APK y el
+taller comparten `flet_app` sin fork solo cambiando el runtime. El bot
 resuelve cada chat con un `HttpGateway` autenticado con su token de chat y
 `API_BASE_URL`; sus pumps SSE (`TelegramEventPump`) reciben turnos y permisos, un
 renderer (`TelegramTurnRenderer`) actualiza los mensajes y un consumer por chat
@@ -240,7 +255,8 @@ Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 |---|---|---|
 | `bot.py` | Entry point y composition root de Telegram: cliente HTTP/SSE puro (PTB, `HttpGateway` por chat, pumps SSE, renderer, permisos) | raíz |
 | `api_main.py` | Entry point de la API HTTP/SSE (`/v1`); dueño único de core, guard y lifecycle del motor OpenCode | raíz |
-| `flet_app/main.py` | Entry point de Flet, cliente HTTP/SSE de la API | `flet_app/` |
+| `main.py` (raíz) | Entry shim del APK: delega en `flet_app.main` y ejecuta `ft.run(main)` | raíz |
+| `flet_app/main.py` | Entry de la UI compartida (APK principal + taller dev-only), cliente HTTP/SSE de la API | `flet_app/` |
 | `build_prompt_stack()` | Composition root del core (solo lo llama `api_main.py`) | `services/composition.py` |
 | `HttpGateway` | Cliente HTTP/SSE de `/v1` (Flet y Telegram en producción) | `gateway/http.py` |
 | `InProcessGateway` | Adaptador interno/tests/rollback; no se usa en producción | `gateway/in_process.py` |
@@ -260,10 +276,10 @@ Con `OPENCODE_BACKEND=cli`, el paso 7 usa `OpenCodeCLIBackend`: un subproceso
 | `AgentSessions` | Historial de sesiones (SQLite directo, CLI de respaldo) | `services/agent_sessions.py`, `opencode/` |
 | `MessageSender` | MarkdownV2, fallback y troceo de Telegram | `frontends/telegram/message_sender.py` |
 | `formatting/markdown.py` | Limpieza neutral de output (sin I/O) | `formatting/` |
-| `flet_app/data/` | Controladores headless (sin widgets) de la GUI | `flet_app/data/` |
+| `flet_app/data/` | Controladores headless (sin widgets) de la UI compartida | `flet_app/data/` |
 | `handlers/` | Adaptadores delgados de comandos y mensajes | `handlers/` |
 
-La capa `flet_app/data/` concentra la lógica de la GUI sin importar `flet`:
+La capa `flet_app/data/` concentra la lógica de la UI compartida sin importar `flet`:
 `SidebarController`, `SessionSwitcher`, `ExplorerController`,
 `ModelSelectorController` y `StatusStripController`. Cada controlador consume el
 `GatewayClient` (vía los adaptadores de `flet_app/data/gateway_sources.py`) y
@@ -826,23 +842,36 @@ Reglas:
 
 ---
 
-## 9. Frontend Flet
+## 9. Taller dev (Flet) y APK principal
 
 ### 9.1 Ejecución
 
-La interfaz Flet es un **cliente HTTP/SSE** de la API `/v1`, no un composition
-root: no construye el core ni abre un segundo `SessionStore`. Habla con la API a
-través de `GatewayClient`/`HttpGateway` (REST + SSE) y resuelve los permisos por
-`/v1/permissions`.
+`flet_app` es la **UI compartida** del APK Android (interfaz principal) y del
+taller de desarrollo desktop/web (dev-only), sin fork. Es un **cliente
+HTTP/SSE** de la API `/v1`, no un composition root: no construye el core ni abre
+un segundo `SessionStore`. Habla con la API a través de
+`GatewayClient`/`HttpGateway` (REST + SSE) y resuelve los permisos por
+`/v1/permissions`. El runtime se distingue con `FLET_APP_RUNTIME`
+(`apk`/`workshop`, fail-closed a `apk` si hay storage) — ver
+[ADR 0003](docs/adr/0003-apk-first-workshop-telegram.md).
+
+- **APK Android (producto principal):** entry raíz `main.py` + config
+  `[tool.flet]`; build **manual** con Flutter 3.44.8, JDK 17 y Android SDK
+  (`.venv\Scripts\flet.exe build apk --split-per-abi --python-version 3.13`), sin
+  CI; onboarding/Ajustes in-app URL HTTPS + código → `POST /v1/pairing/exchange`
+  (nunca `/v1/pairing/code` en dispositivo); token/URL/estado en
+  `FLET_APP_STORAGE_DATA`. Checklist en [docs/flet-apk.md](docs/flet-apk.md).
+- **Taller Flet dev-only:** mismo `flet_app`, se lanza en Windows con
+  `run_workshop.bat` (define `FLET_APP_RUNTIME=workshop`) o manualmente con
+  `.venv\Scripts\flet.exe run flet_app/main.py`; conserva `.env`/loopback y el
+  pairing de desarrollo puede usar `/v1/pairing/code` solo en el host. Usa el
+  extra `workshop` (`pip install -e ".[dev,workshop]"`). No se distribuye.
 
 ```bash
-pip install -e ".[gui]"
-python -m flet run flet_app/main.py
+# Taller dev-only (desde la raíz, con la API levantada)
+pip install -e ".[dev,workshop]"
+FLET_APP_RUNTIME=workshop flet run flet_app/main.py
 ```
-
-Desde la raíz del repo, con la API levantada y `API_BASE_URL` apuntando a ella.
-En el primer arranque Flet pide un código de pairing por loopback y guarda el
-token en `data/flet_client.json`.
 
 ### 9.2 Pantallas, componentes y tokens
 
@@ -858,11 +887,13 @@ token en `data/flet_client.json`.
 - `flet_app/core/design_system.py`: tokens visuales; `navigation.py`: `ScreenHost`
   (swap de controles, sin router); `session_buckets.py`: agrupación pura por
   fecha (hoy, ayer, últimos 7/30 días, anteriores).
-- `flet_app/ui_strings.py` y `flet_app/flet_strings.py`: copy de la GUI.
+- `flet_app/ui_strings.py` y `flet_app/flet_strings.py`: copy de la UI compartida.
+- `flet_app/screens/onboarding_screen.py` y `settings_screen.py`: onboarding y
+  Ajustes reales (URL/código/estado, re-emparejar, desconectar).
 
 ### 9.3 Capa de datos headless
 
-`flet_app/data/` concentra la lógica de la GUI **sin importar `flet`**:
+`flet_app/data/` concentra la lógica de la UI compartida **sin importar `flet`**:
 
 - `sidebar.py`: `SidebarSnapshot` (contrato de datos) y `SidebarController`
   (`load`, `select`, `new_chat`, `rename` y un `toggle` síncrono). Superpone los
@@ -879,11 +910,12 @@ impone el límite.
 
 ### 9.4 Puertos
 
-- `FletChatView` implementa `ChatView`; `source_label = "📱 Flet"`.
+- `FletChatView` implementa `ChatView`; `source_label = "📱 App"` (UI compartida
+  APK + taller).
 - `FletPermissionPresenter` muestra `ft.AlertDialog` modales, uno a la vez, con
-  cola para solicitudes simultáneas.
-- Flet no usa un `FrontendGate` local: la autenticación es el bearer token de la
-  API (ver §10.3).
+  cola acotada para solicitudes simultáneas.
+- La UI compartida no usa un `FrontendGate` local: la autenticación es el bearer
+  token de la API (ver §10.3).
 - La identidad real de la conversación la fija el bearer token como
   **`api:{client_id}`**; `flet:local` (`flet_app/keys.py`) queda solo como clave
   local de los controladores y como bucket legado de migración. Telegram usa
@@ -933,19 +965,33 @@ impone el límite.
 - `main()` monta la UI y actúa como cliente de la API: no construye el core ni
   adopta/lanza el servidor OpenCode; el lifecycle del servidor pertenece al
   proceso de la API (`api_main.py`).
-- En el primer arranque hace el pairing por loopback y persiste el bearer token
-  en `data/flet_client.json`; las lecturas y escrituras van por `HttpGateway`.
-- El pump SSE (`FletEventPump`) se reconecta con backoff y **nunca** aborta un
-  turno en curso (O9 / R-FLET-05).
+- **APK (exchange-only):** el onboarding pide URL HTTPS + código y canjea solo
+  `POST /v1/pairing/exchange`; persiste token/config/estado bajo
+  `FLET_APP_STORAGE_DATA` (`flet_client.json`, `flet_client_config.json`,
+  `flet_client_state.json`); un token preseed reutiliza el emparejamiento sin
+  pedir código; **Ajustes** edita URL, re-empareja y desconecta; un `401` lleva a
+  re-emparejar.
+- **Taller dev-only:** conserva `.env`/loopback; el primer arranque puede usar
+  `/v1/pairing/code` desde el host y persistir el token en
+  `data/flet_client.json` (fallback dev fuera de storage). Las lecturas y
+  escrituras van por `HttpGateway`.
+- El pump SSE (`FletEventPump`) se reconecta con `Last-Event-ID`/backoff, pausa
+  en background y **nunca** aborta un turno en curso (O9 / R-FLET-05).
 - El workdir inicial proviene de la API (`workdir_source.roots()`), no de un
-  default local; al cerrar la GUI no se detiene la API ni el servidor OpenCode.
+  default local; al cerrar la app no se detiene la API ni el servidor OpenCode.
 
 ### 9.10 Empaquetado
 
-`pyproject.toml` declara el extra `gui` y los paquetes del core, e **incluye**
-`flet_app` en `[tool.setuptools].packages` junto con sus subpaquetes
-`flet_app.components`, `flet_app.core`, `flet_app.data` y `flet_app.screens`.
-Funciona tanto en modo editable como en una instalación no editable.
+`pyproject.toml` declara los extras `gui` (`flet==1.0.3`) y `workshop`
+(`flet[cli,desktop,web]==1.0.3`, dev-only), la config `[tool.flet]`/
+`[tool.flet.android]` (identidad, deps, split, override `jni`, `allowBackup`,
+excludes exactos) y los paquetes del core, e **incluye** `flet_app` en
+`[tool.setuptools].packages` junto con sus subpaquetes `flet_app.components`,
+`flet_app.core`, `flet_app.data` y `flet_app.screens`, además de `contracts` y
+`main` en `py-modules`. El build real del APK es manual
+(`.venv\Scripts\flet.exe build apk --split-per-abi --python-version 3.13`; ver
+[docs/flet-apk.md](docs/flet-apk.md)) y no corre en CI. Funciona tanto en modo
+editable como en una instalación no editable.
 
 ---
 
@@ -977,12 +1023,20 @@ Funciona tanto en modo editable como en una instalación no editable.
 - La identidad se deriva únicamente del bearer token; los headers de delegación
   (`X-Conversation-Key`, `X-Telegram-Chat-Id`, etc.) se ignoran por defecto.
 - La migración de esquema de `TokenStore` es aditiva e idempotente; los tokens
-  legacy sin identidad siguen resolviendo `api:{client_id}` (Flet/APK).
+  legacy sin identidad siguen resolviendo `api:{client_id}` (APK/taller Flet).
 
-### 10.3 Flet y pairing
+### 10.3 APK, taller Flet y pairing
 
-- La GUI se autentica contra la API con un **bearer token**: pairing por loopback
-  en el primer arranque y persistencia en `data/flet_client.json`.
+- La UI compartida se autentica contra la API con un **bearer token**.
+- **APK (producto principal, exchange-only en dispositivo):** el onboarding pide
+  URL HTTPS y código y canjea únicamente `POST /v1/pairing/exchange` (nunca
+  `/v1/pairing/code`); persiste token/URL/estado bajo `FLET_APP_STORAGE_DATA`
+  (`flet_client.json`, `flet_client_config.json`, `flet_client_state.json`); un
+  token preseed reutiliza el emparejamiento; **Ajustes** permite editar URL,
+  re-emparejar o desconectar; un `401` lleva a re-emparejar.
+- **Taller Flet dev-only:** conserva `.env`/loopback; puede generar el código de
+  pairing con `POST /v1/pairing/code` desde el host y guardar el token en
+  `data/flet_client.json` (fallback dev fuera de storage).
 - El token de pairing fija el `client_id`, que determina la clave de
   conversación `api:{client_id}` (ver §9.4).
 - El acceso físico al dispositivo ya no es el límite de seguridad: el control
@@ -1040,8 +1094,8 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **2,010 tests** con `pytest --collect-only -q --strict-markers`.
-En Windows, `pytest -q` (default) ejecuta **2,004 aprobadas y 6 omitidas**: incluye
+En `main` la suite recolecta **2,284 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **2,278 aprobadas y 6 omitidas**: incluye
 4 pruebas `e2e` que se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de
 POSIX preexistentes.
 
@@ -1084,24 +1138,24 @@ comportamiento viven en `tests/pyramid_classification.py`.
 
 | Capa | Definición | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 998 |
-| `component` | UI/API/controlador con fakes; sin store/DB/red real | 448 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 466 |
-| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 44 |
-| `static` | Chequeo AST/fuente/import-scan sin proceso | 50 |
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 1140 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 534 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 478 |
+| `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 56 |
+| `static` | Chequeo AST/fuente/import-scan sin proceso | 72 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Denominadores y reglas (compartidos con `docs/governance.md`):
 
-- `B = unit + component + integration = 1,912`; `G = architecture + static = 94`;
-  `E = e2e = 4`; `T = B + G + E = 2,010`.
-- `unit`: 998 / 1,912 = **52.20 %** (PASS, guía 50–65 %, warning no bloqueante).
-- `component`: 448 / 1,912 = **23.43 %** (PASS, guía 15–25 %).
-- `integration`: 466 / 1,912 = **24.37 %** (PASS, guía 15–25 %).
-- Gate duro `unit + component`: 1,446 / 1,912 = **75.63 %** (PASS, ≥75 %).
-- Guardrails `G/T`: 94 / 2,010 = **4.68 %** (PASS; objetivo ≤5 %, warning 5–8 %,
+- `B = unit + component + integration = 2,152`; `G = architecture + static = 128`;
+  `E = e2e = 4`; `T = B + G + E = 2,284`.
+- `unit`: 1,140 / 2,152 = **52.97 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 534 / 2,152 = **24.81 %** (PASS, guía 15–25 %).
+- `integration`: 478 / 2,152 = **22.21 %** (PASS, guía 15–25 %).
+- Gate duro `unit + component`: 1,674 / 2,152 = **77.79 %** (PASS, ≥75 %).
+- Guardrails `G/T`: 128 / 2,284 = **5.60 %** (WARN; objetivo ≤5 %, warning 5–8 %,
   bloqueante >8 %).
-- E2E `E/T`: 4 / 2,010 = **0.20 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+- E2E `E/T`: 4 / 2,284 = **0.18 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
 
 Presupuestos de ejecución (local Windows):
 
@@ -1188,9 +1242,10 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-### 13.3 `launcher.bat`
+### 13.3 Launchers Windows: fallback Telegram y taller dev
 
-`launcher.bat` es el babysitter de Windows de dos procesos:
+`launcher.bat` y `run_bot.bat` son los launchers del **fallback Telegram** (sin
+VPS). `launcher.bat` es el babysitter de Windows de dos procesos:
 
 1. Activa `.venv` si existe.
 2. Arranca `python api_main.py` en su propia ventana (dueño de core, guard y
@@ -1203,6 +1258,13 @@ pre-commit run --all-files
 
 `run_bot.bat` es el arranque manual de ambos procesos sin auto-restart; si el
 bot sale con `42`, indica volver a ejecutarlo.
+
+`run_workshop.bat` es el launcher dev-only del **taller Flet**: activa `.venv`,
+define `FLET_APP_RUNTIME=workshop` y ejecuta
+`.venv\Scripts\flet.exe run flet_app/main.py` (requiere
+`pip install -e ".[dev,workshop]"`). No arranca la API ni el bot ni es el
+producto: el producto se distribuye como APK Android (ver
+[docs/flet-apk.md](docs/flet-apk.md)).
 
 ### 13.4 Exit code 42
 
@@ -1235,6 +1297,13 @@ actualización del bot de un fallo y reiniciar solo ese proceso.
   proceso, `?directory=` por conversación; el bot no se conecta al engine.
 - **Permisos:** fail closed sin presenters; cada chat recibe solo sus permisos
   por SSE (sin broadcast); el humano decide `allow`/`always`/`reject`.
+- **APK Android:** build manual fuera de CI; `allowBackup="false"`, sin
+  `usesCleartextTraffic` activo (cleartext solo dev documentado), permisos
+  mínimos (`INTERNET` + defaults de plataforma), TLS estándar sin `verify=False`,
+  onboarding exchange-only (nunca `/v1/pairing/code` en dispositivo), token/URL/
+  estado solo bajo `FLET_APP_STORAGE_DATA`, keystores y contraseñas de release
+  fuera del repo (`FLET_ANDROID_SIGNING_*`/`--android-signing-key-*`); ver
+  [docs/flet-apk.md](docs/flet-apk.md).
 - **Logs:** `chat_id` enmascarado, claves de conversación enmascaradas,
   credenciales redactadas, password del servidor nunca se registra.
 - **Secretos:** no commitear `.env` ni `data/telegram_tokens.json`; rotar el
@@ -1309,11 +1378,15 @@ Instala GitHub CLI y ejecuta `gh auth login`. En Windows, `launcher.bat` agrega
 El script lee `.env` de la **raíz** del repo. Exporta
 `TELEGRAM_BOT_TOKEN` o crea el `.env` en la raíz.
 
-### La GUI de Flet no arranca
+### El taller Flet (o la UI compartida) no arranca
 
-Instala el extra: `pip install -e ".[gui]"`. `flet_app` y sus subpaquetes
-están declarados en `[tool.setuptools].packages`, así que también funciona en
-una instalación no editable.
+Para el taller dev-only instala el extra `workshop`:
+`pip install -e ".[dev,workshop]"` y usa `run_workshop.bat`. Para solo la UI
+compartida/APK, `pip install -e ".[gui]"`. `flet_app` y sus subpaquetes están
+declarados en `[tool.setuptools].packages`, así que también funciona en una
+instalación no editable. Si el taller no conecta a la API, revisa
+`FLET_APP_RUNTIME=workshop` y `API_BASE_URL`; en el APK revisa URL HTTPS y
+Ajustes.
 
 ### `opencode session list` no parsea
 
@@ -1329,6 +1402,10 @@ prompts no depende de ese parseo: el ID llega explícito del backend.
   separación en tres capas, puertos y composition roots.
 - [ADR 0002 — `ConversationKey` opaco](docs/adr/0002-conversation-key.md):
   claves namespaced y migración de `sessions.json`.
+- [ADR 0003 — Producto APK-first, taller dev y fallback Telegram](docs/adr/0003-apk-first-workshop-telegram.md):
+  jerarquía de clientes, layout Opción 1 (`main.py` raíz + `[tool.flet]`),
+  alternativas rechazadas y taxonomía (`flet_app` compartido, `frontends/telegram`
+  fallback, `clients/` follow-up).
 
 Decisiones vigentes:
 
@@ -1355,24 +1432,27 @@ Decisiones vigentes:
   solo el bot ante el exit code 42.
 - Provisiona los tokens de chat con la API corriendo:
   `.venv/bin/python scripts/provision_chat_token.py issue <chat_id>`.
-- **Sin VPS / despliegue local:** para levantar la API (`api_main.py`), Flet y
-  Telegram en tu equipo y exponer la API por un túnel, consulta la sección
+- **Sin VPS / despliegue local:** para levantar la API (`api_main.py`), construir
+  el APK principal o usar el taller dev-only y el fallback Telegram en tu equipo
+  y exponer la API por un túnel, consulta la sección
   [Quickstart sin VPS](README.md#quickstart-sin-vps) del README.
 - Crea el venv e instala dependencias:
 
   ```bash
   python3 -m venv .venv
   . .venv/bin/activate
-  pip install -e ".[dev,gui]"
-  # Cobertura/nightly opcional: pip install -e ".[dev,gui,nightly]"
+  pip install -e ".[dev,workshop]"
+  # Cobertura/nightly opcional: pip install -e ".[dev,workshop,nightly]"
   ```
 
 - Define las variables en el entorno o en `.env`; no depende de rutas de
   Windows.
 - Mantén `OPENCODE_SERVER_HOST` en loopback. Si el agente está en otra máquina,
   usa `OPENCODE_SERVER_ALLOW_REMOTE=1` con TLS, firewall y password fuerte.
-- Para la GUI en un servidor sin display, usa el modo Android/remoto de Flet o
-  ejecútala en el dispositivo; el bot no la necesita.
+- El **APK Android** es el producto principal (build manual en una máquina con
+  Flutter 3.44.8, JDK 17 y Android SDK; ver [docs/flet-apk.md](docs/flet-apk.md)).
+  El taller Flet dev-only corre en tu equipo; en Linux sin display usa un túnel y
+  conecta el APK al dispositivo. El fallback Telegram no necesita display.
 
 ---
 
@@ -1380,19 +1460,22 @@ Decisiones vigentes:
 
 ```text
 Sdd-Orchestrator-Telegram-Bot/
-├── bot.py                          # Entry point de Telegram (cliente HTTP/SSE)
+├── main.py                         # Entry shim del APK (flet_app.main -> ft.run)
+├── bot.py                          # Entry point de Telegram (fallback, cliente HTTP/SSE)
 ├── api_main.py                     # API HTTP/SSE; dueño de core, guard y motor
 ├── core_config.py                  # Config del core (sin SystemExit en import)
 ├── telegram_config.py              # Token + allow-list + fail-fast explícito
-├── launcher.bat                    # Babysitter Windows (API + bot; exit 42 -> restart bot)
-├── run_bot.bat                     # Arranque manual de ambos procesos
+├── launcher.bat                    # Fallback Telegram: babysitter Windows (API + bot; exit 42 -> restart bot)
+├── run_bot.bat                     # Fallback Telegram: arranque manual de ambos procesos
+├── run_workshop.bat                # Taller dev-only Flet (FLET_APP_RUNTIME=workshop)
 ├── get_chat_id.py                  # Utilidad para obtener chat_id
 ├── sessions.json                   # Persistencia local (escritor único: API; no versionada)
 ├── sessions.example.json           # Plantilla
-├── pyproject.toml                  # Deps, ruff, mypy, pytest, paquetes
+├── pyproject.toml                  # Deps, ruff, mypy, pytest, [tool.flet], paquetes
 ├── .env.example                    # Plantilla de variables
 │
 ├── api/                            # API HTTP/SSE (/v1): routers, auth, SSE
+├── contracts/                      # Leaf de DTOs compartidos (fuente única)
 ├── gateway/                         # GatewayClient: HTTP, in-process (tests/rollback), DTOs, errores
 ├── scripts/                         # engine_validation.py, provision_chat_token.py, test_metrics.py
 ├── data/telegram_tokens.json       # Tokens por chat (local, no versionado)
@@ -1430,7 +1513,7 @@ Sdd-Orchestrator-Telegram-Bot/
 │   ├── server_lifecycle.py         # Start/stop/supervisor (orquestado por api_main.py)
 │   └── opencode_server/            # Manager, client, errores
 │
-├── frontends/telegram/             # Adaptadores de Telegram
+├── frontends/telegram/             # Adaptadores de Telegram (fallback sin VPS)
 │   ├── adapter.py                  # BotPort
 │   ├── bot_port.py                 # Protocol de transporte
 │   ├── chat_view.py                # ChatView + progreso
@@ -1455,14 +1538,14 @@ Sdd-Orchestrator-Telegram-Bot/
 │   ├── admin.py                    # /session_preview /test_md
 │   └── ci.py                       # /pr /update /wdir
 │
-├── flet_app/                       # Frontend Flet
-│   ├── main.py                     # Entry point + cliente HTTP/SSE + ExplorerPresenter
-│   ├── flet_chat_view.py           # ChatView + render de Markdown
+├── flet_app/                       # UI compartida: APK principal + taller dev-only (sin fork)
+│   ├── main.py                     # Entry + cliente HTTP/SSE + ExplorerPresenter
+│   ├── flet_chat_view.py           # ChatView + render de Markdown (source_label "📱 App")
 │   ├── flet_permission_presenter.py
 │   ├── edit_mode.py                # Modo edición del drawer
 │   ├── flet_strings.py             # CoreStrings de Flet
-│   ├── ui_strings.py               # Copy de la GUI
-│   ├── keys.py                     # flet:local
+│   ├── ui_strings.py               # Copy de la UI compartida
+│   ├── keys.py                     # flet:local (legado local)
 │   ├── components/                 # composer, drawer, top_bar, model_picker, …
 │   ├── core/                       # design_system, navigation, session_buckets
 │   ├── data/                       # sidebar, session_switch, explorer, model_selector, state
@@ -1473,8 +1556,9 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 2,010 tests (pirámide por marcadores)
-├── docs/adr/                       # ADR 0001, 0002
+├── tests/                          # 2,284 tests (pirámide por marcadores)
+├── docs/flet-apk.md                # Guía del APK principal (build manual, TLS, checklist)
+├── docs/adr/                       # ADR 0001, 0002, 0003 (APK-first / taller / Telegram fallback)
 ├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
 ├── docs/screenshots/               # capturas de la GUI (.jpg)
 └── .github/workflows/              # ci.yml (tiers + matriz) y nightly.yml (e2e + coverage)
