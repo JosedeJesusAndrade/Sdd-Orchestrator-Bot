@@ -136,6 +136,38 @@ async def test_dispatches_turn_and_permission_events_ignoring_hello() -> None:
     assert gateway.events_calls == [(None, None)]
 
 
+async def test_control_frame_ids_do_not_drop_lower_id_live_events() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("hello", 5, turn_id=None),
+                _event("turn.text", 3, payload={"text": "respuesta"}),
+                _event(
+                    "resync",
+                    9,
+                    payload={"reason": "overflow"},
+                    turn_id=None,
+                ),
+                _event("turn.completed", 4, payload={"text": "listo"}),
+            ]
+        ]
+    )
+    turns: list[Event] = []
+
+    async def on_turn(event: Event) -> None:
+        turns.append(event)
+
+    pump = TelegramEventPump(cast(GatewayClient, gateway), chat_id=111, on_turn=on_turn)
+
+    await pump.run(max_cycles=1)
+
+    assert [(event.type, event.event_id) for event in turns] == [
+        ("turn.text", 3),
+        ("turn.completed", 4),
+    ]
+    assert pump.last_event_id == 4
+
+
 async def test_startup_reconcile_recovers_inflight_and_pending_permissions() -> None:
     gateway = _FakeGateway([[]])
     gateway.state_result = _ns(busy=True, session="chat-1", session_id="ses_a")

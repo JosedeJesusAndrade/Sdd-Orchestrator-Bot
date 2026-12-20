@@ -46,8 +46,14 @@ from __future__ import annotations
 # delta sink unit, restart replay integration): unit=1024, component=464,
 # integration=475, architecture=44, static=50, e2e=4
 # (B=1963, G=94, E=4, T=2061).
+# Plus Telegram pump control-frame cursor regression test (+1 unit):
+# unit=1025, component=464, integration=475, architecture=44, static=50, e2e=4
+# (B=1964, G=94, E=4, T=2062).
+# Plus Flet pump control-frame cursor regression test (+1 unit):
+# unit=1026, component=464, integration=475, architecture=44, static=50, e2e=4
+# (B=1965, G=94, E=4, T=2063).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1024,
+    'unit': 1026,
     'component': 464,
     'integration': 475,
     'architecture': 44,

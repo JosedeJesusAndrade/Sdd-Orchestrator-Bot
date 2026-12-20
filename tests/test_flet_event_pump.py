@@ -123,6 +123,41 @@ async def test_dispatches_each_event_kind_to_its_handler() -> None:
     assert pump.reconnects == 0
 
 
+async def test_control_frame_ids_do_not_drop_lower_id_live_events() -> None:
+    gateway = _FakeGateway(
+        [
+            [
+                _event("hello", 5),
+                _event("turn.text", 3, payload={"text": "respuesta"}),
+                _event("resync", 9, payload={"reason": "overflow"}),
+                _event("turn.completed", 4, payload={"text": "listo"}),
+            ]
+        ]
+    )
+    turns, on_turn = _collector()
+    resyncs, on_resync = _collector()
+
+    async def noop(_: Mapping[str, Any]) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, gateway),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert [(event.type, event.event_id) for event in turns] == [
+        ("turn.text", 3),
+        ("turn.completed", 4),
+    ]
+    assert [event.payload for event in resyncs] == [{"reason": "overflow"}]
+    assert pump.last_event_id == 4
+
+
 async def test_reconnects_with_backoff_and_resumes_without_aborting() -> None:
     first_connection: list[Event | BaseException] = [
         _event("turn.started", 1),

@@ -25,7 +25,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from gateway.client import Event, GatewayClient
-from gateway.sse import RESYNC_EVENT, backoff_delay
+from gateway.sse import HELLO_EVENT, RESYNC_EVENT, backoff_delay
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +86,8 @@ class FletEventPump:
                 async for event in self._gateway.events(
                     session=self._session, last_event_id=self._last_event_id
                 ):
-                    self._track(event)
+                    if not self._track(event):
+                        continue
                     await self._dispatch(event)
             except asyncio.CancelledError:
                 raise
@@ -107,13 +108,20 @@ class FletEventPump:
             self._reconnects += 1
             await self._sleep(delay)
 
-    def _track(self, event: Event) -> None:
-        if event.event_id <= 0:
-            return
-        if self._last_event_id is None:
-            self._last_event_id = event.event_id
-        else:
-            self._last_event_id = max(self._last_event_id, event.event_id)
+    def _track(self, event: Event) -> bool:
+        # ``hello``/``resync`` are per-connection control frames, not resumable
+        # events. They consume a server sequence id but can be emitted after
+        # live events queued in the handshake window, so counting their id
+        # would drop those lower-id (real) events as duplicates.
+        if event.type in (HELLO_EVENT, RESYNC_EVENT):
+            return True
+        event_id = event.event_id
+        if event_id <= 0:
+            return True
+        if self._last_event_id is not None and event_id <= self._last_event_id:
+            return False
+        self._last_event_id = event_id
+        return True
 
     async def _dispatch(self, event: Event) -> None:
         event_type = event.type

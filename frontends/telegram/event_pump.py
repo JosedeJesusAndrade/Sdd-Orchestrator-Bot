@@ -253,6 +253,12 @@ class TelegramEventPump:
         return None
 
     def _track(self, event: Event) -> bool:
+        # ``hello``/``resync`` are per-connection control frames, not resumable
+        # events. They consume a server sequence id but can be emitted after
+        # live events queued in the handshake window, so counting their id
+        # would drop those lower-id (real) events as duplicates.
+        if event.type in (_HELLO_EVENT, RESYNC_EVENT):
+            return True
         event_id = event.event_id
         if event_id <= 0:
             return True
