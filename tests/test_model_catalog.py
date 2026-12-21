@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -224,9 +225,12 @@ async def test_http_happy_path_filters_groups_and_marks_default() -> None:
     finally:
         await client.close()
 
+    expected_directory = Path(r"C:\project\demo").expanduser().resolve().as_posix()
     assert [request.url.path for request in requests] == ["/api/provider", "/api/model"]
+    assert client.directory == expected_directory
     assert all(
-        request.url.params.get("location[directory]") == "C:/project/demo" for request in requests
+        request.url.params.get("location[directory]") == expected_directory
+        for request in requests
     )
     assert snapshot.source == "http"
     assert snapshot.degraded is False
