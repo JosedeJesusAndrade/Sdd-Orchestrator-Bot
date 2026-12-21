@@ -37,9 +37,7 @@ class _WorkdirBySession:
     def __init__(self, mapping: dict[str, Path]) -> None:
         self._mapping = mapping
 
-    async def resolve_for(
-        self, _cid: ConversationKey, name: str
-    ) -> WorkdirResolution:
+    async def resolve_for(self, _cid: ConversationKey, name: str) -> WorkdirResolution:
         return WorkdirResolution(
             path=self._mapping[name], source=WorkdirSource.SETTING, mismatch=False
         )
@@ -65,9 +63,7 @@ def test_returns_peer_sharing_workdir_and_excludes_self(tmp_path: Path) -> None:
             "C": Path("C:/other"),
         },
     )
-    client, _store, token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
         response = client.get("/v1/workdir/peers?session=A", headers=auth(token))
 
@@ -77,9 +73,7 @@ def test_returns_peer_sharing_workdir_and_excludes_self(tmp_path: Path) -> None:
 
 def test_own_session_is_never_listed(tmp_path: Path) -> None:
     service = _service({"A"}, {"A": Path("C:/work/proj")})
-    client, _store, token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
         response = client.get("/v1/workdir/peers?session=A", headers=auth(token))
 
@@ -87,9 +81,7 @@ def test_own_session_is_never_listed(tmp_path: Path) -> None:
     assert response.json() == {"peers": []}
 
 
-@pytest.mark.skipif(
-    os.name != "nt", reason="os.path.normcase is case-insensitive on Windows only"
-)
+@pytest.mark.skipif(os.name != "nt", reason="os.path.normcase is case-insensitive on Windows only")
 def test_case_only_workdir_difference_counts_as_peer(tmp_path: Path) -> None:
     service = _service(
         {"A", "B"},
@@ -98,9 +90,7 @@ def test_case_only_workdir_difference_counts_as_peer(tmp_path: Path) -> None:
             "B": Path("c:/work/proj"),
         },
     )
-    client, _store, token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
         response = client.get("/v1/workdir/peers?session=A", headers=auth(token))
 
@@ -110,9 +100,7 @@ def test_case_only_workdir_difference_counts_as_peer(tmp_path: Path) -> None:
 
 def test_requires_auth(tmp_path: Path) -> None:
     service = _service({"A"}, {"A": Path("C:/work/proj")})
-    client, _store, _token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, _token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
         response = client.get("/v1/workdir/peers?session=A")
 

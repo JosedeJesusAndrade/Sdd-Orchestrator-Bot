@@ -125,9 +125,7 @@ def _model_snapshot(out: dto.ModelCatalogSnapshotOut) -> ModelCatalogSnapshot:
 
 
 def _model_option(out: dto.ModelOptionOut) -> ModelOption:
-    return ModelOption(
-        id=out.id, provider=out.provider, label=out.label, is_default=out.is_default
-    )
+    return ModelOption(id=out.id, provider=out.provider, label=out.label, is_default=out.is_default)
 
 
 def _model_group(out: dto.ModelGroupOut) -> ModelGroup:
@@ -207,9 +205,7 @@ class GatewayConversationsSource:
         """Drop the shared sidebar snapshot memo."""
         self._cache.invalidate()
 
-    async def list_conversations(
-        self, key: ConversationKey
-    ) -> list[ConversationSummary]:
+    async def list_conversations(self, key: ConversationKey) -> list[ConversationSummary]:
         snapshot = await self._cache.get()
         rows = list(snapshot.sessions)[:_MAX_LIST]
         return [_summary(row) for row in rows]
@@ -224,9 +220,7 @@ class GatewayConversationsSource:
         self._cache.invalidate()
         return _session_info(info)
 
-    async def rename(
-        self, key: ConversationKey, real_id: str, title: str
-    ) -> SessionInfo | None:
+    async def rename(self, key: ConversationKey, real_id: str, title: str) -> SessionInfo | None:
         renamed = await self._gateway.rename_conversation(real_id, title)
         self._cache.invalidate()
         return None if renamed is None else _session_info(renamed)
@@ -262,9 +256,7 @@ class GatewaySessionStateSource:
         snapshot = await self._cache.get()
         for row in snapshot.sessions:
             handle = row.name or row.adopted_name
-            active = row.is_active or (
-                handle is not None and handle == snapshot.active_name
-            )
+            active = row.is_active or (handle is not None and handle == snapshot.active_name)
             if active and handle is not None:
                 return _sidebar_session(row, handle)
         return None
@@ -347,9 +339,7 @@ class GatewayWorkdirSource:
             return _workdir_failure(exc, parent, WorkdirFailureKind.INVALID_NAME)
         return _entry(entry)
 
-    async def rename(
-        self, path: Path | str, new_name: str
-    ) -> DirectoryEntry | WorkdirFailure:
+    async def rename(self, path: Path | str, new_name: str) -> DirectoryEntry | WorkdirFailure:
         try:
             entry = await self._gateway.rename_workdir(str(path), new_name)
         except GatewayError as exc:

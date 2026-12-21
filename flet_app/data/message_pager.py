@@ -158,9 +158,7 @@ class MessagePager:
         self.messages = merged
         remaining_ids = {message.id for message in merged}
         added = sum(1 for message in new_rows if message.id in remaining_ids)
-        self.has_more = (
-            len(raw_rows) >= MESSAGE_PAGE_SIZE and len(merged) < max_loaded
-        )
+        self.has_more = len(raw_rows) >= MESSAGE_PAGE_SIZE and len(merged) < max_loaded
         self._refresh_oldest()
         return added
 

@@ -171,9 +171,7 @@ async def test_control_frame_ids_do_not_drop_lower_id_live_events() -> None:
 async def test_startup_reconcile_recovers_inflight_and_pending_permissions() -> None:
     gateway = _FakeGateway([[]])
     gateway.state_result = _ns(busy=True, session="chat-1", session_id="ses_a")
-    gateway.sessions_result = _ns(
-        sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-    )
+    gateway.sessions_result = _ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")])
     gateway.messages_result = [
         _ns(id="m1", role="assistant", text="respuesta"),
     ]
@@ -211,9 +209,7 @@ async def test_startup_reconcile_recovers_inflight_and_pending_permissions() -> 
 
 
 async def test_resync_event_reconciles_state_and_pending_permissions() -> None:
-    gateway = _FakeGateway(
-        [[_event("resync", 3, payload={"reason": "overflow"}, turn_id=None)]]
-    )
+    gateway = _FakeGateway([[_event("resync", 3, payload={"reason": "overflow"}, turn_id=None)]])
     gateway.state_result = _ns(busy=False, session=None, session_id=None)
     gateway.sessions_result = _ns(sessions=[])
     gateway.permissions_result = [_PendingPermission("per_resync")]
@@ -555,6 +551,7 @@ def _ns(**kwargs: Any) -> Any:
     from types import SimpleNamespace
 
     return SimpleNamespace(**kwargs)
+
 
 async def test_turn_delta_is_forwarded_to_the_turn_handler() -> None:
     gateway = _FakeGateway(

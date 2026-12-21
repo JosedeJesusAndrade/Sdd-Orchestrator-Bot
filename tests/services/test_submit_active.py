@@ -55,9 +55,7 @@ class _Store:
             return None
         return self.sessions.get(self.active)
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return self.sessions.get(name)
 
     async def get_model(self, conversation_id: ConversationKey) -> str:
@@ -68,9 +66,7 @@ class _Store:
     ) -> Any:
         return default
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 1
 
     async def update_session_id_for(
@@ -200,9 +196,7 @@ async def test_submit_active_delegates_to_submit_with_the_active_name(monkeypatc
 async def test_submit_active_blank_bootstraps_the_default_session(tmp_path) -> None:
     store = SessionStore(tmp_path / "sessions.json")
     session_service = SessionService(store)
-    service, backend = _service(
-        store, session_service=session_service, max_concurrent_turns=1
-    )
+    service, backend = _service(store, session_service=session_service, max_concurrent_turns=1)
 
     result = await service.submit_active(conv(1), "hola", cast(Any, _View()))
 
@@ -228,9 +222,7 @@ async def test_submit_active_same_session_is_session_busy() -> None:
 async def test_submit_active_exceeding_global_limit_is_concurrency_limit() -> None:
     store = _Store([_session("chat-2", "ses_2")])
     service, backend = _service(store, max_concurrent_turns=1)
-    service._running[SessionTurnKey(conv("other"), "x")] = cast(
-        Any, asyncio.current_task()
-    )
+    service._running[SessionTurnKey(conv("other"), "x")] = cast(Any, asyncio.current_task())
 
     result = await service.submit_active(conv(1), "hola", cast(Any, _View()))
 

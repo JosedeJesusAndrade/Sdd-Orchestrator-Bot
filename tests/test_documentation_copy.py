@@ -41,6 +41,7 @@ _CANDIDATE_COPY_DOCS = (*_DOCS, *_API_DOCS, *_ADR_DOCS, "docs/governance.md")
 def _read(relative_path: str) -> str:
     return (_REPO_ROOT / relative_path).read_text(encoding="utf-8")
 
+
 # Only the unmistakably-voseo accented imperatives/forms (plus "dale", which the
 # legacy naive grep flagged via "modales"). The accents avoid colliding with the
 # legitimate third-person forms (``usa``, ``hace``, ``espera``, ...).
@@ -201,9 +202,7 @@ def test_flet_apk_doc_covers_preconditions_without_secrets() -> None:
 
     pyproject = _read("pyproject.toml")
     assert "usesCleartextTraffic" in pyproject
-    active_lines = [
-        line for line in pyproject.splitlines() if not line.lstrip().startswith("#")
-    ]
+    active_lines = [line for line in pyproject.splitlines() if not line.lstrip().startswith("#")]
     assert not any("usesCleartextTraffic" in line for line in active_lines)
 
 

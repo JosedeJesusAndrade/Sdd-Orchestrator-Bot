@@ -56,15 +56,11 @@ def _two_device_client(
     tmp_path: Path, router: FakePermissionRouter
 ) -> tuple[TestClient, str, Any, str, Any]:
     """Build one app with two paired devices (distinct cids)."""
-    settings = replace(
-        ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db")
-    )
+    settings = replace(ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db"))
     store = TokenStore(settings.tokens_path)
     token_a, client_a = store.issue()
     token_b, client_b = store.issue()
-    app = create_app(
-        cast(Any, fake_core(permission_router=router)), settings, token_store=store
-    )
+    app = create_app(cast(Any, fake_core(permission_router=router)), settings, token_store=store)
     return (
         TestClient(app),
         token_a,
@@ -95,9 +91,7 @@ def test_reply_from_the_owning_device_is_accepted(tmp_path: Path) -> None:
     cast(Any, client.app).state.session_conv_index.register("ses_a", cid_a)
 
     with client:
-        own = client.post(
-            "/v1/permissions/p1/reply", json={"reply": "once"}, headers=auth(token_a)
-        )
+        own = client.post("/v1/permissions/p1/reply", json={"reply": "once"}, headers=auth(token_a))
 
     assert own.json() == {"accepted": True}
     assert router.replies[0][0] == "p1"
@@ -128,9 +122,7 @@ class _PresentingPermissionRouter:
     def pending_requests(self) -> tuple[PermissionRequest, ...]:
         return ()
 
-    async def resolve_from_ui(
-        self, request_id: str, decision: PermissionDecision
-    ) -> bool:
+    async def resolve_from_ui(self, request_id: str, decision: PermissionDecision) -> bool:
         return False
 
 
@@ -158,17 +150,13 @@ class _RacingPrompts:
         self.calls += 1
         assert self._router.presenter is not None
         await self._router.presenter.show(_request("p_tg", "ses_tg"))
-        return SubmissionResult(
-            accepted=True, turn_id="turn_race", session_id="ses_tg"
-        )
+        return SubmissionResult(accepted=True, turn_id="turn_race", session_id="ses_tg")
 
 
 def test_telegram_prompt_indexes_session_before_submit_routes_permission(
     tmp_path: Path,
 ) -> None:
-    settings = replace(
-        ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db")
-    )
+    settings = replace(ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db"))
     token_store = TokenStore(settings.tokens_path)
     token, _client_id = token_store.issue(identity="telegram:12345")
     cid = make_conversation_key("telegram", "12345")
@@ -199,14 +187,10 @@ def test_telegram_prompt_indexes_session_before_submit_routes_permission(
     app = create_app(cast(Any, core), settings, token_store=token_store)
 
     with TestClient(app) as client:
-        response = client.post(
-            "/v1/prompts", json={"text": "hola"}, headers=auth(token)
-        )
+        response = client.post("/v1/prompts", json={"text": "hola"}, headers=auth(token))
         sink = cast(Any, app).state.broker.peek(str(cid))
         events = (
-            []
-            if sink is None
-            else [(event.type, event.payload) for event in sink.replay(0).events]
+            [] if sink is None else [(event.type, event.payload) for event in sink.replay(0).events]
         )
 
     assert response.status_code == 202

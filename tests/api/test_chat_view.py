@@ -161,18 +161,18 @@ async def test_terminal_is_idempotent() -> None:
     await handle.finish("done")
     await handle.finish("again")
     await handle.error("late error")
-    terminals = [event for event in sink.replay(0).events if event.type.startswith("turn.") and event.type != "turn.started"]
+    terminals = [
+        event
+        for event in sink.replay(0).events
+        if event.type.startswith("turn.") and event.type != "turn.started"
+    ]
     assert [event.type for event in terminals] == ["turn.completed"]
 
 
 async def test_two_turns_keep_busy_per_session_until_both_finish() -> None:
     sink = ConversationEventSink(str(_CID))
-    _sink_a, view_a = _view(
-        sink=sink, turn_id="t-A", session_name="chat-1", session_id="ses_a"
-    )
-    _sink_b, view_b = _view(
-        sink=sink, turn_id="t-B", session_name="chat-2", session_id="ses_b"
-    )
+    _sink_a, view_a = _view(sink=sink, turn_id="t-A", session_name="chat-1", session_id="ses_a")
+    _sink_b, view_b = _view(sink=sink, turn_id="t-B", session_name="chat-2", session_id="ses_b")
 
     handle_a = await view_a.start_progress()
     handle_b = await view_b.start_progress()
@@ -188,11 +188,7 @@ async def test_two_turns_keep_busy_per_session_until_both_finish() -> None:
     assert sink.busy is False
     assert sink.terminal_for("t-B") is not None
 
-    terminals = {
-        event.turn_id
-        for event in sink.replay(0).events
-        if event.type == "turn.completed"
-    }
+    terminals = {event.turn_id for event in sink.replay(0).events if event.type == "turn.completed"}
     assert terminals == {"t-A", "t-B"}
 
 
@@ -268,9 +264,7 @@ async def test_terminal_callback_receives_mapped_statuses() -> None:
         observed.append(status)
 
     sink = ConversationEventSink(str(_CID))
-    completed_view = ApiChatView(
-        _CID, "t-ok", sink, session_name="chat-1", on_terminal=on_terminal
-    )
+    completed_view = ApiChatView(_CID, "t-ok", sink, session_name="chat-1", on_terminal=on_terminal)
     handle = await completed_view.start_progress()
     await handle.finish("done")
     for _ in range(100):
@@ -390,9 +384,7 @@ async def test_send_flushes_pending_deltas_before_turn_text() -> None:
     types = [event.type for event in _drain(subscription)]
     assert types.index("turn.delta") < types.index("turn.text")
     assert scheduler.timers[0].cancelled is True
-    text = next(
-        event for event in sink.replay(0).events if event.type == "turn.text"
-    )
+    text = next(event for event in sink.replay(0).events if event.type == "turn.text")
     assert text.payload == {"text": "texto final"}
 
 

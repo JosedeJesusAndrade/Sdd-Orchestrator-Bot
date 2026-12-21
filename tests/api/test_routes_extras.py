@@ -126,14 +126,10 @@ class _SettingsStore:
         self.settings = dict(settings or {})
         self.set_calls: list[tuple[Any, str, Any]] = []
 
-    async def get_chat_setting(
-        self, conversation_id: Any, key: str, default: Any = None
-    ) -> Any:
+    async def get_chat_setting(self, conversation_id: Any, key: str, default: Any = None) -> Any:
         return self.settings.get(key, default)
 
-    async def set_chat_setting(
-        self, conversation_id: Any, key: str, value: Any
-    ) -> None:
+    async def set_chat_setting(self, conversation_id: Any, key: str, value: Any) -> None:
         self.settings[key] = value
         self.set_calls.append((conversation_id, key, value))
 
@@ -153,9 +149,7 @@ def _response_ref(client: TestClient, path: str, method: str) -> str:
     operation = spec["paths"][path][method.lower()]
     content = operation["responses"]["200"]["content"]
     schema = next(
-        value["schema"]
-        for key, value in content.items()
-        if key.startswith("application/json")
+        value["schema"] for key, value in content.items() if key.startswith("application/json")
     )
     return str(schema.get("$ref", ""))
 
@@ -226,9 +220,7 @@ def test_transcription_rejects_oversized_upload(
     client, token, _cid = _build(fake_core(transcription_service=service), tmp_path)
 
     with client:
-        response = client.post(
-            "/v1/transcriptions", content=b"12345", headers=auth(token)
-        )
+        response = client.post("/v1/transcriptions", content=b"12345", headers=auth(token))
 
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "payload_too_large"
@@ -242,9 +234,7 @@ def test_transcription_timeout_is_bounded(tmp_path: Path) -> None:
     )
 
     with client:
-        response = client.post(
-            "/v1/transcriptions", content=b"audio", headers=auth(token)
-        )
+        response = client.post("/v1/transcriptions", content=b"audio", headers=auth(token))
 
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "timeout"
@@ -256,9 +246,7 @@ def test_transcription_none_is_returned_as_null_text(tmp_path: Path) -> None:
     client, token, _cid = _build(fake_core(transcription_service=service), tmp_path)
 
     with client:
-        response = client.post(
-            "/v1/transcriptions", content=b"audio", headers=auth(token)
-        )
+        response = client.post("/v1/transcriptions", content=b"audio", headers=auth(token))
 
     assert response.status_code == 200
     assert response.json() == {"text": None}
@@ -303,9 +291,7 @@ def test_pull_request_created_outcome(tmp_path: Path) -> None:
     client, token, cid = _build(fake_core(pull_request_service=service), tmp_path)
 
     with client:
-        response = client.post(
-            "/v1/pull-requests", json={"title": "T"}, headers=auth(token)
-        )
+        response = client.post("/v1/pull-requests", json={"title": "T"}, headers=auth(token))
 
     assert response.status_code == 200
     assert response.json() == {
@@ -345,9 +331,7 @@ def test_pull_request_error_outcome(tmp_path: Path) -> None:
     client, token, _cid = _build(fake_core(pull_request_service=service), tmp_path)
 
     with client:
-        response = client.post(
-            "/v1/pull-requests", json={"title": "T"}, headers=auth(token)
-        )
+        response = client.post("/v1/pull-requests", json={"title": "T"}, headers=auth(token))
 
     assert response.status_code == 200
     body = response.json()
@@ -587,23 +571,15 @@ async def test_extras_semantics_parity_with_in_process_gateway(tmp_path: Path) -
         )
         assert branch_response.json()["branch_name"] == await gateway.new_branch_name("T")
 
-        pr_response = await http.post(
-            "/v1/pull-requests", json={"title": "T"}, headers=headers
-        )
-        assert pr_response.json() == (
-            await gateway.create_pull_request("T")
-        ).model_dump()
+        pr_response = await http.post("/v1/pull-requests", json={"title": "T"}, headers=headers)
+        assert pr_response.json() == (await gateway.create_pull_request("T")).model_dump()
 
         transcription_response = await http.post(
             "/v1/transcriptions",
             content=b"audio",
             headers={**headers, "Content-Type": "audio/ogg"},
         )
-        assert transcription_response.json() == {
-            "text": await gateway.transcribe(b"audio")
-        }
+        assert transcription_response.json() == {"text": await gateway.transcribe(b"audio")}
 
-        reset_response = await http.post(
-            "/v1/sessions/active/reset", headers=headers
-        )
+        reset_response = await http.post("/v1/sessions/active/reset", headers=headers)
         assert reset_response.json() == {"name": await gateway.reset_active_session()}

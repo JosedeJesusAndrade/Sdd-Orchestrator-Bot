@@ -86,8 +86,7 @@ def test_main_does_not_construct_the_core_or_engine() -> None:
     hits = sorted(
         module
         for module in modules
-        if module in _FORBIDDEN_MAIN_MODULES
-        or module.split(".")[0] == "opencode"
+        if module in _FORBIDDEN_MAIN_MODULES or module.split(".")[0] == "opencode"
     )
     assert hits == [], f"flet_app/main.py imports forbidden modules: {hits}"
 
@@ -112,9 +111,7 @@ def test_handlers_do_not_import_domain_services() -> None:
         hits = _imported_modules(path) & _FORBIDDEN_HANDLER_MODULES
         if hits:
             offenders.append(f"{path.relative_to(_ROOT)}: {sorted(hits)}")
-    assert offenders == [], "handlers must use the gateway, not services:\n" + "\n".join(
-        offenders
-    )
+    assert offenders == [], "handlers must use the gateway, not services:\n" + "\n".join(offenders)
 
 
 def test_telegram_ci_view_renders_dtos_without_domain_services() -> None:
@@ -158,6 +155,6 @@ def test_only_the_in_process_adapter_imports_services() -> None:
             continue
         if "services" in _roots(_imported_modules(path)):
             offenders.append(str(path.relative_to(_ROOT)))
-    assert offenders == [], (
-        "only gateway/in_process.py may import services:\n" + "\n".join(offenders)
+    assert offenders == [], "only gateway/in_process.py may import services:\n" + "\n".join(
+        offenders
     )

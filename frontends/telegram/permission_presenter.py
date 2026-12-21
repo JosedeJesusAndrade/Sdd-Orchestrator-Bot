@@ -176,11 +176,7 @@ class TelegramPermissionConsumer:
         request = _request_from_payload(payload)
         if not request.id:
             return
-        if (
-            request.id in self._sent
-            or request.id in self._showing
-            or request.id in self._resolved
-        ):
+        if request.id in self._sent or request.id in self._showing or request.id in self._resolved:
             return
         await self._show(request.id, format_permission_request(request))
 

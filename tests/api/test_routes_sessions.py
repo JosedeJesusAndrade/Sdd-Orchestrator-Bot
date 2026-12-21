@@ -149,9 +149,7 @@ def test_create_and_switch_register_session_conversation_index(tmp_path: Path) -
     core, _service = _core()
     client, _store, token, cid = build_client(core, tmp_path)
     with client:
-        created = client.post(
-            "/v1/sessions", json={"name": "chat-3"}, headers=auth(token)
-        )
+        created = client.post("/v1/sessions", json={"name": "chat-3"}, headers=auth(token))
         switched = client.post("/v1/sessions/chat-1/switch", headers=auth(token))
     assert created.status_code == 201
     assert switched.status_code == 200

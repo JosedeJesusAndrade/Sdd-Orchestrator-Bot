@@ -140,9 +140,7 @@ class _StreamingASGITransport(httpx.AsyncBaseTransport):
         app_task = asyncio.create_task(run_app())
         started_wait = asyncio.create_task(started.wait())
         try:
-            await asyncio.wait(
-                {app_task, started_wait}, return_when=asyncio.FIRST_COMPLETED
-            )
+            await asyncio.wait({app_task, started_wait}, return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
             started_wait.cancel()
             app_task.cancel()
@@ -324,9 +322,7 @@ async def real_service_stack(tmp_path: Path) -> AsyncIterator[RealServiceStack]:
         effective_workdir=effective_workdir,
     )
     app = create_app(cast(Any, core), settings, token_store=token_store)
-    http = httpx.AsyncClient(
-        transport=_StreamingASGITransport(app), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=_StreamingASGITransport(app), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider(token))
     stack = RealServiceStack(
         store=store,

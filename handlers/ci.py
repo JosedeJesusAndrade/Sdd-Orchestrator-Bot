@@ -50,9 +50,7 @@ async def pr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await sender.send_plain(chat_id, "⚠️ No hay cambios para commitear.")
         return
     if outcome.error_stage is not None:
-        await sender.send_plain(
-            chat_id, format_pr_error(outcome.error_stage, outcome.error_detail)
-        )
+        await sender.send_plain(chat_id, format_pr_error(outcome.error_stage, outcome.error_detail))
         return
 
     await sender.send_plain(

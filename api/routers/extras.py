@@ -55,14 +55,9 @@ def _invalid_upload(detail: str) -> ApiError:
 
 def _parse_multipart_audio(content_type: str, body: bytes) -> tuple[bytes, str]:
     """Extract the audio part (bytes + filename) from a multipart body."""
-    envelope = (
-        f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode()
-        + body
-    )
+    envelope = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode() + body
     try:
-        parsed: EmailMessage = BytesParser(policy=email_default_policy).parsebytes(
-            envelope
-        )
+        parsed: EmailMessage = BytesParser(policy=email_default_policy).parsebytes(envelope)
     except Exception as exc:
         raise _invalid_upload("invalid multipart upload") from exc
     if not parsed.is_multipart():
@@ -88,9 +83,7 @@ def _parse_audio_upload(request: Request, body: bytes) -> tuple[bytes, str]:
     if content_type.lower().startswith("multipart/form-data"):
         return _parse_multipart_audio(content_type, body)
     filename = (
-        request.query_params.get("filename")
-        or request.headers.get("x-filename")
-        or "audio.ogg"
+        request.query_params.get("filename") or request.headers.get("x-filename") or "audio.ogg"
     )
     return body, filename
 

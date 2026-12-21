@@ -134,9 +134,7 @@ class _FakeStore:
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         return None
 
-    async def update_session_id_for(
-        self, conversation_id: Any, name: str, real_id: str
-    ) -> bool:
+    async def update_session_id_for(self, conversation_id: Any, name: str, real_id: str) -> bool:
         return False
 
 
@@ -401,9 +399,7 @@ class _PerSessionClient:
         self.aborted: list[str] = []
         self.status_queries: list[str] = []
 
-    async def get_session_status(
-        self, session_id: str, *, directory: Any = None
-    ) -> str | None:
+    async def get_session_status(self, session_id: str, *, directory: Any = None) -> str | None:
         self.status_queries.append(session_id)
         return "busy" if self._busy.get(session_id) else "idle"
 

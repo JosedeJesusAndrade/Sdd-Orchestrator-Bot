@@ -51,9 +51,7 @@ async def stream_events(
     ``ses_`` id); ``hello``/``resync`` always pass (R-API-05).
     """
     conversation = str(identity.cid)
-    sink, subscription, replay = await broker.asubscribe(
-        conversation, last_event_id=last_event_id
-    )
+    sink, subscription, replay = await broker.asubscribe(conversation, last_event_id=last_event_id)
 
     async def frames() -> AsyncIterator[str]:
         metrics.sse_connections_total.inc()

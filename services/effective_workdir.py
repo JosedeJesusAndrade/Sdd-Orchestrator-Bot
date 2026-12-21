@@ -136,9 +136,7 @@ class EffectiveWorkdir:
         session = await self._store.get_active_session(key)
         return await self._resolve(key, session)
 
-    async def resolve_for(
-        self, key: ConversationKey, session_name: str
-    ) -> WorkdirResolution:
+    async def resolve_for(self, key: ConversationKey, session_name: str) -> WorkdirResolution:
         """Return the workdir for the NAMED session, not the ``active`` one.
 
         Used to attribute a turn to its ORIGIN session (R-TURN-03/04): the

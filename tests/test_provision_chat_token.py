@@ -98,9 +98,7 @@ def test_main_issue_prints_secret_once(
         )
 
     with _mock_client(handler) as client:
-        code = main(
-            ["issue", "12345", "--base-url", "http://api.local"], client=client
-        )
+        code = main(["issue", "12345", "--base-url", "http://api.local"], client=client)
 
     captured = capsys.readouterr()
     assert code == 0
@@ -121,9 +119,7 @@ def test_main_revoke_prints_payload(
         return httpx.Response(200, json={"revoked": True})
 
     with _mock_client(handler) as client:
-        code = main(
-            ["revoke", "abc123", "--base-url", "http://api.local"], client=client
-        )
+        code = main(["revoke", "abc123", "--base-url", "http://api.local"], client=client)
 
     captured = capsys.readouterr()
     assert code == 0
@@ -140,9 +136,7 @@ def test_main_returns_nonzero_on_http_error(
         )
 
     with _mock_client(handler) as client:
-        code = main(
-            ["issue", "12345", "--base-url", "http://api.local"], client=client
-        )
+        code = main(["issue", "12345", "--base-url", "http://api.local"], client=client)
 
     captured = capsys.readouterr()
     assert code == 1

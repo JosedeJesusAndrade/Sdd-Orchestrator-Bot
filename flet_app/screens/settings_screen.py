@@ -277,9 +277,7 @@ class SettingsScreen:
         clean_code = (self.code_field.value or "").strip()
         if not clean_code:
             self.set_error(
-                onboarding_error_message(
-                    OnboardingError("code required", code="code_required")
-                )
+                onboarding_error_message(OnboardingError("code required", code="code_required"))
             )
             return
         self.set_error(None)

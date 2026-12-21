@@ -32,9 +32,7 @@ from tests.api.support import fake_core
 
 def _pending_api_tasks() -> list[asyncio.Task[object]]:
     return [
-        task
-        for task in asyncio.all_tasks()
-        if task.get_name() == API_TASK_NAME and not task.done()
+        task for task in asyncio.all_tasks() if task.get_name() == API_TASK_NAME and not task.done()
     ]
 
 
@@ -86,9 +84,7 @@ async def test_cancelling_server_mid_stream_closes_port_and_leaves_no_task(
     loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
 
     client = httpx.AsyncClient(base_url=base_url, timeout=5.0)
-    stream_cm = client.stream(
-        "GET", "/v1/events", headers={"Authorization": f"Bearer {token}"}
-    )
+    stream_cm = client.stream("GET", "/v1/events", headers={"Authorization": f"Bearer {token}"})
     stop_task: asyncio.Task[None] | None = None
     try:
         await wait_until_serving(base_url)
@@ -127,4 +123,6 @@ async def test_cancelling_server_mid_stream_closes_port_and_leaves_no_task(
     assert _pending_api_tasks() == []
     assert multiprocessing.active_children() == []
     assert unhandled == []
-    assert [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR] == []
+    assert [
+        record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR
+    ] == []

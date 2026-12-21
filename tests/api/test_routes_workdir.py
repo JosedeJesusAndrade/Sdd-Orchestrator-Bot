@@ -34,7 +34,9 @@ def _listing() -> DirectoryListing:
 
 
 class FakeWorkdirService:
-    def __init__(self, listing_result: object | None = None, mutation_result: object | None = None) -> None:
+    def __init__(
+        self, listing_result: object | None = None, mutation_result: object | None = None
+    ) -> None:
         self._listing_result = listing_result if listing_result is not None else _listing()
         self._mutation_result = mutation_result if mutation_result is not None else _entry()
         self.calls: list[tuple[str, object]] = []
@@ -76,9 +78,7 @@ class FakeWorkdirService:
 
 class FakeEffectiveWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 def _core(
@@ -138,9 +138,7 @@ def test_explorer_mutations(tmp_path: Path) -> None:
     core, service = _core()
     client, _store, token, _cid = build_client(core, tmp_path)
     with client:
-        selected = client.post(
-            "/v1/workdir/select", json={"path": "C:/work"}, headers=auth(token)
-        )
+        selected = client.post("/v1/workdir/select", json={"path": "C:/work"}, headers=auth(token))
         created = client.post(
             "/v1/workdir/create",
             json={"parent": "C:/work", "name": "new"},

@@ -201,9 +201,7 @@ class FakeGateway:
             }
         )
 
-    async def rename_conversation(
-        self, real_id: str, title: str
-    ) -> dto.SessionInfoOut:
+    async def rename_conversation(self, real_id: str, title: str) -> dto.SessionInfoOut:
         self._hit("rename_conversation")
         return dto.SessionInfoOut.model_validate(
             {
@@ -264,9 +262,7 @@ async def test_cold_start_budget_sidebar_one_conversations_zero_total_six() -> N
 
     snapshot = await sidebar.load()
     assert snapshot.active_name == "chat-1"
-    state = await load_startup_state(
-        _as_client(gateway), sidebar, status_strip, "chat-1"
-    )
+    state = await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1")
 
     assert gateway.calls["sidebar"] == 1
     assert gateway.calls["conversations"] == 0
@@ -283,9 +279,7 @@ async def test_history_limit_drives_has_more_history() -> None:
     gateway = FakeGateway(rows=30)
     _cache, sidebar, status_strip = _wire(gateway)
 
-    state = await load_startup_state(
-        _as_client(gateway), sidebar, status_strip, "chat-1"
-    )
+    state = await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1")
 
     assert len(state.messages) == 30
     assert state.has_more_history is True
@@ -295,9 +289,7 @@ async def test_refresh_chrome_budget_at_most_three() -> None:
     gateway = FakeGateway()
     _cache, sidebar, status_strip = _wire(gateway)
 
-    chrome = await refresh_chrome(
-        _as_client(gateway), sidebar, status_strip, "chat-1"
-    )
+    chrome = await refresh_chrome(_as_client(gateway), sidebar, status_strip, "chat-1")
 
     assert sum(gateway.calls.values()) == 3
     assert gateway.calls["sidebar"] == 1
@@ -312,13 +304,9 @@ async def test_reconnect_invalidate_budget_at_most_six() -> None:
     gateway = FakeGateway()
     _cache, sidebar, status_strip = _wire(gateway)
 
-    await load_startup_state(
-        _as_client(gateway), sidebar, status_strip, "chat-1"
-    )
+    await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1")
     before = sum(gateway.calls.values())
-    await load_startup_state(
-        _as_client(gateway), sidebar, status_strip, "chat-1", invalidate=True
-    )
+    await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1", invalidate=True)
 
     assert gateway.calls["sidebar"] == 2
     assert gateway.calls["conversations"] == 0
@@ -331,9 +319,7 @@ async def test_load_startup_state_fails_open_on_errors() -> None:
     for name in ("status", "state", "messages", "workdir_peers", "list_permissions"):
         gateway.fail[name] = RuntimeError(f"{name} down")
 
-    state = await load_startup_state(
-        _as_client(gateway), sidebar, status_strip, "chat-1"
-    )
+    state = await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1")
 
     assert state.sidebar.active_name == "chat-1"
     assert state.status is None
@@ -350,9 +336,7 @@ async def test_load_startup_state_rethrows_auth_error() -> None:
     gateway.fail["state"] = GatewayAuthError("token revoked")
 
     with pytest.raises(GatewayAuthError):
-        await load_startup_state(
-            _as_client(gateway), sidebar, status_strip, "chat-1"
-        )
+        await load_startup_state(_as_client(gateway), sidebar, status_strip, "chat-1")
 
 
 async def test_workdir_roots_are_lazy_until_primes() -> None:

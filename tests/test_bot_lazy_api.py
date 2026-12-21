@@ -118,9 +118,7 @@ def test_bot_source_has_no_core_or_embedded_api_symbols() -> None:
     tree = ast.parse(_BOT_PATH.read_text(encoding="utf-8"), filename=str(_BOT_PATH))
     modules = _imported_module_names(tree)
     forbidden_modules = sorted(
-        module
-        for module in modules
-        if module in _FORBIDDEN_MODULES or module.startswith("api.")
+        module for module in modules if module in _FORBIDDEN_MODULES or module.startswith("api.")
     )
     assert forbidden_modules == [], f"bot.py imports forbidden modules: {forbidden_modules}"
 
@@ -133,9 +131,7 @@ def test_bot_source_has_no_core_or_embedded_api_symbols() -> None:
 
 
 def test_api_main_source_has_no_telegram_or_flet_imports() -> None:
-    tree = ast.parse(
-        _API_MAIN_PATH.read_text(encoding="utf-8"), filename=str(_API_MAIN_PATH)
-    )
+    tree = ast.parse(_API_MAIN_PATH.read_text(encoding="utf-8"), filename=str(_API_MAIN_PATH))
     modules = _imported_module_names(tree)
     forbidden = sorted(
         module
@@ -162,8 +158,7 @@ def test_production_modules_do_not_use_in_process_gateway_or_legacy_presenter() 
         if "TelegramPermissionPresenter" in names:
             presenter_offenders.append(str(path.relative_to(_ROOT)))
     assert in_process_offenders == [], (
-        "production modules reference InProcessGateway:\n"
-        + "\n".join(in_process_offenders)
+        "production modules reference InProcessGateway:\n" + "\n".join(in_process_offenders)
     )
     assert presenter_offenders == [], (
         "production modules reference TelegramPermissionPresenter:\n"

@@ -197,9 +197,7 @@ class ConversationsService:
             return False
         return self._prompt_service.is_running(conversation_id, name)
 
-    async def workdir_peers(
-        self, conversation_id: ConversationKey, name: str
-    ) -> list[str]:
+    async def workdir_peers(self, conversation_id: ConversationKey, name: str) -> list[str]:
         """Sessions with an active turn sharing ``name``'s RESOLVED workdir.
 
         The comparison belongs to the core (R-WORKDIR-01): the UI only renders
@@ -312,9 +310,7 @@ class ConversationsService:
             )
         return drafts + result
 
-    async def resolve_target(
-        self, conversation_id: ConversationKey, target: str
-    ) -> SessionInfo:
+    async def resolve_target(self, conversation_id: ConversationKey, target: str) -> SessionInfo:
         """Resolve a handle or ``ses_`` id to its bot session (R-SESS-04).
 
         A target starting with ``ses_`` is matched by ``real_id``; anything else
@@ -381,9 +377,7 @@ class ConversationsService:
             real_id = session.real_id
 
         try:
-            return await self._agent_sessions.get_messages(
-                real_id, limit=limit, before=before
-            )
+            return await self._agent_sessions.get_messages(real_id, limit=limit, before=before)
         except ConversationHistoryError:
             raise
         except Exception as exc:

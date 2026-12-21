@@ -254,8 +254,7 @@ def _prune_events(
     if removed_ids:
         placeholders = ",".join("?" for _ in removed_ids)
         cursor = conn.execute(
-            f"DELETE FROM sse_events WHERE conversation = ? "
-            f"AND event_id IN ({placeholders})",
+            f"DELETE FROM sse_events WHERE conversation = ? AND event_id IN ({placeholders})",
             (conversation, *removed_ids),
         )
         removed = int(cursor.rowcount) if cursor.rowcount >= 0 else len(removed_ids)
@@ -363,8 +362,7 @@ class StateDatabase:
             parsed = _row_to_idempotency(row)
             if parsed.expires_at <= now:
                 conn.execute(
-                    "DELETE FROM idempotency WHERE conversation = ? "
-                    "AND client_msg_id = ?",
+                    "DELETE FROM idempotency WHERE conversation = ? AND client_msg_id = ?",
                     (conversation, client_msg_id),
                 )
                 return None
@@ -410,9 +408,7 @@ class StateDatabase:
     def prune_expired_idempotency(self, now: float) -> int:
         conn = self._connect()
         try:
-            cursor = conn.execute(
-                "DELETE FROM idempotency WHERE expires_at <= ?", (now,)
-            )
+            cursor = conn.execute("DELETE FROM idempotency WHERE expires_at <= ?", (now,))
             return max(0, int(cursor.rowcount))
         finally:
             conn.close()
@@ -422,8 +418,7 @@ class StateDatabase:
         conn = self._connect()
         try:
             cursor = conn.execute(
-                "UPDATE idempotency SET status = 'error', updated_at = ? "
-                "WHERE status = 'running'",
+                "UPDATE idempotency SET status = 'error', updated_at = ? WHERE status = 'running'",
                 (now,),
             )
             return max(0, int(cursor.rowcount))
@@ -472,9 +467,7 @@ class StateDatabase:
             cursor = max(meta[0] if meta is not None else 0, int(event_id))
             evicted = meta[1] if meta is not None else 0
             _write_meta(conn, conversation, cursor, evicted, now)
-            outcome = _prune_events(
-                conn, conversation, max_events=max_events, ttl=ttl, now=now
-            )
+            outcome = _prune_events(conn, conversation, max_events=max_events, ttl=ttl, now=now)
             conn.execute("COMMIT")
         except Exception:
             with contextlib.suppress(sqlite3.Error):
@@ -517,11 +510,7 @@ class StateDatabase:
                 "SELECT MAX(event_id) FROM sse_events WHERE conversation = ?",
                 (conversation,),
             ).fetchone()
-            max_event_id = (
-                int(max_row[0])
-                if max_row is not None and max_row[0] is not None
-                else 0
-            )
+            max_event_id = int(max_row[0]) if max_row is not None and max_row[0] is not None else 0
             cursor = max(meta_cursor, max_event_id)
             cutoff = now - max(0.0, float(ttl))
             rows = conn.execute(
@@ -534,9 +523,7 @@ class StateDatabase:
         finally:
             conn.close()
         events = tuple(_row_to_event(conversation, row) for row in reversed(rows))
-        return ConversationLogState(
-            cursor=cursor, evicted_upto=floor, events=events
-        )
+        return ConversationLogState(cursor=cursor, evicted_upto=floor, events=events)
 
     def save_cursor(self, conversation: str, cursor: int, now: float) -> None:
         conn = self._connect()
@@ -563,9 +550,7 @@ class StateDatabase:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            outcome = _prune_events(
-                conn, conversation, max_events=max_events, ttl=ttl, now=now
-            )
+            outcome = _prune_events(conn, conversation, max_events=max_events, ttl=ttl, now=now)
             conn.execute("COMMIT")
         except Exception:
             with contextlib.suppress(sqlite3.Error):
@@ -581,8 +566,7 @@ class StateDatabase:
         try:
             conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
-                "SELECT conversation FROM sse_events "
-                "UNION SELECT conversation FROM sse_meta"
+                "SELECT conversation FROM sse_events UNION SELECT conversation FROM sse_meta"
             ).fetchall()
             for row in rows:
                 outcome = _prune_events(
@@ -625,14 +609,10 @@ class StateDatabase:
 
 def _migrate_columns(conn: sqlite3.Connection) -> None:
     for table, columns in _COLUMN_MIGRATIONS.items():
-        existing = {
-            str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")
-        }
+        existing = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})")}
         for name, declaration in columns:
             if name not in existing:
-                conn.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
-                )
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
 
 class SqliteStateStore:
@@ -650,9 +630,7 @@ class SqliteStateStore:
         self._max_events = max(1, int(max_events))
         self._ttl = max(0.0, float(ttl))
         self._clock: Callable[[], float] = clock or time.time
-        self._executor = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="api-state"
-        )
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="api-state")
         self._lock: asyncio.Lock | None = None
         self._lock_loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -747,15 +725,11 @@ class SqliteStateStore:
 
     async def aprune_expired(self, now: float | None = None) -> int | StateDbFailure:
         moment = self._clock() if now is None else now
-        return await self._serialized(
-            "aprune_expired", self._db.prune_expired_idempotency, moment
-        )
+        return await self._serialized("aprune_expired", self._db.prune_expired_idempotency, moment)
 
     async def sweep_orphan_running(self) -> int | StateDbFailure:
         now = self._clock()
-        return await self._serialized(
-            "sweep_orphan_running", self._db.sweep_orphan_running, now
-        )
+        return await self._serialized("sweep_orphan_running", self._db.sweep_orphan_running, now)
 
     # -- durable event log ----------------------------------------------
 
@@ -917,14 +891,8 @@ class SqliteStateStore:
             self._log_error(operation, conversation_id, exc)
             return StateDbFailure(operation)
 
-    def _log_error(
-        self, operation: str, conversation_id: str | None, exc: Exception
-    ) -> None:
-        masked = (
-            mask_conversation_key(conversation_id)
-            if conversation_id is not None
-            else None
-        )
+    def _log_error(self, operation: str, conversation_id: str | None, exc: Exception) -> None:
+        masked = mask_conversation_key(conversation_id) if conversation_id is not None else None
         logger.error(
             "state db operation failed",
             extra={

@@ -20,10 +20,7 @@ _BLOCKER = (
 )
 
 _NORMAL_SCRIPT = (
-    "import sys\n"
-    "import api\n"
-    "print('flet' in sys.modules)\n"
-    "print('telegram' in sys.modules)\n"
+    "import sys\nimport api\nprint('flet' in sys.modules)\nprint('telegram' in sys.modules)\n"
 )
 
 _BLOCKED_SCRIPT = (

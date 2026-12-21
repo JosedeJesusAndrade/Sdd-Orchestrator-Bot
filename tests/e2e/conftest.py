@@ -39,9 +39,7 @@ def e2e_capacity_path() -> Iterator[Path]:
     base = Path(runner_temp) if runner_temp else Path(tempfile.gettempdir())
     isolated_dir = base / "sdd-bot-e2e"
     isolated_dir.mkdir(parents=True, exist_ok=True)
-    capacity_path = (
-        isolated_dir / f"engine_capacity-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
-    )
+    capacity_path = isolated_dir / f"engine_capacity-{os.getpid()}-{uuid.uuid4().hex[:8]}.json"
     previous = os.environ.get("API_ENGINE_CAPACITY_PATH")
     os.environ["API_ENGINE_CAPACITY_PATH"] = str(capacity_path)
     try:
@@ -61,6 +59,5 @@ def real_engine_capacity_untouched() -> Iterator[None]:
     yield
     after = capacity_snapshot(REAL_ENGINE_CAPACITY_PATH)
     assert after == before, (
-        "tests/e2e modified the real data/engine_capacity.json "
-        f"(before={before}, after={after})"
+        f"tests/e2e modified the real data/engine_capacity.json (before={before}, after={after})"
     )

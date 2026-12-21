@@ -40,9 +40,7 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return self._session()
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return self._session() if name == "default" else None
 
     @staticmethod
@@ -65,9 +63,7 @@ class FakeStore:
         self.increments += 1
         return self.increments
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         self.increments += 1
         return self.increments
 
@@ -781,6 +777,7 @@ async def test_f8_partial_delivery_leaves_placeholder_in_error_state() -> None:
         "placeholder must not remain in the processing state"
     )
 
+
 # -- Phase 3B: HTTP/SSE container wiring -------------------------------
 
 
@@ -813,9 +810,7 @@ async def test_text_handler_submits_container_metadata_view() -> None:
         turn_view_for=lambda _chat_id: view,
     )
 
-    await handle_message(
-        make_update(FakeMessage("hola")), make_context(container)
-    )
+    await handle_message(make_update(FakeMessage("hola")), make_context(container))
 
     assert len(gateway.submits) == 1
     text, submitted_view = gateway.submits[0]
@@ -866,9 +861,7 @@ class _PipelineBot:
         self.sent: list[dict[str, Any]] = []
         self.edits: list[dict[str, Any]] = []
 
-    async def send_message(
-        self, chat_id: int, text: str, reply_markup: Any = None
-    ) -> Any:
+    async def send_message(self, chat_id: int, text: str, reply_markup: Any = None) -> Any:
         self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
         return SimpleNamespace(message_id=len(self.sent))
 
@@ -949,9 +942,7 @@ async def test_http_container_pipeline_renders_sse_and_routes_permissions() -> N
     assert sender.edits == [(111, 99, TELEGRAM_STRINGS.completed)]
     assert [call["chat_id"] for call in bot.sent] == [111]
     assert "Permiso requerido" in bot.sent[0]["text"]
-    assert "perm:per_1:once" in (
-        bot.sent[0]["reply_markup"].inline_keyboard[0][0].callback_data
-    )
+    assert "perm:per_1:once" in (bot.sent[0]["reply_markup"].inline_keyboard[0][0].callback_data)
     assert all(call["chat_id"] != 222 for call in bot.sent)
 
 
@@ -970,9 +961,7 @@ async def test_http_gateway_factory_binds_each_chat_token() -> None:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://test"
     ) as client:
-        factory = http_gateway_factory(
-            client, lambda chat_id: (lambda: f"token-{chat_id}")
-        )
+        factory = http_gateway_factory(client, lambda chat_id: lambda: f"token-{chat_id}")
         gateway_111 = factory(111)
         gateway_222 = factory(222)
         assert isinstance(gateway_111, HttpGateway)

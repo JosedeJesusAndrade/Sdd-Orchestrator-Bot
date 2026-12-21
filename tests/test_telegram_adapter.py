@@ -163,6 +163,7 @@ async def test_mdv2_failure_event_is_emitted_exactly_once(monkeypatch) -> None:
         "the fallback event must be emitted by exactly one layer"
     )
 
+
 # ── Edit failures are non-destructive (R-CLI-02) ──────────────────────
 
 
@@ -209,10 +210,7 @@ async def test_message_sender_edit_failure_keeps_bubble_and_logs() -> None:
 
     assert result is None
     assert bot.deleted == [], "a transient edit failure must never delete the bubble"
-    assert any(
-        record.__dict__.get("event") == "message_edit_failed"
-        for record in probe.records
-    )
+    assert any(record.__dict__.get("event") == "message_edit_failed" for record in probe.records)
 
 
 async def test_message_sender_edit_truncates_long_preview() -> None:
@@ -242,6 +240,5 @@ async def test_adapter_edit_failure_keeps_bubble_and_returns_none() -> None:
     assert result is None
     assert bot.deleted == []
     assert any(
-        record.__dict__.get("event") == "edit_message_text_failed"
-        for record in probe.records
+        record.__dict__.get("event") == "edit_message_text_failed" for record in probe.records
     )

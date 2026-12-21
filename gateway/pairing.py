@@ -89,16 +89,12 @@ class PairingClient:
     async def pair(self, code: str) -> ClientCredentials:
         """Exchange ``code`` and persist the resulting credentials (if a store)."""
         exchanged = await self.exchange(code)
-        credentials = ClientCredentials(
-            token=exchanged.token, client_id=exchanged.client_id
-        )
+        credentials = ClientCredentials(token=exchanged.token, client_id=exchanged.client_id)
         if self._store is not None:
             self._store.save(credentials)
         return credentials
 
-    async def _post(
-        self, path: str, *, json: Mapping[str, Any] | None = None
-    ) -> httpx.Response:
+    async def _post(self, path: str, *, json: Mapping[str, Any] | None = None) -> httpx.Response:
         try:
             response = await self._client.post(path, json=json)
         except httpx.HTTPError as exc:  # pragma: no cover - transport failure

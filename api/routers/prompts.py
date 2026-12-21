@@ -212,6 +212,7 @@ async def submit_prompt(
             await idempotency.aupdate_status(identity.cid, message_id, status)
 
         on_terminal = _update_idempotency_status
+
     def _register_session(session_id: str) -> None:
         # A draft session creates its ``ses_...`` inside the background turn;
         # register it the moment the core binds it so permissions route home.
@@ -260,9 +261,7 @@ async def submit_prompt(
         metrics.record_reconcile(_reconcile_label(result.reconcile))
     if result.busy:
         if reserved_turn_id is not None and body.client_msg_id is not None:
-            await idempotency.adelete_if_running(
-                identity.cid, body.client_msg_id, reserved_turn_id
-            )
+            await idempotency.adelete_if_running(identity.cid, body.client_msg_id, reserved_turn_id)
         # Pure rejection: the same session already has a turn
         # (``session_busy``) or the distinct-session limit is reached
         # (``concurrency_limit``). Never enqueued (R-API-08 / R-CONC-02).
@@ -290,9 +289,7 @@ async def submit_prompt(
         )
     if not result.accepted:
         if reserved_turn_id is not None and body.client_msg_id is not None:
-            await idempotency.adelete_if_running(
-                identity.cid, body.client_msg_id, reserved_turn_id
-            )
+            await idempotency.adelete_if_running(identity.cid, body.client_msg_id, reserved_turn_id)
         raise ApiError(403, "forbidden", "auth", "prompt submission was denied")
 
     # ``submit`` reconciled the session id; record it so the permission presenter

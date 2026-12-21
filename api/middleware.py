@@ -72,9 +72,7 @@ class RequestContextMiddleware:
             # Single-source the conversation key with the auth/key minter (O8) so
             # the masked log line can never drift from the real ``api:{id}``.
             conversation = (
-                str(mint_conversation_key(client_id))
-                if client_id not in {"", "-"}
-                else client_id
+                str(mint_conversation_key(client_id)) if client_id not in {"", "-"} else client_id
             )
             logger.info(
                 "HTTP request completed",

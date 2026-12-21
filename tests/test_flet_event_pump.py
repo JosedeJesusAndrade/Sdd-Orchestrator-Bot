@@ -243,6 +243,7 @@ async def test_backoff_grows_across_successive_disconnects() -> None:
     # Capped exponential backoff: 0.5 * 2**0, then 0.5 * 2**1.
     assert sleeps == [0.5, 1.0]
 
+
 async def test_initial_last_event_id_is_used_on_first_connection() -> None:
     gateway = _FakeGateway(
         [

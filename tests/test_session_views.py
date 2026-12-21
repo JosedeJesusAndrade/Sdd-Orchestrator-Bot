@@ -73,9 +73,9 @@ async def test_background_view_writes_only_to_its_own_column() -> None:
 
     assert len(registry.column_for("chat-1").controls) == 1
     assert len(registry.column_for("chat-2").controls) == 1
-    assert registry.column_for("chat-1").controls[0] is not registry.column_for(
-        "chat-2"
-    ).controls[0]
+    assert (
+        registry.column_for("chat-1").controls[0] is not registry.column_for("chat-2").controls[0]
+    )
 
 
 def test_set_conversation_mounts_only_displayed() -> None:

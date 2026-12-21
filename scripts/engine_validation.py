@@ -386,11 +386,15 @@ async def _cancel_check(
     except Exception:
         b_cancelled = tasks["B"].cancelled()
     await asyncio.gather(tasks["A"], tasks["C"], return_exceptions=True)
-    a_ok = not tasks["A"].cancelled() and tasks["A"].exception() is None and bool(
-        tasks["A"].result().stdout
+    a_ok = (
+        not tasks["A"].cancelled()
+        and tasks["A"].exception() is None
+        and bool(tasks["A"].result().stdout)
     )
-    c_ok = not tasks["C"].cancelled() and tasks["C"].exception() is None and bool(
-        tasks["C"].result().stdout
+    c_ok = (
+        not tasks["C"].cancelled()
+        and tasks["C"].exception() is None
+        and bool(tasks["C"].result().stdout)
     )
     if a_ok and c_ok and b_cancelled:
         return "passed"

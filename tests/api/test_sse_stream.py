@@ -273,6 +273,7 @@ async def test_stream_closes_subscription_on_exit() -> None:
     await agen.aclose()
     assert subscription.closed is True
 
+
 async def test_stream_filters_replay_by_session() -> None:
     sink = ConversationEventSink("api:abc")
     sink.append("turn.text", {"i": 1}, session_name="chat-1")
@@ -419,9 +420,7 @@ def test_slow_consumer_drops_only_deltas_and_keeps_text_and_terminal() -> None:
     text = sink.append("turn.text", {"text": "final"}, turn_id="t-1")
     assert subscription.queue.qsize() == 2
 
-    sink.emit_delta(
-        {"turn_id": "t-1", "seq": 1, "delta": "x", "kind": "text"}, turn_id="t-1"
-    )
+    sink.emit_delta({"turn_id": "t-1", "seq": 1, "delta": "x", "kind": "text"}, turn_id="t-1")
     assert subscription.queue.qsize() == 2
     assert subscription.needs_resync is False
 

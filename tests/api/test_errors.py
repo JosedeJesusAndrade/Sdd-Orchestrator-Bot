@@ -110,9 +110,7 @@ def test_workdir_escape_maps_to_403() -> None:
 
 def test_workdir_input_error_maps_to_400() -> None:
     _assert(
-        map_exception(
-            WorkdirFailure(kind=WorkdirFailureKind.NOT_FOUND, path=Path("/x"))
-        ),
+        map_exception(WorkdirFailure(kind=WorkdirFailureKind.NOT_FOUND, path=Path("/x"))),
         400,
         "workdir_error",
         "workdir",

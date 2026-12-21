@@ -24,9 +24,7 @@ from gateway.errors import (
     from_http,
 )
 
-_CLIENT_SYMBOLS = frozenset(
-    {"Event", "GatewayClient", "ProgressHandle", "TurnStrings", "TurnView"}
-)
+_CLIENT_SYMBOLS = frozenset({"Event", "GatewayClient", "ProgressHandle", "TurnStrings", "TurnView"})
 
 __all__ = [
     "Event",

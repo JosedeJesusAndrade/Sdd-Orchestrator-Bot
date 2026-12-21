@@ -39,9 +39,7 @@ class _SpyPromptService:
         self.submit_calls.append({"text": text, "cid": cid, "session": session_name})
         return SubmissionResult(accepted=True)
 
-    async def reconcile(
-        self, cid: ConversationKey, session_name: str
-    ) -> ReconcileResult:
+    async def reconcile(self, cid: ConversationKey, session_name: str) -> ReconcileResult:
         return ReconcileResult()
 
 
@@ -136,9 +134,7 @@ class _FakeWorkdirService:
 
 class _FakeEffectiveWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 # ── F1: POST /v1/prompts rejects empty / whitespace-only text ───────────────
@@ -147,9 +143,7 @@ class _FakeEffectiveWorkdir:
 @pytest.mark.parametrize("text", ["", "   ", "\t\n "])
 def test_blank_prompt_is_422_and_submit_not_called(text: str, tmp_path: Path) -> None:
     service = _SpyPromptService()
-    client, _store, token, _cid = build_client(
-        fake_core(prompt_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(prompt_service=service), tmp_path)
     with client:
         response = client.post("/v1/prompts", json={"text": text}, headers=auth(token))
     assert response.status_code == 422
@@ -160,13 +154,9 @@ def test_blank_prompt_is_422_and_submit_not_called(text: str, tmp_path: Path) ->
 
 def test_prompt_text_is_stripped_before_submit(tmp_path: Path) -> None:
     service = _SpyPromptService()
-    client, _store, token, _cid = build_client(
-        fake_core(prompt_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(prompt_service=service), tmp_path)
     with client:
-        response = client.post(
-            "/v1/prompts", json={"text": "  hello  "}, headers=auth(token)
-        )
+        response = client.post("/v1/prompts", json={"text": "  hello  "}, headers=auth(token))
     assert response.status_code == 202
     assert service.submit_calls[0]["text"] == "hello"
 
@@ -175,13 +165,9 @@ def test_prompt_text_is_stripped_before_submit(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("name", ["", "bad name", "a/b", "..", "a" * 31])
-def test_invalid_session_name_is_422_and_not_persisted(
-    name: str, tmp_path: Path
-) -> None:
+def test_invalid_session_name_is_422_and_not_persisted(name: str, tmp_path: Path) -> None:
     service = _SpySessionService()
-    client, _store, token, _cid = build_client(
-        fake_core(session_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(session_service=service), tmp_path)
     with client:
         response = client.post("/v1/sessions", json={"name": name}, headers=auth(token))
     assert response.status_code == 422
@@ -191,13 +177,9 @@ def test_invalid_session_name_is_422_and_not_persisted(
 
 def test_valid_session_name_creates_exactly_once(tmp_path: Path) -> None:
     service = _SpySessionService()
-    client, _store, token, _cid = build_client(
-        fake_core(session_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(session_service=service), tmp_path)
     with client:
-        response = client.post(
-            "/v1/sessions", json={"name": "chat-3"}, headers=auth(token)
-        )
+        response = client.post("/v1/sessions", json={"name": "chat-3"}, headers=auth(token))
     assert response.status_code == 201
     assert service.create_calls == ["chat-3"]
 
@@ -208,13 +190,9 @@ def test_valid_session_name_creates_exactly_once(tmp_path: Path) -> None:
 def test_messages_unknown_handle_is_404_via_service(tmp_path: Path) -> None:
     """Handle-vs-``ses_`` resolution lives in the service, which returns 404."""
     service = _SpyConversationsService()
-    client, _store, token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
-        response = client.get(
-            "/v1/conversations/NOT_A_SES_ID/messages", headers=auth(token)
-        )
+        response = client.get("/v1/conversations/NOT_A_SES_ID/messages", headers=auth(token))
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
     assert service.messages_calls == ["NOT_A_SES_ID"]
@@ -222,22 +200,16 @@ def test_messages_unknown_handle_is_404_via_service(tmp_path: Path) -> None:
 
 def test_open_unknown_handle_is_404_via_service(tmp_path: Path) -> None:
     service = _SpyConversationsService()
-    client, _store, token, _cid = build_client(
-        fake_core(conversations_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(conversations_service=service), tmp_path)
     with client:
-        response = client.post(
-            "/v1/conversations/NOT_A_SES_ID/open", headers=auth(token)
-        )
+        response = client.post("/v1/conversations/NOT_A_SES_ID/open", headers=auth(token))
     assert response.status_code == 404
     assert service.open_calls == ["NOT_A_SES_ID"]
 
 
 def test_adopt_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> None:
     service = _SpySessionService()
-    client, _store, token, _cid = build_client(
-        fake_core(session_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(session_service=service), tmp_path)
     with client:
         response = client.post(
             "/v1/sessions/adopt",
@@ -250,9 +222,7 @@ def test_adopt_invalid_real_id_is_404_and_service_not_called(tmp_path: Path) -> 
 
 def test_adopt_invalid_name_is_422_and_service_not_called(tmp_path: Path) -> None:
     service = _SpySessionService()
-    client, _store, token, _cid = build_client(
-        fake_core(session_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(session_service=service), tmp_path)
     with client:
         response = client.post(
             "/v1/sessions/adopt",
@@ -268,13 +238,9 @@ def test_adopt_invalid_name_is_422_and_service_not_called(tmp_path: Path) -> Non
 
 def test_unknown_settings_key_is_422_and_set_not_called(tmp_path: Path) -> None:
     service = _SpySettingsService()
-    client, _store, token, _cid = build_client(
-        fake_core(settings_service=service), tmp_path
-    )
+    client, _store, token, _cid = build_client(fake_core(settings_service=service), tmp_path)
     with client:
-        response = client.put(
-            "/v1/settings/nonsense", json={"value": "x"}, headers=auth(token)
-        )
+        response = client.put("/v1/settings/nonsense", json={"value": "x"}, headers=auth(token))
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_value"
     assert response.json()["error"]["kind"] == "settings"

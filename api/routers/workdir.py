@@ -65,9 +65,7 @@ def _clean_path(path: str | None) -> str | None:
     return cleaned or None
 
 
-async def _resolve_target(
-    core: CoreStack, cid: ConversationKey, path: str | None
-) -> str:
+async def _resolve_target(core: CoreStack, cid: ConversationKey, path: str | None) -> str:
     """Resolve the effective target path once (O6), preserving F7 defaults.
 
     A supplied path wins; otherwise the effective workdir is the default,

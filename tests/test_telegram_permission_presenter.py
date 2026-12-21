@@ -99,14 +99,10 @@ def test_keyboard_has_the_three_callback_payloads() -> None:
             RESULT_TURN_ENDED,
         ),
         (
-            PermissionDecision(
-                reply="reject", message="expired", timed_out=True, cancelled=True
-            ),
+            PermissionDecision(reply="reject", message="expired", timed_out=True, cancelled=True),
             RESULT_TIMED_OUT,
         ),
     ],
 )
-def test_result_text_maps_every_outcome(
-    decision: PermissionDecision, expected: str
-) -> None:
+def test_result_text_maps_every_outcome(decision: PermissionDecision, expected: str) -> None:
     assert result_text(decision) == expected

@@ -258,7 +258,9 @@ async def test_prepare_client_still_raises_transport_error_with_storage(
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no api", request=request)
 
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://api.example.com")
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), base_url="https://api.example.com"
+    )
     with pytest.raises(GatewayTransportError):
         await prepare_client(
             base_url="https://api.example.com",

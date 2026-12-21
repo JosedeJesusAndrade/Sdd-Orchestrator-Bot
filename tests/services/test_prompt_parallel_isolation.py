@@ -161,9 +161,7 @@ async def _wait_for(predicate: Callable[[], bool], *, timeout: float = 2.0) -> N
 
 async def test_cancel_b_leaves_a_running() -> None:
     cid = conv(1)
-    store = _Store(
-        {"chat-1": _session("chat-1", "ses_a"), "chat-2": _session("chat-2", "ses_b")}
-    )
+    store = _Store({"chat-1": _session("chat-1", "ses_a"), "chat-2": _session("chat-2", "ses_b")})
     factory = _BlockingFactory()
     service = PromptService(
         store,  # type: ignore[arg-type]
@@ -181,10 +179,12 @@ async def test_cancel_b_leaves_a_running() -> None:
     task_a = service._running[key_a]
     task_b = service._running[key_b]
     await _wait_for(
-        lambda: key_a in service._backends
-        and key_b in service._backends
-        and cast(_BlockingBackend, service._backends[key_a]).started.is_set()
-        and cast(_BlockingBackend, service._backends[key_b]).started.is_set()
+        lambda: (
+            key_a in service._backends
+            and key_b in service._backends
+            and cast(_BlockingBackend, service._backends[key_a]).started.is_set()
+            and cast(_BlockingBackend, service._backends[key_b]).started.is_set()
+        )
     )
     backend_a = cast(_BlockingBackend, service._backends[key_a])
     backend_b = cast(_BlockingBackend, service._backends[key_b])
@@ -207,9 +207,7 @@ async def test_cancel_b_leaves_a_running() -> None:
 
 async def test_reconcile_a_does_not_touch_b() -> None:
     cid = conv(1)
-    store = _Store(
-        {"chat-1": _session("chat-1", "ses_a"), "chat-2": _session("chat-2", "ses_b")}
-    )
+    store = _Store({"chat-1": _session("chat-1", "ses_a"), "chat-2": _session("chat-2", "ses_b")})
     factory = _BlockingFactory()
     client = _ServerClient({"ses_a": "busy"})
     service = PromptService(
@@ -227,8 +225,10 @@ async def test_reconcile_a_does_not_touch_b() -> None:
     key_b = SessionTurnKey(cid, "chat-2")
     task_b = service._running[key_b]
     await _wait_for(
-        lambda: key_b in service._backends
-        and cast(_BlockingBackend, service._backends[key_b]).started.is_set()
+        lambda: (
+            key_b in service._backends
+            and cast(_BlockingBackend, service._backends[key_b]).started.is_set()
+        )
     )
     backend_b = cast(_BlockingBackend, service._backends[key_b])
 

@@ -33,13 +33,9 @@ pytestmark = pytest.mark.static
 _ROOT = Path(__file__).resolve().parent.parent
 _TESTS_DIR = Path(__file__).resolve().parent
 
-_HELPER_NAMES = frozenset(
-    {"run_python", "probe_import", "probe_import_batch", "run_script_batch"}
-)
+_HELPER_NAMES = frozenset({"run_python", "probe_import", "probe_import_batch", "run_script_batch"})
 _SUBPROCESS_METHODS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
-_ASYNC_SUBPROCESS_FUNCS = frozenset(
-    {"create_subprocess_exec", "create_subprocess_shell"}
-)
+_ASYNC_SUBPROCESS_FUNCS = frozenset({"create_subprocess_exec", "create_subprocess_shell"})
 
 
 @dataclass(frozen=True)
@@ -203,11 +199,7 @@ def _analyze_test_file(path: Path) -> list[_TestEntry]:
             if class_name
             else f"{relative}::{function.name}"
         )
-        explicit = (
-            list(module_categories)
-            + list(inherited)
-            + _decorator_categories(function)
-        )
+        explicit = list(module_categories) + list(inherited) + _decorator_categories(function)
         effective: str | None
         if len(explicit) == 1:
             effective = explicit[0]
@@ -271,9 +263,7 @@ def _category_problems(
     for item in items:
         categories = _category_names(item)
         if len(categories) != 1:
-            problems.append(
-                f"{item.nodeid}: expected exactly 1 category marker, got {categories}"
-            )
+            problems.append(f"{item.nodeid}: expected exactly 1 category marker, got {categories}")
     return problems
 
 
@@ -336,16 +326,11 @@ def test_fresh_interpreter_usage_requires_architecture_or_e2e(
                     )
             break
     assert checked > 0, "structural fresh-interpreter scan matched no tests"
-    assert not problems, "Fresh-interpreter consistency rule violated:\n" + "\n".join(
-        problems
-    )
+    assert not problems, "Fresh-interpreter consistency rule violated:\n" + "\n".join(problems)
 
 
 def test_category_rule_flags_double_marker_negative_injection() -> None:
-    tree = ast.parse(
-        "import pytest\n"
-        "pytestmark = [pytest.mark.unit, pytest.mark.component]\n"
-    )
+    tree = ast.parse("import pytest\npytestmark = [pytest.mark.unit, pytest.mark.component]\n")
     detected = _module_categories(tree)
     assert detected == ["unit", "component"]
     entry = _TestEntry(
@@ -362,11 +347,7 @@ def test_category_rule_flags_double_marker_negative_injection() -> None:
 
 
 def test_fresh_interpreter_rule_flags_unit_subprocess_negative_injection() -> None:
-    source = (
-        "import subprocess\n"
-        "def test_bad():\n"
-        "    subprocess.run(['echo'])\n"
-    )
+    source = "import subprocess\ndef test_bad():\n    subprocess.run(['echo'])\n"
     signal = _direct_signal(ast.parse(source), {})
     assert signal == "subprocess.run"
     entry = _TestEntry(
@@ -385,9 +366,7 @@ def test_fresh_interpreter_rule_flags_unit_subprocess_negative_injection() -> No
 
 def test_band_checks_and_hard_gate(request: pytest.FixtureRequest) -> None:
     own_categories = _category_names(request.node)
-    assert own_categories == ["static"], (
-        f"guard must be classified static, got {own_categories}"
-    )
+    assert own_categories == ["static"], f"guard must be classified static, got {own_categories}"
 
     snapshot = {name: int(SNAPSHOT_COUNTS.get(name, 0)) for name in CATEGORY_MARKERS}
     collected = request.config.stash.get(PYRAMID_COUNTS_KEY, None)

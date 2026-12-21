@@ -279,10 +279,9 @@ def build_prompt_stack(
         # never promise parallelism the engine cannot sustain. A missing file
         # (or a harness SKIP, which writes nothing) leaves the limit untouched.
         raw_capacity_path = (
-            API_ENGINE_CAPACITY_PATH
-            if engine_capacity_path is None
-            else engine_capacity_path
+            API_ENGINE_CAPACITY_PATH if engine_capacity_path is None else engine_capacity_path
         )
+
         # R-PORT-03: hide the capacity-file read behind a SYNC callable. The
         # loader is an injectable seam; ``engine_capacity`` stays unchanged.
         def load_capacity() -> EngineCapacity | None:

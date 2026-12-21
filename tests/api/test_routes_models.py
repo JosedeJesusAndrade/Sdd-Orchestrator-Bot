@@ -79,9 +79,7 @@ def test_select_model_resolves_alias_and_persists(tmp_path: Path) -> None:
     store = FakeStore()
     client, _store, token, _cid = build_client(_core(_snapshot(), store), tmp_path)
     with client:
-        response = client.put(
-            "/v1/models/current", json={"model": "flash"}, headers=auth(token)
-        )
+        response = client.put("/v1/models/current", json={"model": "flash"}, headers=auth(token))
     assert response.status_code == 200
     assert response.json() == {"model": "deepseek/deepseek-flash"}
     assert store.settings["model"] == "deepseek/deepseek-flash"

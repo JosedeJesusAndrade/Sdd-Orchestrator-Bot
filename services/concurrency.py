@@ -77,11 +77,7 @@ class PerClientCapPolicy:
         reason = self._inner.evaluate(active_keys, target)
         if reason is not None:
             return reason
-        same_client = sum(
-            1
-            for key in active_keys
-            if key.conversation_id == target.conversation_id
-        )
+        same_client = sum(1 for key in active_keys if key.conversation_id == target.conversation_id)
         if same_client >= self._cap:
             return "concurrency_limit"
         return None

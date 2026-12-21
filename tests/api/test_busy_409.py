@@ -86,9 +86,7 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return _SESSIONS.get(name)
 
     async def get_chat_setting(
@@ -99,14 +97,10 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 0
 
-    async def update_session_id(
-        self, conversation_id: ConversationKey, real_id: str
-    ) -> None:
+    async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         return None
 
     async def update_session_id_for(
@@ -184,17 +178,13 @@ async def test_genuine_busy_returns_409_without_enqueuing(tmp_path: Path) -> Non
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        first = await client.post(
-            "/v1/prompts", json={"text": "first"}, headers=auth(token)
-        )
+        first = await client.post("/v1/prompts", json={"text": "first"}, headers=auth(token))
         assert first.status_code == 202
 
         await _spin_until(lambda: backend.started.is_set())
         assert service.is_local_running(cid, "chat-1") is True
 
-        second = await client.post(
-            "/v1/prompts", json={"text": "second"}, headers=auth(token)
-        )
+        second = await client.post("/v1/prompts", json={"text": "second"}, headers=auth(token))
         assert second.status_code == 409
         assert second.json()["error"]["code"] == "busy"
         assert second.json()["error"]["reason"] == "session_busy"
@@ -236,6 +226,7 @@ async def test_busy_with_new_client_msg_id_is_409_and_creates_no_turn(
 
         backend.release.set()
         await _spin_until(lambda: not service.is_local_running(cid, "chat-1"))
+
 
 async def test_second_prompt_same_session_returns_409(tmp_path: Path) -> None:
     app, service, backend, token, cid = _build(tmp_path)
@@ -289,8 +280,10 @@ async def test_second_prompt_different_session_accepted_with_capacity(
 
         backend.release.set()
         await _spin_until(
-            lambda: not service.is_local_running(cid, "chat-1")
-            and not service.is_local_running(cid, "chat-2")
+            lambda: (
+                not service.is_local_running(cid, "chat-1")
+                and not service.is_local_running(cid, "chat-2")
+            )
         )
 
 
@@ -354,8 +347,7 @@ async def test_default_limit_three_admits_three_and_rejects_fourth(
         await _spin_until(lambda: backend.calls == 3)
         await _spin_until(
             lambda: all(
-                service.is_local_running(cid, name)
-                for name in ("chat-1", "chat-2", "chat-3")
+                service.is_local_running(cid, name) for name in ("chat-1", "chat-2", "chat-3")
             )
         )
 
@@ -385,8 +377,7 @@ async def test_default_limit_three_admits_three_and_rejects_fourth(
         backend.release.set()
         await _spin_until(
             lambda: all(
-                not service.is_local_running(cid, name)
-                for name in ("chat-1", "chat-2", "chat-3")
+                not service.is_local_running(cid, name) for name in ("chat-1", "chat-2", "chat-3")
             )
         )
         events = app.state.broker.sink_for(str(cid)).replay(0).events

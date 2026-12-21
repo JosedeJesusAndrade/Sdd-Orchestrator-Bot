@@ -24,9 +24,7 @@ _HARNESS_SCRIPT = PROJECT_ROOT / "scripts" / "engine_validation.py"
 _EXIT_CODES = {0, 1, 2}
 
 
-def _run_harness(
-    capacity_path: Path, workdir: Path, *, gate: bool
-) -> CompletedProcess[str]:
+def _run_harness(capacity_path: Path, workdir: Path, *, gate: bool) -> CompletedProcess[str]:
     env: dict[str, str | None] = {
         "API_ENGINE_CAPACITY_PATH": str(capacity_path),
         "OPENCODE_WORKDIR": str(workdir),
@@ -34,16 +32,11 @@ def _run_harness(
         "OPENCODE_SERVER_PASSWORD": None,
     }
     env["RUN_ENGINE_HARNESS"] = "1" if gate else None
-    runner = (
-        "import runpy\n"
-        f"runpy.run_path({str(_HARNESS_SCRIPT)!r}, run_name='__main__')\n"
-    )
+    runner = f"import runpy\nrunpy.run_path({str(_HARNESS_SCRIPT)!r}, run_name='__main__')\n"
     return run_python(runner, env=env)
 
 
-def test_harness_exit_codes_and_capacity_isolation(
-    tmp_path: Path, e2e_capacity_path: Path
-) -> None:
+def test_harness_exit_codes_and_capacity_isolation(tmp_path: Path, e2e_capacity_path: Path) -> None:
     assert e2e_capacity_path != REAL_ENGINE_CAPACITY_PATH
     real_before = capacity_snapshot(REAL_ENGINE_CAPACITY_PATH)
     capacity_path = tmp_path / "engine_capacity.json"

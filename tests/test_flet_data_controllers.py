@@ -359,9 +359,7 @@ async def test_select_activates_without_relisting() -> None:
 
 
 async def test_select_patches_the_adopted_name_locally() -> None:
-    conversations = FakeConversations(
-        [_summary("ses_b", "Beta", name=None)], open_result="default"
-    )
+    conversations = FakeConversations([_summary("ses_b", "Beta", name=None)], open_result="default")
     controller = _controller(conversations)
     await controller.load()
 
@@ -452,9 +450,7 @@ async def test_rename_failure_publishes_a_typed_error() -> None:
 
 
 async def test_load_overlays_the_stored_title_over_opencode() -> None:
-    conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", name="chat-2")]
-    )
+    conversations = FakeConversations([_summary("ses_a", "Título de OpenCode", name="chat-2")])
     state = FakeSessionState(stored=[_session("ses_a", name="chat-2", title="Mi proyecto")])
     controller = _controller(conversations, state=state)
 
@@ -465,9 +461,7 @@ async def test_load_overlays_the_stored_title_over_opencode() -> None:
 
 
 async def test_load_keeps_the_opencode_title_when_stored_equals_name() -> None:
-    conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", name="chat-1")]
-    )
+    conversations = FakeConversations([_summary("ses_a", "Título de OpenCode", name="chat-1")])
     state = FakeSessionState(stored=[_session("ses_a", name="chat-1", title="chat-1")])
     controller = _controller(conversations, state=state)
 
@@ -488,9 +482,7 @@ async def test_load_does_not_overlay_orphans() -> None:
 
 async def test_rename_is_visible_after_reload() -> None:
     # The CRITICAL proof: OpenCode's title never changes; only the store does.
-    conversations = FakeConversations(
-        [_summary("ses_a", "Título de OpenCode", name="chat-2")]
-    )
+    conversations = FakeConversations([_summary("ses_a", "Título de OpenCode", name="chat-2")])
     state = FakeSessionState(stored=[_session("ses_a", name="chat-2", title="chat-2")])
     writer = FakeSessionWriter()
     writer.rename_result = _session("ses_a", name="chat-2", title="Renombrado")

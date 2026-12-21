@@ -63,9 +63,7 @@ class _FakeSender:
         del chat_id, text
         return [SimpleNamespace(message_id=1)]
 
-    async def edit_message(
-        self, chat_id: int, message_id: int, text: str
-    ) -> Any:
+    async def edit_message(self, chat_id: int, message_id: int, text: str) -> Any:
         del chat_id, text
         return SimpleNamespace(message_id=message_id)
 
@@ -95,9 +93,7 @@ async def test_wait_for_api_returns_on_first_healthy_response() -> None:
 async def test_wait_for_api_retries_with_backoff_until_api_recovers(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    client = _FakeClient(
-        [RuntimeError("connection refused"), _Response(503), _Response(200)]
-    )
+    client = _FakeClient([RuntimeError("connection refused"), _Response(503), _Response(200)])
     clock = _FakeClock()
 
     with caplog.at_level(logging.INFO, logger="opencode_bot.bot"):
@@ -120,9 +116,7 @@ async def test_wait_for_api_retries_with_backoff_until_api_recovers(
 async def test_wait_for_api_fails_fast_after_bounded_attempts(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    client = _FakeClient(
-        [RuntimeError("down"), _Response(503), _Response(503)]
-    )
+    client = _FakeClient([RuntimeError("down"), _Response(503), _Response(503)])
     clock = _FakeClock()
 
     with (

@@ -76,9 +76,7 @@ class FakeConversations:
         limit: int = 50,
         before: int | None = None,
     ) -> list[Message]:
-        self.messages_calls.append(
-            {"cid": cid, "target": target, "limit": limit, "before": before}
-        )
+        self.messages_calls.append({"cid": cid, "target": target, "limit": limit, "before": before})
         if target == "unknown":
             from services.session_store import SessionNotFoundError
 
@@ -112,9 +110,7 @@ class FakeSessionService:
     async def new_chat(self, cid: ConversationKey) -> SessionInfo:
         return _session("chat-2", real_id=self._new_chat_real_id)
 
-    async def rename(
-        self, cid: ConversationKey, real_id: str, title: str
-    ) -> SessionInfo | None:
+    async def rename(self, cid: ConversationKey, real_id: str, title: str) -> SessionInfo | None:
         self.rename_calls.append((cid, real_id, title))
         return self._rename_result
 
@@ -132,9 +128,7 @@ class FakeSessionStore:
 
 class FakeWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 class FakePromptService:
@@ -209,9 +203,7 @@ def test_messages_delegate_and_serialize_iso_timestamp(tmp_path: Path) -> None:
 
 
 def test_messages_history_failure_is_503_never_empty(tmp_path: Path) -> None:
-    conversations = FakeConversations(
-        messages_error=ConversationHistoryError("db down")
-    )
+    conversations = FakeConversations(messages_error=ConversationHistoryError("db down"))
     client, _store, token, _cid = build_client(_core(conversations), tmp_path)
     with client:
         response = client.get("/v1/conversations/ses_a/messages", headers=auth(token))
@@ -225,9 +217,7 @@ def test_messages_unexpected_error_is_500_not_503(tmp_path: Path) -> None:
     conversations = FakeConversations(messages_error=RuntimeError("boom"))
     client, _store, token, _cid = build_client(_core(conversations), tmp_path)
     with TestClient(client.app, raise_server_exceptions=False) as tolerant:
-        response = tolerant.get(
-            "/v1/conversations/ses_a/messages", headers=auth(token)
-        )
+        response = tolerant.get("/v1/conversations/ses_a/messages", headers=auth(token))
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "internal_error"
 
@@ -271,6 +261,7 @@ def test_rename_unbound_returns_null(tmp_path: Path) -> None:
         )
     assert response.status_code == 200
     assert response.json() is None
+
 
 def test_messages_by_handle_delegates_with_target(tmp_path: Path) -> None:
     conversations = FakeConversations()

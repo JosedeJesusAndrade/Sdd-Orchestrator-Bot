@@ -241,9 +241,7 @@ class _RecordingStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return self.active
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         if self.active is not None and self.active.name == name:
             return self.active
         return None
@@ -257,9 +255,7 @@ class _RecordingStore:
         self.increments += 1
         return self.increments
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         self.increments += 1
         return self.increments
 
@@ -461,9 +457,7 @@ async def test_created_session_id_binds_view_and_logs_delivered_session(
 ) -> None:
     """A draft turn binds its new ``ses_...`` to the view and delivery logs."""
     store = _RecordingStore(_session(real_id=None))
-    backend = _SinkRecordingBackend(
-        [AIBackendResult(stdout="Hola\n", session_id=SID)]
-    )
+    backend = _SinkRecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])
     service = PromptService(session_store=store, provider_factory=_Factory(backend))
     view = _BindingView()
     ctx = await service._capture_turn_context(conv(1), "")
@@ -473,9 +467,7 @@ async def test_created_session_id_binds_view_and_logs_delivered_session(
 
     assert view.bound == [SID]
     assert view.session_id == SID
-    by_event = {
-        getattr(record, "event", ""): record for record in caplog.records
-    }
+    by_event = {getattr(record, "event", ""): record for record in caplog.records}
     assert getattr(by_event["session_id_captured"], "session_id", None) == SID
     assert getattr(by_event["opencode_response_delivered"], "session_id", None) == SID
 

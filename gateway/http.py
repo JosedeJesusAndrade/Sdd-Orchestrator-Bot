@@ -214,9 +214,7 @@ class HttpGateway:
         _raise_for(response)
         return response
 
-    async def _get_json(
-        self, path: str, *, params: Mapping[str, object] | None = None
-    ) -> Any:
+    async def _get_json(self, path: str, *, params: Mapping[str, object] | None = None) -> Any:
         response = await self._request("GET", path, params=params)
         return response.json()
 
@@ -255,9 +253,7 @@ class HttpGateway:
         )
         return dto.OpenConversationResponse.model_validate(response.json())
 
-    async def rename_conversation(
-        self, real_id: str, title: str
-    ) -> dto.SessionInfoOut | None:
+    async def rename_conversation(self, real_id: str, title: str) -> dto.SessionInfoOut | None:
         response = await self._request(
             "PATCH", f"/v1/conversations/{real_id}", json={"title": title}
         )
@@ -336,9 +332,7 @@ class HttpGateway:
         return dto.PromptSubmitResponse.model_validate(response.json())
 
     async def cancel(self, session: str | None = None) -> dto.PromptCancelResponse:
-        response = await self._request(
-            "POST", "/v1/prompts/cancel", json={"session": session}
-        )
+        response = await self._request("POST", "/v1/prompts/cancel", json={"session": session})
         return dto.PromptCancelResponse.model_validate(response.json())
 
     async def state(self, session: str | None = None) -> dto.PromptStateResponse:
@@ -346,9 +340,7 @@ class HttpGateway:
         return dto.PromptStateResponse.model_validate(payload)
 
     async def reconcile(self, session: str | None = None) -> dto.ReconcileResultOut:
-        response = await self._request(
-            "POST", "/v1/prompts/reconcile", json={"session": session}
-        )
+        response = await self._request("POST", "/v1/prompts/reconcile", json={"session": session})
         return dto.ReconcileResultOut.model_validate(response.json())
 
     # -- EventsCapability (SSE) -------------------------------------------
@@ -396,9 +388,7 @@ class HttpGateway:
         listing = dto.PermissionListResponse.model_validate(payload)
         return list(listing.requests)
 
-    async def reply_permission(
-        self, request_id: str, reply: Reply
-    ) -> dto.PermissionReplyResponse:
+    async def reply_permission(self, request_id: str, reply: Reply) -> dto.PermissionReplyResponse:
         response = await self._request(
             "POST", f"/v1/permissions/{request_id}/reply", json={"reply": reply}
         )
@@ -411,9 +401,7 @@ class HttpGateway:
         return dto.ModelCatalogSnapshotOut.model_validate(payload)
 
     async def select_model(self, model: str) -> dto.ModelCurrentResponse:
-        response = await self._request(
-            "PUT", "/v1/models/current", json={"model": model}
-        )
+        response = await self._request("PUT", "/v1/models/current", json={"model": model})
         return dto.ModelCurrentResponse.model_validate(response.json())
 
     # -- SettingsCapability ------------------------------------------------
@@ -423,9 +411,7 @@ class HttpGateway:
         return dto.ChatSettingsOut.model_validate(payload)
 
     async def set_setting(self, key: str, value: Any) -> dto.SettingUpdateResponse:
-        response = await self._request(
-            "PUT", f"/v1/settings/{key}", json={"value": value}
-        )
+        response = await self._request("PUT", f"/v1/settings/{key}", json={"value": value})
         return dto.SettingUpdateResponse.model_validate(response.json())
 
     # -- WorkdirCapability -------------------------------------------------
@@ -443,9 +429,7 @@ class HttpGateway:
         return list(dto.AncestorsResponse.model_validate(payload).ancestors)
 
     async def select_workdir(self, path: str) -> dto.DirectoryEntryOut:
-        response = await self._request(
-            "POST", "/v1/workdir/select", json={"path": path}
-        )
+        response = await self._request("POST", "/v1/workdir/select", json={"path": path})
         return dto.DirectoryEntryOut.model_validate(response.json())
 
     async def create_workdir(self, parent: str, name: str) -> dto.DirectoryEntryOut:
@@ -465,9 +449,7 @@ class HttpGateway:
         return dto.DirectoryEntryOut.model_validate(response.json())
 
     async def workdir_peers(self, session: str) -> dto.WorkdirPeersResponse:
-        payload = await self._get_json(
-            "/v1/workdir/peers", params={"session": session}
-        )
+        payload = await self._get_json("/v1/workdir/peers", params={"session": session})
         return dto.WorkdirPeersResponse.model_validate(payload)
 
     # -- StatusCapability --------------------------------------------------
@@ -479,18 +461,14 @@ class HttpGateway:
     # -- IdentityCapability ------------------------------------------------
 
     async def pair(self, code: str) -> dto.PairingExchangeResponse:
-        response = await self._request(
-            "POST", "/v1/pairing/exchange", json={"code": code}
-        )
+        response = await self._request("POST", "/v1/pairing/exchange", json={"code": code})
         return dto.PairingExchangeResponse.model_validate(response.json())
 
     async def migrate_identity(self, source: str = "flet:local") -> None:
         await self._request("POST", "/v1/identity/migrate", json={"source": source})
 
     async def revoke(self, client_id: str) -> dto.RevokeResponse:
-        response = await self._request(
-            "POST", "/v1/pairing/revoke", json={"client_id": client_id}
-        )
+        response = await self._request("POST", "/v1/pairing/revoke", json={"client_id": client_id})
         return dto.RevokeResponse.model_validate(response.json())
 
     # -- TelegramExtras (core-backed extras via /v1) ----------------------
@@ -498,9 +476,7 @@ class HttpGateway:
     def _unsupported(self, name: str) -> GatewayUnsupportedError:
         return GatewayUnsupportedError(name, code="unsupported", kind="capability")
 
-    async def transcribe(
-        self, audio: bytes, filename: str = "audio.ogg"
-    ) -> str | None:
+    async def transcribe(self, audio: bytes, filename: str = "audio.ogg") -> str | None:
         response = await self._request(
             "POST",
             "/v1/transcriptions",
@@ -544,18 +520,14 @@ class HttpGateway:
         except Exception:
             connected = False
             bot_user = "?"
-        return snapshot.model_copy(
-            update={"connected": connected, "bot_user": bot_user}
-        )
+        return snapshot.model_copy(update={"connected": connected, "bot_user": bot_user})
 
     async def wdir_list(self) -> dto.ProjectsSnapshotOut:
         payload = await self._get_json("/v1/workdir/projects")
         return dto.ProjectsSnapshotOut.model_validate(payload)
 
     async def wdir_switch(self, query: str) -> dto.ResolveResultOut:
-        response = await self._request(
-            "POST", "/v1/workdir/projects/switch", json={"query": query}
-        )
+        response = await self._request("POST", "/v1/workdir/projects/switch", json={"query": query})
         return dto.ResolveResultOut.model_validate(response.json())
 
 

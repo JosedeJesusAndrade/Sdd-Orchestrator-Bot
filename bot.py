@@ -173,9 +173,7 @@ async def wait_for_api(
             "error_type": type(last_error).__name__ if last_error else "unknown",
         },
     )
-    raise ApiUnavailableError(
-        f"API unavailable at {API_BASE_URL} after {attempts} attempts"
-    )
+    raise ApiUnavailableError(f"API unavailable at {API_BASE_URL} after {attempts} attempts")
 
 
 def build_bot_runtime(

@@ -92,9 +92,7 @@ class ChatTokenStore:
             for chat_id, credentials in sorted(tokens.items())
         }
         tmp_path = self._path.with_name(f"{self._path.name}.tmp")
-        tmp_path.write_text(
-            json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
-        )
+        tmp_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
         self._harden(tmp_path)
         os.replace(tmp_path, self._path)
 

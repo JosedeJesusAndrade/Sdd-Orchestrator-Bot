@@ -164,9 +164,7 @@ async def test_double_write_is_noop(tmp_path: Path, caplog: pytest.LogCaptureFix
 
     chat_1 = await store.get_session(cid, "chat-1")
     assert chat_1 is not None and chat_1.real_id == SID
-    captured = [
-        r for r in caplog.records if getattr(r, "event", "") == "session_id_captured"
-    ]
+    captured = [r for r in caplog.records if getattr(r, "event", "") == "session_id_captured"]
     assert len(captured) == 1
 
 

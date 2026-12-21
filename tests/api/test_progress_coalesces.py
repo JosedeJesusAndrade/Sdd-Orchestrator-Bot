@@ -101,4 +101,3 @@ def test_an_active_turn_keeps_its_progress() -> None:
     assert sink.progress_for("A") is None
     assert sink.progress_for("B") is not None
     assert set(sink.progress_seen()) == {"B"}
-

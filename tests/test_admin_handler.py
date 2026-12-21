@@ -80,9 +80,7 @@ def _container(
     store: FakeStore,
     sender: FakeSender,
 ) -> Any:
-    return gateway_container(
-        SimpleNamespace(session_service=service), message_sender=sender
-    )
+    return gateway_container(SimpleNamespace(session_service=service), message_sender=sender)
 
 
 async def test_session_preview_renders_from_container_services() -> None:

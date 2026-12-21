@@ -21,10 +21,7 @@ def _write(directory: Path, source: str) -> Path:
 def test_import_scan_contract(tmp_path: Path) -> None:
     path = _write(
         tmp_path / "plain",
-        "import os\n"
-        "import a.b.c\n"
-        "from pathlib import Path\n"
-        "from json.decoder import JSONDecoder\n",
+        "import os\nimport a.b.c\nfrom pathlib import Path\nfrom json.decoder import JSONDecoder\n",
     )
 
     assert imported_modules(path) == {"os", "a", "pathlib", "json"}
@@ -34,7 +31,7 @@ def test_import_scan_contract(tmp_path: Path) -> None:
         '"""Module docstring mentioning `import evil` and `from evil import x`."""\n'
         "# import pwned\n"
         "value = 'from pwned import y'\n"
-        "other = \"import pwned\"\n"
+        'other = "import pwned"\n'
         "import os\n",
     )
 
@@ -42,9 +39,7 @@ def test_import_scan_contract(tmp_path: Path) -> None:
 
     relative = _write(
         tmp_path / "relative",
-        "from . import sibling\n"
-        "from .pkg import thing\n"
-        "from ..other import thing2\n",
+        "from . import sibling\nfrom .pkg import thing\nfrom ..other import thing2\n",
     )
 
     assert imported_modules(relative) == set()

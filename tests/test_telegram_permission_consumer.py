@@ -115,17 +115,11 @@ async def test_asked_sends_plain_text_with_keyboard_only_to_owning_chat() -> Non
     assert call["chat_id"] == 111
     assert call["parse_mode"] is None
     assert call["text"] == (
-        "🔐 Permiso requerido\n"
-        "\n"
-        "Acción: bash\n"
-        "Patrón: git commit *\n"
-        'Comando: git commit -m "x"'
+        '🔐 Permiso requerido\n\nAcción: bash\nPatrón: git commit *\nComando: git commit -m "x"'
     )
     keyboard = call["reply_markup"]
     assert isinstance(keyboard, InlineKeyboardMarkup)
-    assert [
-        button.callback_data for button in keyboard.inline_keyboard[0]
-    ] == [
+    assert [button.callback_data for button in keyboard.inline_keyboard[0]] == [
         "perm:per_1:once",
         "perm:per_1:always",
         "perm:per_1:reject",
@@ -314,8 +308,7 @@ async def test_send_failure_is_logged_without_crashing(
 
     assert bot.sent == []
     assert any(
-        getattr(record, "event", "") == "permission_prompt_send_failed"
-        for record in caplog.records
+        getattr(record, "event", "") == "permission_prompt_send_failed" for record in caplog.records
     )
 
 
@@ -330,8 +323,7 @@ async def test_edit_failure_is_swallowed_and_logged(
         await consumer.handle_resolved({"request_id": "per_edit", "reply": "once"})
 
     assert any(
-        getattr(record, "event", "") == "permission_prompt_edit_failed"
-        for record in caplog.records
+        getattr(record, "event", "") == "permission_prompt_edit_failed" for record in caplog.records
     )
 
 
@@ -350,15 +342,11 @@ def test_format_permission_request_handles_multiple_patterns() -> None:
 
 def test_result_text_for_payload_prioritizes_turn_ended_and_timeout() -> None:
     assert (
-        result_text_for_payload(
-            {"reply": "reject", "timed_out": True, "via": "turn_ended"}
-        )
+        result_text_for_payload({"reply": "reject", "timed_out": True, "via": "turn_ended"})
         == RESULT_TURN_ENDED
     )
     assert (
-        result_text_for_payload(
-            {"reply": "reject", "timed_out": True, "via": "cancel"}
-        )
+        result_text_for_payload({"reply": "reject", "timed_out": True, "via": "cancel"})
         == RESULT_TIMED_OUT
     )
     assert result_text_for_payload({"reply": "reject", "via": "cancel"}) == RESULT_CANCELLED

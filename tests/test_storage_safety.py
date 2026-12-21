@@ -29,16 +29,22 @@ def test_resolve_log_file_precedence() -> None:
     explicit = r"C:\explicit\app.log"
 
     assert core_config.resolve_log_file({"BOT_LOG_FILE": explicit}) == Path(explicit)
-    assert core_config.resolve_log_file(
-        {
-            "BOT_LOG_FILE": "",
-            "FLET_APP_STORAGE_CACHE": cache,
-            "FLET_APP_STORAGE_TEMP": temp,
-        }
-    ) == Path(cache) / "bot.log"
-    assert core_config.resolve_log_file(
-        {"BOT_LOG_FILE": "  ", "FLET_APP_STORAGE_CACHE": "", "FLET_APP_STORAGE_TEMP": temp}
-    ) == Path(temp) / "bot.log"
+    assert (
+        core_config.resolve_log_file(
+            {
+                "BOT_LOG_FILE": "",
+                "FLET_APP_STORAGE_CACHE": cache,
+                "FLET_APP_STORAGE_TEMP": temp,
+            }
+        )
+        == Path(cache) / "bot.log"
+    )
+    assert (
+        core_config.resolve_log_file(
+            {"BOT_LOG_FILE": "  ", "FLET_APP_STORAGE_CACHE": "", "FLET_APP_STORAGE_TEMP": temp}
+        )
+        == Path(temp) / "bot.log"
+    )
     assert core_config.resolve_log_file({}) == _MODULE_DIR / "bot.log"
 
 

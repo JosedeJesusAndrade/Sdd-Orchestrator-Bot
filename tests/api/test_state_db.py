@@ -47,15 +47,11 @@ def test_constructor_is_lazy_and_initialize_creates_schema(tmp_path: Path) -> No
     try:
         tables = {
             str(row[0])
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table'"
-            )
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
         indexes = {
             str(row[0])
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index'"
-            )
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
         }
         journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
     finally:
@@ -145,9 +141,7 @@ def test_state_db_has_no_core_or_fastapi_imports() -> None:
             modules.add(node.module)
     assert "sqlite3" in modules
     forbidden = {"fastapi", "services", "flet_app", "frontends"}
-    assert not any(
-        module.split(".", 1)[0] in forbidden for module in modules
-    ), modules
+    assert not any(module.split(".", 1)[0] in forbidden for module in modules), modules
 
 
 def test_state_database_idempotency_crud_expiry_and_sweep(tmp_path: Path) -> None:
@@ -180,16 +174,12 @@ def test_state_database_idempotency_crud_expiry_and_sweep(tmp_path: Path) -> Non
 
     assert db.delete_idempotency_if_running("api:abc", "msg-1", "turn_1") is False
 
-    db.reserve_idempotency(
-        "api:abc", "msg-2", "turn_3", "running", now=110.0, expires_at=710.0
-    )
+    db.reserve_idempotency("api:abc", "msg-2", "turn_3", "running", now=110.0, expires_at=710.0)
     assert db.delete_idempotency_if_running("api:abc", "msg-2", "other") is False
     assert db.delete_idempotency_if_running("api:abc", "msg-2", "turn_3") is True
     assert db.get_idempotency("api:abc", "msg-2", now=111.0) is None
 
-    db.reserve_idempotency(
-        "api:abc", "msg-exp", "turn_4", "running", now=120.0, expires_at=130.0
-    )
+    db.reserve_idempotency("api:abc", "msg-exp", "turn_4", "running", now=120.0, expires_at=130.0)
     assert db.prune_expired_idempotency(now=130.0) == 1
 
     db.reserve_idempotency(
@@ -421,9 +411,7 @@ async def test_sqlite_state_store_fail_open_logs_and_returns_sentinels(
         assert isinstance(pruned, StateDbFailure)
         swept = await store.sweep_orphan_running()
         assert isinstance(swept, StateDbFailure)
-        appended = await store.append_event(
-            "api:abc", 1, "turn.text", {"text": "x"}
-        )
+        appended = await store.append_event("api:abc", 1, "turn.text", {"text": "x"})
         assert isinstance(appended, StateDbFailure)
         read = await store.read_after("api:abc", 0, 10)
         assert isinstance(read, StateDbFailure)
@@ -435,9 +423,7 @@ async def test_sqlite_state_store_fail_open_logs_and_returns_sentinels(
         pruned_all = await store.prune_all()
         assert isinstance(pruned_all, StateDbFailure)
 
-    events = [
-        getattr(record, "event", None) for record in caplog.records
-    ]
+    events = [getattr(record, "event", None) for record in caplog.records]
     assert events.count("state_db_error") >= 12
     masked = [
         getattr(record, "chat_id_masked", None)
@@ -449,9 +435,7 @@ async def test_sqlite_state_store_fail_open_logs_and_returns_sentinels(
 
 
 async def test_sqlite_state_store_event_log_prune_and_load(tmp_path: Path) -> None:
-    store = SqliteStateStore(
-        str(tmp_path / "events.db"), max_events=2, ttl=100.0
-    )
+    store = SqliteStateStore(str(tmp_path / "events.db"), max_events=2, ttl=100.0)
     await store.initialize()
     conv = "api:events"
 

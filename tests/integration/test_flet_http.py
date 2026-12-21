@@ -144,9 +144,7 @@ class _Workdir:
 
 class _EffectiveWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 def _build(
@@ -167,9 +165,7 @@ def _build(
         effective_workdir=_EffectiveWorkdir(),
     )
     app = create_app(cast(Any, core), settings, token_store=token_store)
-    http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider(token))
     return http, gateway, token_store, token, client_id, store
 
@@ -245,9 +241,7 @@ async def test_pairing_code_exchange_persists_a_device_token(tmp_path: Path) -> 
     settings = make_settings(tmp_path)
     token_store = TokenStore(settings.tokens_path)
     app = create_app(cast(Any, fake_core()), settings, token_store=token_store)
-    http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     store = LocalTokenStore(tmp_path / "flet_client.json")
     pairing = PairingClient(http, store=store)
 
@@ -305,9 +299,7 @@ async def test_events_parses_frames_and_sends_last_event_id() -> None:
             200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
         )
 
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider("tok"))
 
     events = [event async for event in gateway.events(session="chat-1", last_event_id=5)]
@@ -335,9 +327,7 @@ async def test_events_propagates_heartbeat_frames_between_payload_events() -> No
             200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
         )
 
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider("tok"))
 
     events = [event async for event in gateway.events()]
@@ -357,6 +347,7 @@ async def test_events_propagates_heartbeat_frames_between_payload_events() -> No
     ]
     assert [event.event_id for event in events] == [0, 0, 8, 0]
 
+
 async def test_events_stream_turn_delta_then_authoritative_text_and_terminal() -> None:
     body = (
         f"id: 1\nevent: hello\ndata: {_envelope('hello', 1)}\n\n"
@@ -371,9 +362,7 @@ async def test_events_stream_turn_delta_then_authoritative_text_and_terminal() -
             200, content=body.encode("utf-8"), headers={"content-type": "text/event-stream"}
         )
 
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider("tok"))
 
     events = [event async for event in gateway.events(session="chat-1")]

@@ -98,14 +98,10 @@ def _resolve_strings(
         return API_STRINGS
     return CoreStrings(
         processing=overrides.get("processing", API_STRINGS.processing),
-        processing_elapsed=overrides.get(
-            "processing_elapsed", API_STRINGS.processing_elapsed
-        ),
+        processing_elapsed=overrides.get("processing_elapsed", API_STRINGS.processing_elapsed),
         cancelled=overrides.get("cancelled", API_STRINGS.cancelled),
         completed=overrides.get("completed", API_STRINGS.completed),
-        completed_no_output=overrides.get(
-            "completed_no_output", API_STRINGS.completed_no_output
-        ),
+        completed_no_output=overrides.get("completed_no_output", API_STRINGS.completed_no_output),
         error=overrides.get("error", API_STRINGS.error),
         error_code=overrides.get("error_code", API_STRINGS.error_code),
         error_code_no_output=overrides.get(
@@ -321,9 +317,7 @@ class ApiChatView:
         self.emit(event_type, payload)
         outcome = _TERMINAL_OUTCOME.get(event_type)
         if self._metrics is not None and outcome is not None:
-            elapsed = (
-                None if self._started_at is None else time.monotonic() - self._started_at
-            )
+            elapsed = None if self._started_at is None else time.monotonic() - self._started_at
             self._metrics.record_prompt_outcome(outcome, duration_seconds=elapsed)
         if outcome is not None:
             self._schedule_terminal_callback(outcome)

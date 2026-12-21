@@ -105,9 +105,7 @@ class Composer:
         self.peer_banner.tooltip = peer_list or WORKDIR_PEER_BANNER
         self.peer_indicator.visible = show_indicator
         self.peer_indicator.tooltip = (
-            f"{WORKDIR_PEER_INDICATOR}: {peer_list}"
-            if peer_list
-            else WORKDIR_PEER_INDICATOR
+            f"{WORKDIR_PEER_INDICATOR}: {peer_list}" if peer_list else WORKDIR_PEER_INDICATOR
         )
 
     def hide_workdir_banner(self) -> None:
@@ -236,9 +234,7 @@ def build_composer(*, workdir: str) -> Composer:
         bgcolor=DS.colors.alpha(DS.colors.warning, 0.12),
         border=ft.Border.all(1, DS.colors.warning),
         border_radius=DS.radii.small,
-        padding=ft.Padding.symmetric(
-            horizontal=DS.spacing.sm, vertical=DS.spacing.xs
-        ),
+        padding=ft.Padding.symmetric(horizontal=DS.spacing.sm, vertical=DS.spacing.xs),
         margin=ft.Margin.only(bottom=DS.spacing.sm),
         tooltip=WORKDIR_PEER_BANNER,
         content=ft.Row(

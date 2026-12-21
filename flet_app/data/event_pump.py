@@ -304,13 +304,9 @@ class FletEventPump:
         if self._paused:
             return
         sleep_task: asyncio.Task[None] = asyncio.create_task(self._await_sleep(delay))
-        pause_task: asyncio.Task[bool] = asyncio.create_task(
-            self._pause_requested.wait()
-        )
+        pause_task: asyncio.Task[bool] = asyncio.create_task(self._pause_requested.wait())
         try:
-            await asyncio.wait(
-                {sleep_task, pause_task}, return_when=asyncio.FIRST_COMPLETED
-            )
+            await asyncio.wait({sleep_task, pause_task}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in (sleep_task, pause_task):
                 if not task.done():

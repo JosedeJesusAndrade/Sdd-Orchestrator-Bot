@@ -114,9 +114,7 @@ class FakeStore:
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         self.updated_ids.append((conversation_id, real_id))
 
-    async def update_session_id_for(
-        self, conversation_id: Any, name: str, real_id: str
-    ) -> bool:
+    async def update_session_id_for(self, conversation_id: Any, name: str, real_id: str) -> bool:
         target = next((s for s in self.sessions if s.name == name), None)
         if target is None or target.real_id is not None:
             return False
@@ -470,11 +468,10 @@ async def test_sidebar_reports_idle_without_a_running_turn() -> None:
     agent = FakeAgentSessions([_summary("ses_1")])
     store = FakeStore([_session("mine", "ses_1", is_active=True)])
 
-    snapshot = await _service(
-        agent, store, prompt_service=FakePromptState(False)
-    ).sidebar(conv(42))
+    snapshot = await _service(agent, store, prompt_service=FakePromptState(False)).sidebar(conv(42))
 
     assert snapshot.state == "idle"
+
 
 # -- merge (drafts + dedupe) --------------------------------------------
 
@@ -534,9 +531,7 @@ async def test_open_by_handle_activates_draft() -> None:
 
 async def test_messages_draft_returns_empty() -> None:
     store = FakeStore([_session("chat-4", None)])
-    agent = FakeAgentSessions(
-        messages=[Message(id="m1", role="user", text="hi", timestamp=1)]
-    )
+    agent = FakeAgentSessions(messages=[Message(id="m1", role="user", text="hi", timestamp=1)])
 
     result = await _service(agent, store).messages(conv(42), "chat-4")
 
@@ -563,9 +558,7 @@ async def test_sidebar_reports_pending_busy_and_active_name() -> None:
         ]
     )
 
-    snapshot = await _service(
-        agent, store, prompt_service=FakePromptState(True)
-    ).sidebar(conv(42))
+    snapshot = await _service(agent, store, prompt_service=FakePromptState(True)).sidebar(conv(42))
 
     assert snapshot.active_name == "mine"
     rows = {item.real_id: item for item in snapshot.sessions}
@@ -586,9 +579,7 @@ async def test_sidebar_prunes_abandoned_empty_drafts() -> None:
     snapshot = await _service(agent, store).sidebar(conv(42))
 
     assert store.pruned == ["chat-9"]
-    assert [(item.name, item.pending) for item in snapshot.sessions] == [
-        ("chat-2", True)
-    ]
+    assert [(item.name, item.pending) for item in snapshot.sessions] == [("chat-2", True)]
 
 
 async def test_list_dedupes_legacy_duplicate_real_ids_and_logs(
@@ -602,9 +593,7 @@ async def test_list_dedupes_legacy_duplicate_real_ids_and_logs(
         ]
     )
 
-    with caplog.at_level(
-        logging.WARNING, logger="opencode_bot.services.conversations_service"
-    ):
+    with caplog.at_level(logging.WARNING, logger="opencode_bot.services.conversations_service"):
         result = await _service(agent, store).list_conversations(conv(42))
 
     assert [summary.real_id for summary in result] == ["ses_dup"]

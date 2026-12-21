@@ -19,9 +19,7 @@ _MONO_FONT = "monospace"
 _HEADING_TOP = {1: 12, 2: 12, 3: 10, 4: 8, 5: 8, 6: 8}
 _HEADING_HEIGHT = {1: 1.3, 2: 1.35, 3: 1.4, 4: 1.45, 5: 1.5, 6: 1.5}
 _BLANK_LINE_RUN = re.compile(r"\n{3,}")
-_TABLE_SEPARATOR = re.compile(
-    r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$"
-)
+_TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 
 
 def _heading_style(size: int, level: int) -> tuple[ft.TextStyle, ft.Padding]:

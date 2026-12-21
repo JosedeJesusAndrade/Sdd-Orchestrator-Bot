@@ -158,9 +158,7 @@ class _Workdir:
 
 class _EffectiveWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 def _info(name: str = "chat-1", real_id: str | None = "ses_a") -> SessionInfo:
@@ -202,9 +200,7 @@ class _Prompts:
     max_concurrent_turns = 3
 
     def __init__(self, result: SubmissionResult | None = None) -> None:
-        self._result = result or SubmissionResult(
-            accepted=False, busy=True, reason="session_busy"
-        )
+        self._result = result or SubmissionResult(accepted=False, busy=True, reason="session_busy")
         self.calls = 0
         self.views: list[Any] = []
 
@@ -270,12 +266,8 @@ def _build(
         services.update(extras)
     core = fake_core(**services)
     app = create_app(cast(Any, core), settings, token_store=token_store)
-    client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
-    http_gateway = HttpGateway(
-        client, static_token_provider(token), connectivity_probe=probe
-    )
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    http_gateway = HttpGateway(client, static_token_provider(token), connectivity_probe=probe)
     ip_gateway = InProcessGateway(
         cast(Any, core),
         ConversationKey(f"api:{client_id}"),
@@ -308,15 +300,11 @@ async def test_workdir_peers_status_settings_models_parity(tmp_path: Path) -> No
     assert (await ip_gateway.workdir_peers("A")).model_dump() == (
         await http_gateway.workdir_peers("A")
     ).model_dump()
-    assert (await ip_gateway.status()).model_dump() == (
-        await http_gateway.status()
-    ).model_dump()
+    assert (await ip_gateway.status()).model_dump() == (await http_gateway.status()).model_dump()
     assert (await ip_gateway.get_settings()).model_dump() == (
         await http_gateway.get_settings()
     ).model_dump()
-    assert (await ip_gateway.models()).model_dump() == (
-        await http_gateway.models()
-    ).model_dump()
+    assert (await ip_gateway.models()).model_dump() == (await http_gateway.models()).model_dump()
     await client.aclose()
 
 
@@ -361,9 +349,7 @@ async def test_busy_error_parity(tmp_path: Path) -> None:
 async def test_accepted_submit_turn_id_parity(tmp_path: Path) -> None:
     """Both adapters report the SAME core-produced turn id on acceptance (W2)."""
     turn_id = "turn_0123456789abcdef"
-    prompts = _Prompts(
-        SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id)
-    )
+    prompts = _Prompts(SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id))
     client, http_gateway, ip_gateway = _build(tmp_path, prompts=prompts)
 
     http_response = await http_gateway.submit("hola")
@@ -383,9 +369,7 @@ async def test_in_process_submit_is_idempotent_by_client_msg_id(
     tmp_path: Path,
 ) -> None:
     turn_id = "turn_abcdef0123456789"
-    prompts = _Prompts(
-        SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id)
-    )
+    prompts = _Prompts(SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id))
     client, _http_gateway, ip_gateway = _build(tmp_path, prompts=prompts)
 
     first = await ip_gateway.submit("hola", client_msg_id="msg-1")
@@ -469,9 +453,7 @@ class _ExtrasPullRequests:
 
 
 class _ExtrasHealth:
-    async def snapshot(
-        self, cid: object, *, connectivity_probe: Any = None
-    ) -> HealthSnapshot:
+    async def snapshot(self, cid: object, *, connectivity_probe: Any = None) -> HealthSnapshot:
         del cid
         connected: bool | None = None
         bot_user = "?"
@@ -495,9 +477,7 @@ class _ProjectsSettings:
     def __init__(self, settings: dict[str, Any] | None = None) -> None:
         self.settings = dict(settings or {})
 
-    async def get_chat_setting(
-        self, cid: object, key: str, default: Any = None
-    ) -> Any:
+    async def get_chat_setting(self, cid: object, key: str, default: Any = None) -> Any:
         del cid
         return self.settings.get(key, default)
 
@@ -528,9 +508,7 @@ async def test_extras_parity_across_http_and_in_process(tmp_path: Path) -> None:
         "health_service": _ExtrasHealth(),
         "workdir_service": workdir_service,
     }
-    client, http_gateway, ip_gateway = _build(
-        tmp_path, extras=extras, probe=_Probe()
-    )
+    client, http_gateway, ip_gateway = _build(tmp_path, extras=extras, probe=_Probe())
 
     assert (await http_gateway.health_probe()).model_dump() == (
         await ip_gateway.health_probe()
@@ -541,12 +519,16 @@ async def test_extras_parity_across_http_and_in_process(tmp_path: Path) -> None:
     assert (await http_gateway.create_pull_request("T", "feature/x")).model_dump() == (
         await ip_gateway.create_pull_request("T", "feature/x")
     ).model_dump()
-    assert await http_gateway.transcribe(b"audio-bytes", "note.ogg") == (
-        await ip_gateway.transcribe(b"audio-bytes", "note.ogg")
-    ) == "hola mundo"
-    assert await http_gateway.reset_active_session() == (
-        await ip_gateway.reset_active_session()
-    ) == "chat-1"
+    assert (
+        await http_gateway.transcribe(b"audio-bytes", "note.ogg")
+        == (await ip_gateway.transcribe(b"audio-bytes", "note.ogg"))
+        == "hola mundo"
+    )
+    assert (
+        await http_gateway.reset_active_session()
+        == (await ip_gateway.reset_active_session())
+        == "chat-1"
+    )
     assert (await http_gateway.wdir_list()).model_dump() == (
         await ip_gateway.wdir_list()
     ).model_dump()
@@ -563,9 +545,7 @@ async def test_extras_parity_across_http_and_in_process(tmp_path: Path) -> None:
         PullRequestError("push", "push failed"),
     ],
 )
-async def test_pull_request_error_outcome_parity(
-    tmp_path: Path, error: Exception
-) -> None:
+async def test_pull_request_error_outcome_parity(tmp_path: Path, error: Exception) -> None:
     extras = {
         "session_store": _ExtrasStore(),
         "transcription_service": _ExtrasTranscription(),
@@ -589,21 +569,21 @@ async def test_trigger_update_unsupported_error_parity(tmp_path: Path) -> None:
         await http_gateway.trigger_update()
     await client.aclose()
 
-    assert (ip_error.value.code, ip_error.value.kind) == (
-        http_error.value.code,
-        http_error.value.kind,
-    ) == ("unsupported", "capability")
+    assert (
+        (ip_error.value.code, ip_error.value.kind)
+        == (
+            http_error.value.code,
+            http_error.value.kind,
+        )
+        == ("unsupported", "capability")
+    )
 
 
 async def test_submit_additive_copy_parity(tmp_path: Path) -> None:
     turn_id = "turn_0123456789abcdef"
-    prompts = _Prompts(
-        SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id)
-    )
+    prompts = _Prompts(SubmissionResult(accepted=True, session_id="ses_a", turn_id=turn_id))
     client, http_gateway, ip_gateway = _build(tmp_path, prompts=prompts)
-    view = SimpleNamespace(
-        source_label="\U0001f4f1 Telegram", strings=TELEGRAM_STRINGS
-    )
+    view = SimpleNamespace(source_label="\U0001f4f1 Telegram", strings=TELEGRAM_STRINGS)
 
     http_response = await http_gateway.submit("hola", view=cast(Any, view))
     ip_response = await ip_gateway.submit("mundo", view=cast(Any, view))
@@ -615,4 +595,3 @@ async def test_submit_additive_copy_parity(tmp_path: Path) -> None:
     assert getattr(http_view, "source_label", None) == "\U0001f4f1 Telegram"
     assert http_view.strings.completed == TELEGRAM_STRINGS.completed
     assert prompts.views[1] is view
-

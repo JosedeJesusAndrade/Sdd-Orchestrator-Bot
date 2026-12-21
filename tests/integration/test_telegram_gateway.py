@@ -69,9 +69,7 @@ def _build(tmp_path: Path, prompts: _RecordingPrompts) -> tuple[httpx.AsyncClien
     token, _client_id = store.issue(identity=f"telegram:{CHAT_ID}")
     core = fake_core(prompt_service=prompts)
     app = create_app(cast(Any, core), settings, token_store=store)
-    http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     gateway = HttpGateway(http, static_token_provider(token))
     container = SimpleNamespace(
         gateway_for=lambda _chat_id: gateway,
@@ -122,12 +120,8 @@ async def test_chat_token_identity_is_pinned_and_legacy_token_keeps_api_key(
     legacy_token, legacy_client = store.issue(label="flet")
     chat_token, chat_client = store.issue(identity=f"telegram:{CHAT_ID}")
     core = fake_core(prompt_service=prompts)
-    app = create_app(
-        cast(Any, core), settings, token_store=store
-    )
-    http = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+    app = create_app(cast(Any, core), settings, token_store=store)
+    http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
     try:
         legacy = HttpGateway(http, static_token_provider(legacy_token))
         chat = HttpGateway(http, static_token_provider(chat_token))
@@ -148,9 +142,7 @@ async def test_chat_token_identity_is_pinned_and_legacy_token_keeps_api_key(
 
 
 async def test_busy_reason_renders_the_golden_copy(tmp_path: Path) -> None:
-    prompts = _RecordingPrompts(
-        SubmissionResult(accepted=False, busy=True, reason="session_busy")
-    )
+    prompts = _RecordingPrompts(SubmissionResult(accepted=False, busy=True, reason="session_busy"))
     msg = FakeMessage("hola")
     http, container = _build(tmp_path, prompts)
     try:

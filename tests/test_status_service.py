@@ -458,9 +458,7 @@ async def test_slow_git_does_not_block_the_event_loop(
     monkeypatch.setattr("services.status_service.GIT_TIMEOUT_SECONDS", 10.0)
     started = asyncio.Event()
     release = asyncio.Event()
-    fake_spawn, _calls = _spawn(
-        FakeProcess(stdout=b"main\n", started=started, release=release)
-    )
+    fake_spawn, _calls = _spawn(FakeProcess(stdout=b"main\n", started=started, release=release))
     monkeypatch.setattr("services.status_service.asyncio.create_subprocess_exec", fake_spawn)
 
     service = _service(_session(), resolver=FakeResolver("C:/repo"))

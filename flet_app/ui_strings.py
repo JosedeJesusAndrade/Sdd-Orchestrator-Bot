@@ -44,9 +44,7 @@ WORKDIR_PEER_INDICATOR = "Comparte carpeta de trabajo con otra sesión activa"
 
 # ---- CLI fallback badge (R-CLI-01) -----------------------------------------
 CLI_MODE_BADGE = "Modo CLI · turnos en serie"
-CLI_MODE_TOOLTIP = (
-    "El backend CLI no soporta turnos paralelos; se ejecutan uno a la vez."
-)
+CLI_MODE_TOOLTIP = "El backend CLI no soporta turnos paralelos; se ejecutan uno a la vez."
 
 # ---- Explorer: non-git confirmation (EX-03) --------------------------------
 NON_GIT_TITLE = "Seleccionar carpeta"

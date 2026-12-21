@@ -150,10 +150,14 @@ def test_unspecified_5xx_maps_to_internal_error_not_unavailable(status: int) -> 
     http_error = from_http(status, {"error": {"detail": "boom"}})
     core_error = from_core_exception(RuntimeError("boom"))
 
-    assert _triple(http_error) == _triple(core_error) == (
-        "internal_error",
-        "internal",
-        None,
+    assert (
+        _triple(http_error)
+        == _triple(core_error)
+        == (
+            "internal_error",
+            "internal",
+            None,
+        )
     )
     assert not isinstance(http_error, GatewayUnavailableError)
     assert isinstance(http_error, GatewayError)
@@ -178,4 +182,3 @@ def test_503_maps_to_service_unavailable() -> None:
 def test_malformed_5xx_envelope_falls_back_to_internal_error() -> None:
     core_like = from_http(500, {})
     assert _triple(core_like) == ("internal_error", "internal", None)
-

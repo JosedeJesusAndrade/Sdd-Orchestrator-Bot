@@ -59,9 +59,7 @@ async def adopt_session(
     await core.session_service.adopt(identity.cid, body.real_id, body.name)
     # Register ownership so the permissions listing/reply share ONE source (O4).
     index.register(body.real_id, identity.cid)
-    return AdoptSessionResponse(
-        adopted=True, name=body.name, real_id=body.real_id
-    )
+    return AdoptSessionResponse(adopted=True, name=body.name, real_id=body.real_id)
 
 
 @router.get("/sessions", response_model=SessionListSnapshotOut)

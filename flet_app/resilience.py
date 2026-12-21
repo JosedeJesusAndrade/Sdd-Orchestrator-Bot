@@ -62,11 +62,7 @@ def busy_notice(
     if not result.busy:
         return None
     if result.reason == "concurrency_limit":
-        limit = (
-            DEFAULT_CONCURRENCY_LIMIT
-            if max_concurrent_turns is None
-            else max_concurrent_turns
-        )
+        limit = DEFAULT_CONCURRENCY_LIMIT if max_concurrent_turns is None else max_concurrent_turns
         return concurrency_limit_notice(limit)
     return SESSION_BUSY_NOTICE
 
@@ -88,9 +84,7 @@ def reason_notice(
     ``Retry-After`` hint is appended when the server sends one.
     """
     if reason == "concurrency_limit":
-        notice = concurrency_limit_notice(
-            DEFAULT_CONCURRENCY_LIMIT if limit is None else limit
-        )
+        notice = concurrency_limit_notice(DEFAULT_CONCURRENCY_LIMIT if limit is None else limit)
     elif reason == "session_exists":
         notice = SESSION_EXISTS_NOTICE
     else:
@@ -127,13 +121,9 @@ class WorkdirPeerNoticeState:
         """Sessions that already saw the banner in the current situation."""
         return frozenset(self._warned)
 
-    def evaluate(
-        self, session_name: str, peers: Sequence[str]
-    ) -> WorkdirPeerNotice:
+    def evaluate(self, session_name: str, peers: Sequence[str]) -> WorkdirPeerNotice:
         """Decide the banner/indicator for ``session_name`` given ``peers``."""
-        unique = tuple(
-            dict.fromkeys(peer for peer in peers if peer and peer != session_name)
-        )
+        unique = tuple(dict.fromkeys(peer for peer in peers if peer and peer != session_name))
         if not unique:
             self._warned.discard(session_name)
             return WorkdirPeerNotice()

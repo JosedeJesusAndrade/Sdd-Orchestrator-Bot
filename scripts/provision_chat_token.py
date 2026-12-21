@@ -78,9 +78,7 @@ def revoke_chat_token(
             http.close()
 
 
-def main(
-    argv: Sequence[str] | None = None, *, client: httpx.Client | None = None
-) -> int:
+def main(argv: Sequence[str] | None = None, *, client: httpx.Client | None = None) -> int:
     """Run the CLI; return ``0`` on success and non-zero on request errors."""
     parser = argparse.ArgumentParser(
         description="Provision or revoke Telegram chat bearer tokens via loopback admin."

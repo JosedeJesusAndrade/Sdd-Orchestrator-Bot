@@ -101,9 +101,7 @@ def test_degraded_accepts_bools_and_boolean_strings(
     tmp_path: Path, raw: object, expected: bool
 ) -> None:
     path = tmp_path / "cap.json"
-    path.write_text(
-        json.dumps({"supported_turns": 2, "degraded": raw}), encoding="utf-8"
-    )
+    path.write_text(json.dumps({"supported_turns": 2, "degraded": raw}), encoding="utf-8")
     verdict = load_engine_capacity(path)
     assert verdict is not None
     assert verdict.degraded is expected
@@ -118,13 +116,9 @@ def test_missing_degraded_defaults_to_false(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("raw", ["maybe", "1", 1, 0, 1.5, None, [], {}])
-def test_invalid_degraded_ignores_the_whole_verdict(
-    tmp_path: Path, raw: object
-) -> None:
+def test_invalid_degraded_ignores_the_whole_verdict(tmp_path: Path, raw: object) -> None:
     path = tmp_path / "cap.json"
-    path.write_text(
-        json.dumps({"supported_turns": 2, "degraded": raw}), encoding="utf-8"
-    )
+    path.write_text(json.dumps({"supported_turns": 2, "degraded": raw}), encoding="utf-8")
     # A non-bool/invalid ``degraded`` must NOT be truthy-coerced; the verdict is
     # treated as invalid so the configured limit stands.
     assert load_engine_capacity(path) is None

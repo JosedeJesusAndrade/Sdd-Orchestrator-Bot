@@ -147,6 +147,7 @@ def test_error_envelope_shape() -> None:
     ).model_dump()
     assert payload == {"error": {"code": "busy", "kind": "busy", "detail": "already running"}}
 
+
 def test_conversation_summary_nullable_and_new_fields() -> None:
     core = ConversationSummary(
         real_id=None,
@@ -182,9 +183,7 @@ def test_prompt_dtos_carry_session() -> None:
     response = PromptSubmitResponse(turn_id="t-1", status="running", session="chat-1")
     assert response.session == "chat-1"
     assert response.session_id is None
-    state = PromptStateResponse(
-        busy=False, session_id=None, server_status=None, session="chat-1"
-    )
+    state = PromptStateResponse(busy=False, session_id=None, server_status=None, session="chat-1")
     assert state.session == "chat-1"
     assert PromptCancelRequest(session="chat-2").session == "chat-2"
     assert PromptReconcileRequest().session is None
@@ -313,15 +312,11 @@ def test_projects_snapshot_out_discriminates_error_kinds() -> None:
     empty = ProjectsSnapshot(
         root=Path("/work"), current=Path("/work"), entries=(), error=WorkdirNoProjectsError()
     )
-    assert ProjectsSnapshotOut.from_core(empty).error == WorkdirProjectErrorOut(
-        kind="no_projects"
-    )
+    assert ProjectsSnapshotOut.from_core(empty).error == WorkdirProjectErrorOut(kind="no_projects")
 
 
 def test_resolve_result_out_maps_success_and_discriminated_errors() -> None:
-    entry = ProjectEntry(
-        name="beta", alias="beta", path=Path("/work/beta"), is_current=True
-    )
+    entry = ProjectEntry(name="beta", alias="beta", path=Path("/work/beta"), is_current=True)
     ok = ResolveResultOut.from_core(ResolveResult(query="beta", entry=entry))
     assert ok.found is True
     assert ok.entry == ProjectEntryOut(

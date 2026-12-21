@@ -79,9 +79,7 @@ def test_unknown_code_is_rejected(tmp_path: Path) -> None:
     assert excinfo.value.reason == "unknown"
 
 
-def test_issue_logs_masked_code_only(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_issue_logs_masked_code_only(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     pairing, _ = _store(tmp_path)
     with caplog.at_level(logging.INFO, logger="opencode_bot.api.pairing"):
         code = pairing.issue()

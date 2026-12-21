@@ -277,9 +277,7 @@ class SessionStore:
 
     # ── Public API: opaque conversation buckets (identity migration) ──
 
-    async def get_bucket(
-        self, conversation_id: ConversationKey
-    ) -> dict[str, Any] | None:
+    async def get_bucket(self, conversation_id: ConversationKey) -> dict[str, Any] | None:
         """Return a deep copy of one conversation's raw bucket, or ``None``.
 
         Used by :mod:`services.identity_migration` to move a legacy
@@ -290,9 +288,7 @@ class SessionStore:
         bucket = data.get(str(conversation_id))
         return copy.deepcopy(bucket) if isinstance(bucket, dict) else None
 
-    async def set_bucket(
-        self, conversation_id: ConversationKey, bucket: dict[str, Any]
-    ) -> None:
+    async def set_bucket(self, conversation_id: ConversationKey, bucket: dict[str, Any]) -> None:
         """Atomically replace one conversation's bucket (tmp -> replace)."""
         data = await self._load()
         updated = copy.deepcopy(data)
@@ -338,9 +334,7 @@ class SessionStore:
             workdir=session.get("workdir"),
         )
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         """Return a session by NAME, independent of which one is active.
 
         Unlike :meth:`get_active_session`, this never resolves the ``active``
@@ -567,9 +561,7 @@ class SessionStore:
         count: int = session["prompt_count"]
         return count
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         """Increment the prompt count for the NAMED session (not the active one).
 
         Returns the new count, or ``0`` when the session does not exist. The
@@ -648,9 +640,7 @@ class SessionStore:
         await self._save(data)
         return True
 
-    async def prune_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> str | None:
+    async def prune_session(self, conversation_id: ConversationKey, name: str) -> str | None:
         """Low-level removal of a session record (no auto-``default`` seeding).
 
         Unlike :meth:`delete_session`, this never creates a replacement

@@ -29,9 +29,7 @@ async def migrate_identity_route(
 ) -> IdentityMigrateResponse:
     """Copy ``source``'s history to this client's key (idempotent, backed up)."""
     source = body.source if body is not None else DEFAULT_MIGRATION_SOURCE
-    result = await migrate_identity(
-        core.session_store, client_id=identity.client_id, source=source
-    )
+    result = await migrate_identity(core.session_store, client_id=identity.client_id, source=source)
     return IdentityMigrateResponse(
         migrated=result.migrated,
         outcome=result.outcome,

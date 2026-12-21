@@ -89,9 +89,7 @@ class TokenStore:
     def db_path(self) -> str:
         return self._db_path
 
-    def issue(
-        self, label: str | None = None, identity: str | None = None
-    ) -> tuple[str, str]:
+    def issue(self, label: str | None = None, identity: str | None = None) -> tuple[str, str]:
         """Mint a token and client_id, persist only the hash, return both.
 
         Returns:

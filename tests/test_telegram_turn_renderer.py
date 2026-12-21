@@ -171,8 +171,12 @@ async def test_turns_are_keyed_by_session_and_turn_id() -> None:
 
     await renderer.handle_event(_event("turn.started", turn_id="t1", session_id="s1"))
     await renderer.handle_event(_event("turn.started", turn_id="t2", session_id="s1"))
-    await renderer.handle_event(_event("turn.progress", turn_id="t1", session_id="s1", payload={"text": "a"}))
-    await renderer.handle_event(_event("turn.progress", turn_id="t2", session_id="s1", payload={"text": "b"}))
+    await renderer.handle_event(
+        _event("turn.progress", turn_id="t1", session_id="s1", payload={"text": "a"})
+    )
+    await renderer.handle_event(
+        _event("turn.progress", turn_id="t2", session_id="s1", payload={"text": "b"})
+    )
 
     assert sender.plain == [
         (111, TELEGRAM_STRINGS.processing),
@@ -190,9 +194,7 @@ async def test_reconcile_busy_recovers_placeholder_and_real_events_adopt_it() ->
     snapshot = ResyncSnapshot(
         reason="startup",
         state=_ns(busy=True, session="chat-1", session_id="ses_a"),
-        sessions=_ns(
-            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-        ),
+        sessions=_ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]),
         messages=(),
         permissions=(),
     )
@@ -201,9 +203,7 @@ async def test_reconcile_busy_recovers_placeholder_and_real_events_adopt_it() ->
     assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
 
     await renderer.handle_event(_event("turn.started", turn_id="t_real"))
-    await renderer.handle_event(
-        _event("turn.completed", turn_id="t_real", payload={})
-    )
+    await renderer.handle_event(_event("turn.completed", turn_id="t_real", payload={}))
 
     assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
     assert sender.edits == [(111, 1, TELEGRAM_STRINGS.completed)]
@@ -216,17 +216,13 @@ async def test_reconcile_busy_then_terminal_replay_adopts_orphan_placeholder() -
     busy = ResyncSnapshot(
         reason="startup",
         state=_ns(busy=True, session="chat-1", session_id="ses_a"),
-        sessions=_ns(
-            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-        ),
+        sessions=_ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]),
         messages=(),
         permissions=(),
     )
 
     await renderer.reconcile(busy)
-    await renderer.handle_event(
-        _event("turn.completed", turn_id="t_replayed", payload={})
-    )
+    await renderer.handle_event(_event("turn.completed", turn_id="t_replayed", payload={}))
 
     assert sender.plain == [(111, TELEGRAM_STRINGS.processing)]
     assert sender.edits == [(111, 1, TELEGRAM_STRINGS.completed)]
@@ -239,9 +235,7 @@ async def test_reconcile_busy_is_idempotent_across_restarts() -> None:
     busy = ResyncSnapshot(
         reason="startup",
         state=_ns(busy=True, session="chat-1", session_id="ses_a"),
-        sessions=_ns(
-            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-        ),
+        sessions=_ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]),
         messages=(),
         permissions=(),
     )
@@ -259,9 +253,7 @@ async def test_reconcile_terminal_delivers_last_assistant_message_once() -> None
     snapshot = ResyncSnapshot(
         reason="startup",
         state=_ns(busy=False, session="chat-1", session_id="ses_a"),
-        sessions=_ns(
-            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-        ),
+        sessions=_ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]),
         messages=(_ns(id="m1", role="assistant", text="respuesta final"),),
         permissions=(),
     )
@@ -279,9 +271,7 @@ async def test_reconcile_finishes_an_orphan_placeholder_with_terminal_result() -
     busy = ResyncSnapshot(
         reason="startup",
         state=_ns(busy=True, session="chat-1", session_id="ses_a"),
-        sessions=_ns(
-            sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]
-        ),
+        sessions=_ns(sessions=[_ns(name="chat-1", is_active=True, real_id="ses_a")]),
         messages=(),
         permissions=(),
     )
@@ -309,6 +299,7 @@ def test_turn_view_exposes_telegram_metadata() -> None:
 
 def _ns(**kwargs: Any) -> Any:
     return SimpleNamespace(**kwargs)
+
 
 # ── Streaming turn.delta renderer (R-CLI-02) ──────────────────────────
 

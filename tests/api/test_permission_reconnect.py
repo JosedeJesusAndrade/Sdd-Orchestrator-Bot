@@ -120,15 +120,11 @@ async def test_permission_asked_survives_disconnect_and_resolves_on_reconnect(
         decision = await task
         assert decision.reply == "once"
 
-        _sink2, subscription2, replay = broker.subscribe(
-            str(cid), last_event_id=asked.event_id
-        )
+        _sink2, subscription2, replay = broker.subscribe(str(cid), last_event_id=asked.event_id)
         try:
             types = [event.type for event in replay.events]
             assert "permission.resolved" in types
-            resolved = next(
-                event for event in replay.events if event.type == "permission.resolved"
-            )
+            resolved = next(event for event in replay.events if event.type == "permission.resolved")
             assert resolved.payload == {
                 "request_id": "perm-1",
                 "reply": "once",

@@ -45,7 +45,9 @@ class FakeCatalog:
         return self._snapshot
 
 
-def _snapshot(*, degraded: bool = False, ids: tuple[str, ...] = ("deepseek/deepseek-flash",)) -> ModelCatalogSnapshot:
+def _snapshot(
+    *, degraded: bool = False, ids: tuple[str, ...] = ("deepseek/deepseek-flash",)
+) -> ModelCatalogSnapshot:
     options = tuple(
         ModelOption(id=item, provider=item.split("/")[0], label=item, is_default=False)
         for item in ids

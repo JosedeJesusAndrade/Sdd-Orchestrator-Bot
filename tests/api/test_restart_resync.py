@@ -138,15 +138,11 @@ async def test_restart_empty_buffer_emits_resync_then_state_is_reconciled(
         conversations_service=FakeConversations(),
         prompt_service=FakePromptService(),
     )
-    app = create_app(
-        cast(Any, core), settings, broker=new_broker, token_store=store
-    )
+    app = create_app(cast(Any, core), settings, broker=new_broker, token_store=store)
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        messages = await client.get(
-            "/v1/conversations/ses_1/messages", headers=auth(token)
-        )
+        messages = await client.get("/v1/conversations/ses_1/messages", headers=auth(token))
         assert messages.status_code == 200
         assert [item["id"] for item in messages.json()] == ["m1", "m2"]
 
@@ -185,9 +181,7 @@ async def test_restart_with_durable_log_replays_retained_events(
     await new_store.initialize()
     new_broker = EventBroker(event_log=SqliteEventLog(new_store))
     try:
-        sink, subscription, replay = await new_broker.asubscribe(
-            _CID, last_event_id=first.event_id
-        )
+        sink, subscription, replay = await new_broker.asubscribe(_CID, last_event_id=first.event_id)
         assert replay.resync_reason is None
         assert [event.event_id for event in replay.events] == [
             terminal.event_id - 1,
@@ -225,21 +219,15 @@ async def test_restart_with_durable_log_distinguishes_expired_and_unknown(
     await new_store.initialize()
     new_broker = EventBroker(event_log=SqliteEventLog(new_store))
     try:
-        _sink, expired_sub, expired = await new_broker.asubscribe(
-            _CID, last_event_id=0
-        )
+        _sink, expired_sub, expired = await new_broker.asubscribe(_CID, last_event_id=0)
         assert expired.resync_reason == RESYNC_EXPIRED
         new_broker.unsubscribe(_CID, expired_sub)
 
-        _sink, unknown_sub, unknown = await new_broker.asubscribe(
-            _CID, last_event_id=99
-        )
+        _sink, unknown_sub, unknown = await new_broker.asubscribe(_CID, last_event_id=99)
         assert unknown.resync_reason == RESYNC_UNKNOWN
         new_broker.unsubscribe(_CID, unknown_sub)
 
-        _sink, retained_sub, retained = await new_broker.asubscribe(
-            _CID, last_event_id=2
-        )
+        _sink, retained_sub, retained = await new_broker.asubscribe(_CID, last_event_id=2)
         assert retained.resync_reason is None
         assert [event.event_id for event in retained.events] == [3, 4]
         new_broker.unsubscribe(_CID, retained_sub)
@@ -267,9 +255,7 @@ async def test_telegram_chat_restart_resync_reconciles_identity_state_and_permis
     last_event_id = old_sink.last_event_id
 
     new_broker = EventBroker()
-    sink, subscription, replay = new_broker.subscribe(
-        telegram_cid, last_event_id=last_event_id
-    )
+    sink, subscription, replay = new_broker.subscribe(telegram_cid, last_event_id=last_event_id)
     try:
         assert replay.resync_reason == "unknown"
         clock = FakeClock()
@@ -313,18 +299,12 @@ async def test_telegram_chat_restart_resync_reconciles_identity_state_and_permis
         prompt_service=FakePromptService(),
         permission_router=FakePermissionRouter((pending,)),
     )
-    app = create_app(
-        cast(Any, core), settings, broker=new_broker, token_store=store
-    )
-    app.state.session_conv_index.register(
-        "ses_tg", ConversationKey(telegram_cid)
-    )
+    app = create_app(cast(Any, core), settings, broker=new_broker, token_store=store)
+    app.state.session_conv_index.register("ses_tg", ConversationKey(telegram_cid))
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        messages = await client.get(
-            "/v1/conversations/ses_1/messages", headers=auth(token)
-        )
+        messages = await client.get("/v1/conversations/ses_1/messages", headers=auth(token))
         assert messages.status_code == 200
         assert [item["id"] for item in messages.json()] == ["m1", "m2"]
 

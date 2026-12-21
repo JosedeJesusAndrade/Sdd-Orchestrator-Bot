@@ -66,14 +66,8 @@ class TopBar:
     def apply_horizontal_padding(self, padding: int) -> None:
         """Apply the responsive lateral padding, preserving vertical spacing."""
         current = self.control.padding
-        top = (
-            current.top
-            if isinstance(current, ft.Padding)
-            else DS.spacing.md + DS.spacing.xs // 4
-        )
-        bottom = (
-            current.bottom if isinstance(current, ft.Padding) else DS.spacing.md
-        )
+        top = current.top if isinstance(current, ft.Padding) else DS.spacing.md + DS.spacing.xs // 4
+        bottom = current.bottom if isinstance(current, ft.Padding) else DS.spacing.md
         self.control.padding = ft.Padding.only(
             left=padding,
             right=padding,
@@ -131,9 +125,7 @@ def build_top_bar(
         bgcolor=DS.colors.alpha(DS.colors.warning, 0.14),
         border=ft.Border.all(1, DS.colors.warning),
         border_radius=DS.radii.small,
-        padding=ft.Padding.symmetric(
-            horizontal=DS.spacing.sm, vertical=DS.spacing.xs
-        ),
+        padding=ft.Padding.symmetric(horizontal=DS.spacing.sm, vertical=DS.spacing.xs),
         tooltip=CLI_MODE_TOOLTIP,
         content=ft.Text(
             value=CLI_MODE_BADGE,

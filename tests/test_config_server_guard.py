@@ -121,8 +121,6 @@ def test_other_allow_remote_env_values_disable_the_opt_in() -> None:
 
 def test_importing_config_with_a_non_loopback_host_does_not_fail() -> None:
     """The guard must run at startup, not at import (no config side effects)."""
-    for _raw, result in _import_configs(
-        ("",), {"OPENCODE_SERVER_HOST": "0.0.0.0"}
-    ):
+    for _raw, result in _import_configs(("",), {"OPENCODE_SERVER_HOST": "0.0.0.0"}):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "False"

@@ -58,9 +58,7 @@ class SqliteEventLog:
     def clock(self) -> Callable[[], float]:
         return self._clock
 
-    async def append_event(
-        self, event: EventEnvelope, *, now: float
-    ) -> LogPruneOutcome | None:
+    async def append_event(self, event: EventEnvelope, *, now: float) -> LogPruneOutcome | None:
         result = await self._store.append_event(
             event.conversation,
             event.event_id,
@@ -79,9 +77,7 @@ class SqliteEventLog:
     async def read_after(
         self, conversation: str, last_event_id: int, up_to: int
     ) -> tuple[EventEnvelope, ...] | None:
-        result = await self._store.read_after(
-            conversation, last_event_id, up_to
-        )
+        result = await self._store.read_after(conversation, last_event_id, up_to)
         if isinstance(result, StateDbFailure):
             return None
         return tuple(_to_envelope(row) for row in result)
@@ -89,9 +85,7 @@ class SqliteEventLog:
     async def load_conversation(
         self, conversation: str, *, max_buffer: int
     ) -> EventLogState | None:
-        result = await self._store.load_conversation(
-            conversation, max_buffer=max_buffer
-        )
+        result = await self._store.load_conversation(conversation, max_buffer=max_buffer)
         if isinstance(result, StateDbFailure):
             return None
         return EventLogState(
@@ -100,14 +94,10 @@ class SqliteEventLog:
             events=tuple(_to_envelope(row) for row in result.events),
         )
 
-    async def save_cursor(
-        self, conversation: str, cursor: int, *, now: float
-    ) -> bool:
+    async def save_cursor(self, conversation: str, cursor: int, *, now: float) -> bool:
         return await self._store.save_cursor(conversation, cursor, now=now)
 
-    async def prune_conversation(
-        self, conversation: str
-    ) -> LogPruneOutcome | None:
+    async def prune_conversation(self, conversation: str) -> LogPruneOutcome | None:
         result = await self._store.prune_conversation(conversation)
         if isinstance(result, StateDbFailure):
             return None

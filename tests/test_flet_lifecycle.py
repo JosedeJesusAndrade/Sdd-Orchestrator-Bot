@@ -106,6 +106,7 @@ async def test_unreachable_api_raises_a_transport_error(tmp_path: Path) -> None:
         )
     await http.aclose()
 
+
 def test_retry_after_transport_failure_reuses_the_same_client_msg_id(
     tmp_path: Path,
 ) -> None:

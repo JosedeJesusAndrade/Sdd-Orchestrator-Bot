@@ -632,17 +632,11 @@ def normalize_telegram_stream_edit_interval_s(raw: str | None) -> float:
 #: SQLite path for API state (idempotency + durable SSE event log).
 API_STATE_DB = normalize_state_db_path(os.getenv("API_STATE_DB"))
 #: Coalescing window (ms) for ephemeral ``turn.delta`` emission; 0 = immediate.
-API_STREAM_DELTA_FLUSH_MS = normalize_stream_delta_flush_ms(
-    os.getenv("API_STREAM_DELTA_FLUSH_MS")
-)
+API_STREAM_DELTA_FLUSH_MS = normalize_stream_delta_flush_ms(os.getenv("API_STREAM_DELTA_FLUSH_MS"))
 #: Maximum durable events retained per conversation.
-API_EVENT_LOG_MAX_EVENTS = normalize_event_log_max_events(
-    os.getenv("API_EVENT_LOG_MAX_EVENTS")
-)
+API_EVENT_LOG_MAX_EVENTS = normalize_event_log_max_events(os.getenv("API_EVENT_LOG_MAX_EVENTS"))
 #: Maximum age (seconds) of durable events retained per conversation.
-API_EVENT_LOG_TTL_SECONDS = normalize_event_log_ttl_seconds(
-    os.getenv("API_EVENT_LOG_TTL_SECONDS")
-)
+API_EVENT_LOG_TTL_SECONDS = normalize_event_log_ttl_seconds(os.getenv("API_EVENT_LOG_TTL_SECONDS"))
 #: Flet/APK streaming refresh rate (page updates per second; default 20).
 FLET_STREAM_MAX_FPS = normalize_flet_stream_max_fps(os.getenv("FLET_STREAM_MAX_FPS"))
 #: Telegram streaming edit throttle, seconds between bubble edits (default 1.0).
@@ -654,9 +648,7 @@ API_SSE_HEARTBEAT = _float(os.getenv("API_SSE_HEARTBEAT"), 20.0)
 #: Max simultaneous turns across DISTINCT sessions of one conversation (P2).
 #: Default 3, valid range 1-8; invalid/out-of-range values fall back to 3 + WARN.
 #: ``server`` uses this limit; ``cli`` is serial (effective 1) regardless.
-API_MAX_CONCURRENT_TURNS = normalize_max_concurrent_turns(
-    os.getenv("API_MAX_CONCURRENT_TURNS")
-)
+API_MAX_CONCURRENT_TURNS = normalize_max_concurrent_turns(os.getenv("API_MAX_CONCURRENT_TURNS"))
 #: OPTIONAL per-client sub-cap on top of the GLOBAL limit (R-LIMIT-06).
 #: Unset/empty = feature OFF (``None``). A valid value is 1-8; an out-of-range or
 #: unparseable value is also OFF (``None``) with a WARN (symmetric with the global

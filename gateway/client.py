@@ -113,9 +113,7 @@ class ConversationsCapability(Protocol):
         self, handle: str, title: str | None = None
     ) -> dto.OpenConversationResponse: ...
 
-    async def rename_conversation(
-        self, real_id: str, title: str
-    ) -> dto.SessionInfoOut | None: ...
+    async def rename_conversation(self, real_id: str, title: str) -> dto.SessionInfoOut | None: ...
 
 
 class SessionsCapability(Protocol):

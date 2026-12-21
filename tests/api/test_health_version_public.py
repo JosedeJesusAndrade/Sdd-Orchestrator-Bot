@@ -43,9 +43,7 @@ def _core(health_service: Any) -> Any:
 
 
 def _build(tmp_path: Path, core: Any) -> TestClient:
-    settings = replace(
-        ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db")
-    )
+    settings = replace(ApiSettings.from_config(), tokens_path=str(tmp_path / "tokens.db"))
     store = TokenStore(settings.tokens_path)
     app = create_app(cast(Any, core), settings, token_store=store)
     return TestClient(app)

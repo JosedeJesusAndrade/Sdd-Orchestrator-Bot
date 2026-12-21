@@ -32,7 +32,7 @@ _FORBIDDEN_PRODUCTION: tuple[tuple[str, re.Pattern[str]], ...] = (
         "v1 session/event/permission/abort route",
         re.compile(
             r"(?<!api)/session/|[\"']/session[\"']|(?:[\"']|POST |GET )/permission|"
-            r"(?<!api)/abort\b|[\"']/event[\"']"
+            r"(?<!api)/abort\b|[\"']/event\b"
         ),
     ),
     ("removed db CLI command", re.compile(r"\bopencode\s+db\b")),
@@ -81,14 +81,40 @@ def _relative(path: Path) -> str:
     return path.relative_to(PROJECT_ROOT).as_posix()
 
 
+_TEMPLATE_PLACEHOLDER = re.compile(r"\{[^{}]*\}")
+_FSTRING_PREFIX = re.compile(r"(?<!\w)[fF](?=[\"'])")
+
+
+def _normalize_template_line(line: str) -> str:
+    """Best-effort normalization of f-string/template forms for static scanning.
+
+    Strips ``f`` prefixes and placeholder braces so routes built as
+    ``f"{base}/permission/{pid}/reply"`` collapse to a literal-looking path
+    that the forbidden route patterns can inspect.
+    """
+    stripped = _TEMPLATE_PLACEHOLDER.sub("", line)
+    return _FSTRING_PREFIX.sub("", stripped)
+
+
+def _scan_text(
+    text: str,
+    patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    source: str,
+) -> list[str]:
+    offenders: list[str] = []
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        normalized = _normalize_template_line(line)
+        for label, pattern in patterns:
+            if pattern.search(line) or pattern.search(normalized):
+                offenders.append(f"{source}:{line_no}: {label}: {line.strip()}")
+    return offenders
+
+
 def _scan_lines(files: list[Path], patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> list[str]:
     offenders: list[str] = []
     for path in files:
         text = path.read_text(encoding="utf-8")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            for label, pattern in patterns:
-                if pattern.search(line):
-                    offenders.append(f"{_relative(path)}:{line_no}: {label}: {line.strip()}")
+        offenders.extend(_scan_text(text, patterns, _relative(path)))
     return offenders
 
 
@@ -186,3 +212,68 @@ def test_docs_have_no_v1_commands_or_removed_username_env() -> None:
     docs_text = "\n".join(path.read_text(encoding="utf-8") for path in _doc_files())
     assert "OPENCODE_PASSWORD" in docs_text
     assert "OPENCODE_SERVER_PASSWORD" in docs_text
+
+
+def test_static_guard_scanner_catches_literal_and_template_v1_forms() -> None:
+    forbidden_snippets = [
+        'url = "/global/health"',
+        'url = "/config/providers"',
+        'endpoint = "prompt_async"',
+        'url = "/session/status"',
+        'url = f"/session/{sid}/abort"',
+        'url = "/session/ses_1/abort"',
+        'url = f"/session/{sid}/message"',
+        'url = "/permission"',
+        'url = "POST /permission"',
+        'url = f"/permission/{pid}/reply"',
+        'url = f"{base}/permission/{pid}/reply"',
+        'url = "/event"',
+        'url = f"/event?directory={d}"',
+        'url = f"{base}/event?since={since}"',
+        'url = f"/api/session?directory={d}"',
+        'username = os.environ["OPENCODE_SERVER_USERNAME"]',
+        'command = "opencode db query"',
+        'argv = ["opencode", "models", "--verbose"]',
+        'event = "message.part.delta"',
+        'event = "message.updated"',
+        'event = "session.status"',
+        'event = "session.error"',
+    ]
+    for snippet in forbidden_snippets:
+        offenders = _scan_text(snippet, _FORBIDDEN_PRODUCTION, "<snippet>")
+        assert offenders, f"guard missed forbidden v1 snippet: {snippet!r}"
+
+    allowed_production_snippets = [
+        'url = "/api/info"',
+        'url = "/api/event"',
+        'url = "/api/session/active"',
+        'url = "/api/provider"',
+        'url = "/api/permission/request"',
+        'url = f"/api/session/{sid}"',
+        'url = f"/api/session/{sid}/message"',
+        'url = f"/api/session/{sid}/permission/{pid}/reply"',
+        'url = f"/api/session/{sid}/prompt"',
+    ]
+    for snippet in allowed_production_snippets:
+        offenders = _scan_text(snippet, _FORBIDDEN_PRODUCTION, "<snippet>")
+        assert offenders == [], f"guard false positive for v2 snippet: {snippet!r}"
+
+    allowed_docs_snippets = [
+        "apksigner verify --verbose <apk>",
+        "OPENCODE_SERVER_PASSWORD=secret  # documented legacy fallback",
+    ]
+    for snippet in allowed_docs_snippets:
+        offenders = _scan_text(snippet, _FORBIDDEN_DOCS, "<docs>")
+        assert offenders == [], f"docs guard false positive: {snippet!r}"
+
+    forbidden_docs_snippets = [
+        "OPENCODE_SERVER_USERNAME=opencode",
+        "POST /session",
+        "POST /permission/ses_1/reply",
+        "opencode db query",
+        "opencode models --verbose",
+        "curl http://localhost:4096/session/status",
+    ]
+    for snippet in forbidden_docs_snippets:
+        offenders = _scan_text(snippet, _FORBIDDEN_DOCS, "<docs>")
+        assert offenders, f"docs guard missed forbidden v1 snippet: {snippet!r}"

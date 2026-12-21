@@ -190,23 +190,17 @@ class TelegramEventPump:
             self._reconnects += 1
             await self._sleep(delay)
 
-    async def reconcile(self, *, reason: str = "resync", event: Event | None = None) -> ResyncSnapshot:
+    async def reconcile(
+        self, *, reason: str = "resync", event: Event | None = None
+    ) -> ResyncSnapshot:
         """Fetch server truth and dispatch recovery callbacks without resubmitting."""
-        state = await self._call(
-            self._gateway.state(), None, "state"
-        )
-        sessions = await self._call(
-            self._gateway.list_sessions(), None, "list_sessions"
-        )
+        state = await self._call(self._gateway.state(), None, "state")
+        sessions = await self._call(self._gateway.list_sessions(), None, "list_sessions")
         handle = self._active_handle(state, sessions)
         messages: list[dto.MessageOut] = []
         if handle is not None:
-            messages = await self._call(
-                self._gateway.messages(handle), messages, "messages"
-            )
-        permissions = await self._call(
-            self._gateway.list_permissions(), [], "list_permissions"
-        )
+            messages = await self._call(self._gateway.messages(handle), messages, "messages")
+        permissions = await self._call(self._gateway.list_permissions(), [], "list_permissions")
         snapshot = ResyncSnapshot(
             reason=reason,
             state=state,

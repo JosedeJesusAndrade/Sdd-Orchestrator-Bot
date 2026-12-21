@@ -58,9 +58,7 @@ class _Store:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return _session("default", self._real_id)
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return _session(name, self._real_id)
 
     async def get_model(self, conversation_id: ConversationKey) -> str:
@@ -71,9 +69,7 @@ class _Store:
     ) -> Any:
         return default
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 1
 
     async def update_session_id_for(
@@ -83,9 +79,7 @@ class _Store:
 
 
 class _IdleClient:
-    async def get_session_status(
-        self, session_id: str, *, directory: Any = None
-    ) -> str | None:
+    async def get_session_status(self, session_id: str, *, directory: Any = None) -> str | None:
         return "idle"
 
     async def abort(self, session_id: str, *, directory: Any = None) -> bool:
@@ -271,9 +265,7 @@ async def test_sub_cap_on_limits_a_single_client() -> None:
     backend = _BlockingBackend()
     service = _service(limit=5, per_client_max_turns=2, backend=backend)
     for index in ("c1", "c2"):
-        accepted = await service.submit(
-            conv("a"), index, "p", cast(Any, _View()), background=True
-        )
+        accepted = await service.submit(conv("a"), index, "p", cast(Any, _View()), background=True)
         assert accepted.accepted is True
 
     # Client A hit its sub-cap even though the global ceiling has room.
@@ -297,7 +289,9 @@ async def test_two_concurrent_submits_cannot_double_claim_the_last_slot(
     backend = _BlockingBackend()
     service = _service(limit=1, backend=backend)
 
-    async def fake_reconcile(conversation_id: ConversationKey, session_name: str) -> ReconcileResult:
+    async def fake_reconcile(
+        conversation_id: ConversationKey, session_name: str
+    ) -> ReconcileResult:
         await asyncio.sleep(0)
         return ReconcileResult(session_id="ses_x", server_status="idle")
 
@@ -326,9 +320,7 @@ def _container(service: PromptService) -> Any:
 
     from tests.handler_fakes import gateway_container
 
-    return gateway_container(
-        SimpleNamespace(prompt_service=service), message_sender=FakeSender()
-    )
+    return gateway_container(SimpleNamespace(prompt_service=service), message_sender=FakeSender())
 
 
 async def test_telegram_turn_occupies_a_global_slot() -> None:
@@ -336,9 +328,7 @@ async def test_telegram_turn_occupies_a_global_slot() -> None:
     service = _service(limit=3, backend=backend)
 
     task = asyncio.create_task(
-        handle_message(
-            make_update(FakeMessage("hola")), make_context(_container(service))
-        )
+        handle_message(make_update(FakeMessage("hola")), make_context(_container(service)))
     )
     try:
         await _spin_until(backend.started.is_set)

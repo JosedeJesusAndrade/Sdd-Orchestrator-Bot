@@ -316,9 +316,7 @@ class SidebarSnapshotOut(_ApiModel):
     @classmethod
     def from_core(cls, snapshot: CoreSidebarSnapshot) -> SidebarSnapshotOut:
         return cls(
-            sessions=[
-                ConversationSummaryOut.from_core(item) for item in snapshot.sessions
-            ],
+            sessions=[ConversationSummaryOut.from_core(item) for item in snapshot.sessions],
             active_real_id=snapshot.active_real_id,
             workdir=snapshot.workdir,
             model=snapshot.model,
@@ -570,7 +568,9 @@ class PullRequestBranchNameOut(_ApiModel):
 
 class PullRequestCreateRequest(_ApiModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    branch_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = None
+    branch_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None = (
+        None
+    )
 
 
 class PullRequestOutcomeOut(_ApiModel):

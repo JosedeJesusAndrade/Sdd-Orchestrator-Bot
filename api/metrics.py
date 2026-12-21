@@ -190,9 +190,7 @@ class Histogram:
         cumulative = 0
         for bound, bucket_count in zip(self.buckets, bucket_counts, strict=True):
             cumulative += bucket_count
-            lines.append(
-                f"{self.name}_bucket{_render_bucket_labels(key, bound)} {cumulative}"
-            )
+            lines.append(f"{self.name}_bucket{_render_bucket_labels(key, bound)} {cumulative}")
         lines.append(f"{self.name}_bucket{_render_bucket_labels(key, float('inf'))} {cumulative}")
         lines.append(f"{self.name}_sum{_render_labels(key)} {_format_number(total_sum)}")
         lines.append(f"{self.name}_count{_render_labels(key)} {count}")

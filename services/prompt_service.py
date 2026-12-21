@@ -128,9 +128,7 @@ class SessionTurnKey:
     def __post_init__(self) -> None:
         """Reject a blank session handle at construction (F-P5)."""
         if not self.session_name or not self.session_name.strip():
-            raise ValueError(
-                "SessionTurnKey.session_name must be a non-empty, non-blank string"
-            )
+            raise ValueError("SessionTurnKey.session_name must be a non-empty, non-blank string")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,9 +153,7 @@ class TurnContext:
     def __post_init__(self) -> None:
         """Validate the frozen invariants at construction (F-P5)."""
         if not self.session_name or not self.session_name.strip():
-            raise ValueError(
-                "TurnContext.session_name must be a non-empty, non-blank string"
-            )
+            raise ValueError("TurnContext.session_name must be a non-empty, non-blank string")
         if not self.model or not str(self.model).strip():
             raise ValueError("TurnContext.model must be a non-empty string")
         if (
@@ -260,9 +256,7 @@ class PromptService:
         # Effective concurrency policy (P1b). ``server`` admits up to the
         # process-wide GLOBAL limit of DISTINCT sessions; ``cli`` is serial (1).
         # Normalize through the single shared clamp (R-LIMIT-01).
-        self._effective_global_limit = normalize_max_concurrent_turns(
-            max_concurrent_turns
-        )
+        self._effective_global_limit = normalize_max_concurrent_turns(max_concurrent_turns)
         self._parallel_enabled = parallel_enabled
 
         # Admission is delegated to an injectable policy (OCP). The default is
@@ -273,9 +267,7 @@ class PromptService:
         if concurrency_policy is not None:
             self._concurrency_policy: ConcurrencyPolicy = concurrency_policy
         else:
-            base_policy: ConcurrencyPolicy = GlobalLimitPolicy(
-                self._effective_global_limit
-            )
+            base_policy: ConcurrencyPolicy = GlobalLimitPolicy(self._effective_global_limit)
             if per_client_max_turns is not None:
                 base_policy = PerClientCapPolicy(base_policy, per_client_max_turns)
             self._concurrency_policy = base_policy
@@ -363,9 +355,7 @@ class PromptService:
             for key, busy in self._server_busy.items()
             if key.conversation_id == conversation_id and busy
         )
-        active.update(
-            key for key in self._reserved if key.conversation_id == conversation_id
-        )
+        active.update(key for key in self._reserved if key.conversation_id == conversation_id)
         return active
 
     def active_turns(self, conversation_id: ConversationKey) -> int:
@@ -406,9 +396,7 @@ class PromptService:
         compatibility; the policy is conversation-agnostic (the optional
         per-client sub-cap inspects ``target.conversation_id`` itself).
         """
-        return self._concurrency_policy.evaluate(
-            self._global_active_keys(), target
-        )
+        return self._concurrency_policy.evaluate(self._global_active_keys(), target)
 
     @property
     def max_concurrent_turns(self) -> int:
@@ -457,17 +445,9 @@ class PromptService:
             # F-P5: TurnContext rejects an empty model; fall back to the default.
             model = DEFAULT_MODEL
         provider = await self._store.get_chat_setting(conversation_id, "provider", "opencode")
-        agent = await self._store.get_chat_setting(
-            conversation_id, "agent", "sdd-orchestrator"
-        )
-        timeout = await self._store.get_chat_setting(
-            conversation_id, "timeout", OPENCODE_TIMEOUT
-        )
-        if (
-            isinstance(timeout, (int, float))
-            and not isinstance(timeout, bool)
-            and timeout <= 0
-        ):
+        agent = await self._store.get_chat_setting(conversation_id, "agent", "sdd-orchestrator")
+        timeout = await self._store.get_chat_setting(conversation_id, "timeout", OPENCODE_TIMEOUT)
+        if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout <= 0:
             # F-P5: a non-positive timeout is invalid; fall back to the default.
             timeout = OPENCODE_TIMEOUT
         workdir = await self._resolve_workdir_for(conversation_id, origin_name)
@@ -605,9 +585,7 @@ class PromptService:
         task.add_done_callback(_on_done)
         return reconciled
 
-    def _clear_background_task(
-        self, key: SessionTurnKey, task: asyncio.Task[Any]
-    ) -> None:
+    def _clear_background_task(self, key: SessionTurnKey, task: asyncio.Task[Any]) -> None:
         """Consume a background task outcome and drop a stale registration.
 
         ``execute`` already pops ``_running`` and releases ``_reserved`` in its
@@ -641,9 +619,9 @@ class PromptService:
         # A reserved-but-not-yet-registered turn counts as local running: it is
         # an accepted turn of THIS session, never a stale orphan to abort
         # (R-CANCEL-02).
-        local_running = self.is_local_running(
-            conversation_id, session_name
-        ) or key in self._reserved
+        local_running = (
+            self.is_local_running(conversation_id, session_name) or key in self._reserved
+        )
         if self._server_client is None:
             self._server_busy[key] = local_running
             return ReconcileResult(session_id=session_id, busy=local_running)
@@ -753,9 +731,7 @@ class PromptService:
             )
             return None
 
-    async def abort_session(
-        self, conversation_id: ConversationKey, session_name: str
-    ) -> bool:
+    async def abort_session(self, conversation_id: ConversationKey, session_name: str) -> bool:
         """Best-effort abort of the NAMED session's turn on the server.
 
         Returns True when the abort was requested. Used on disconnect so a
@@ -911,9 +887,7 @@ class PromptService:
     ) -> int:
         """Increment the ORIGIN session's prompt count (not the active one)."""
         try:
-            return await self._store.increment_prompt_count_for(
-                conversation_id, session_name
-            )
+            return await self._store.increment_prompt_count_for(conversation_id, session_name)
         except Exception as e:
             logger.warning(
                 "Failed to increment prompt count",
@@ -952,9 +926,7 @@ class PromptService:
 
         current = asyncio.current_task()
         if key in self._running and self._running[key] is not current:
-            raise PromptAlreadyRunningError(
-                f"Session {session_name} already has a running prompt"
-            )
+            raise PromptAlreadyRunningError(f"Session {session_name} already has a running prompt")
 
         masked_cid = mask_conversation_key(conversation_id)
         start_time = time.monotonic()
@@ -1022,9 +994,7 @@ class PromptService:
             # only when the progress handle actually implements ``DeltaHandle``
             # (older frontends/doubles keep working untouched).
             on_delta: Callable[[str], Awaitable[None]] | None = (
-                handle.delta
-                if live_progress and isinstance(handle, DeltaHandle)
-                else None
+                handle.delta if live_progress and isinstance(handle, DeltaHandle) else None
             )
 
             progress_task: asyncio.Task[Any] | None = None
@@ -1075,9 +1045,7 @@ class PromptService:
             remember_session_id(result.get("session_id"))
 
             # 4. Deliver response
-            await self._deliver_response(
-                ctx, result, handle, view, session_id=resolved_session_id
-            )
+            await self._deliver_response(ctx, result, handle, view, session_id=resolved_session_id)
 
             stdout: str = result["stdout"]
             return stdout
@@ -1145,9 +1113,7 @@ class PromptService:
 
     # ── Internal: AI backend execution ──────────────────────────────
 
-    async def _create_backend(
-        self, key: SessionTurnKey, provider: str
-    ) -> AIBackend:
+    async def _create_backend(self, key: SessionTurnKey, provider: str) -> AIBackend:
         """Build a fresh backend for this session and cache it under its key.
 
         F3: one backend instance per session. Stored BEFORE the cancel check so a
@@ -1350,9 +1316,7 @@ class PromptService:
 
         from utils.logging import mask_conversation_key
 
-        delivered_session_id = (
-            session_id or result.get("session_id") or ctx.real_id
-        )
+        delivered_session_id = session_id or result.get("session_id") or ctx.real_id
         logger.info(
             "OpenCode response delivered",
             extra={
@@ -1421,9 +1385,7 @@ class PromptService:
             )
             return
 
-        bound = await self._store.update_session_id_for(
-            conversation_id, session_name, real_id
-        )
+        bound = await self._store.update_session_id_for(conversation_id, session_name, real_id)
         if not bound:
             return
 

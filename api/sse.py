@@ -152,9 +152,7 @@ class EventLogPort(Protocol):
     persistence failure instead of raising.
     """
 
-    async def append_event(
-        self, event: EventEnvelope, *, now: float
-    ) -> LogPruneOutcome | None: ...
+    async def append_event(self, event: EventEnvelope, *, now: float) -> LogPruneOutcome | None: ...
 
     async def read_after(
         self, conversation: str, last_event_id: int, up_to: int
@@ -164,13 +162,9 @@ class EventLogPort(Protocol):
         self, conversation: str, *, max_buffer: int
     ) -> EventLogState | None: ...
 
-    async def save_cursor(
-        self, conversation: str, cursor: int, *, now: float
-    ) -> bool: ...
+    async def save_cursor(self, conversation: str, cursor: int, *, now: float) -> bool: ...
 
-    async def prune_conversation(
-        self, conversation: str
-    ) -> LogPruneOutcome | None: ...
+    async def prune_conversation(self, conversation: str) -> LogPruneOutcome | None: ...
 
     async def prune_all(self) -> int | None: ...
 
@@ -572,9 +566,7 @@ class ConversationEventSink:
         """Snapshot the per-turn progress sequence (for connect-time baseline)."""
         return {key: entry[0] for key, entry in self._progress.items()}
 
-    def take_progress(
-        self, seen: dict[str, int]
-    ) -> list[tuple[str, EventEnvelope]]:
+    def take_progress(self, seen: dict[str, int]) -> list[tuple[str, EventEnvelope]]:
         """Return per-turn progress newer than ``seen`` and advance ``seen``.
 
         Each returned event carries a fresh ``event_id``; ``seen`` is updated in
@@ -868,9 +860,7 @@ class ConversationEventSink:
             with contextlib.suppress(ValueError):
                 self._terminal_order.remove(victim)
             memory_floor = self._event_log is None or self._hydration_failed
-            if memory_floor and all(
-                event.event_id != terminal.event_id for event in self._ring
-            ):
+            if memory_floor and all(event.event_id != terminal.event_id for event in self._ring):
                 self._evicted_upto = max(self._evicted_upto, terminal.event_id)
 
     def _dispatch(self, event: EventEnvelope) -> None:
@@ -884,11 +874,7 @@ class ConversationEventSink:
     def _trim_ring(self, floor: int) -> None:
         while self._ring and self._ring[0].event_id <= floor:
             self._ring.popleft()
-        stale = [
-            key
-            for key, terminal in self._terminals.items()
-            if terminal.event_id <= floor
-        ]
+        stale = [key for key, terminal in self._terminals.items() if terminal.event_id <= floor]
         for key in stale:
             self._terminals.pop(key, None)
             with contextlib.suppress(ValueError):
@@ -958,14 +944,10 @@ class ConversationEventSink:
             try:
                 outcome = await log.append_event(item.event, now=self._now_seconds())
             except Exception as exc:
-                self._mark_degraded(
-                    item.event.event_id, operation="append_event", exc=exc
-                )
+                self._mark_degraded(item.event.event_id, operation="append_event", exc=exc)
                 return
             if outcome is None:
-                self._mark_degraded(
-                    item.event.event_id, operation="append_event"
-                )
+                self._mark_degraded(item.event.event_id, operation="append_event")
                 return
             if outcome.floor > self._evicted_upto:
                 self._evicted_upto = outcome.floor
@@ -975,9 +957,7 @@ class ConversationEventSink:
         if self._persistence_degraded:
             return
         try:
-            saved = await log.save_cursor(
-                self.conversation, item.cursor, now=self._now_seconds()
-            )
+            saved = await log.save_cursor(self.conversation, item.cursor, now=self._now_seconds())
         except Exception as exc:
             self._mark_degraded(item.cursor, operation="save_cursor", exc=exc)
             return
@@ -1006,9 +986,7 @@ class ConversationEventSink:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._cursor_timer = loop.call_later(
-            self._cursor_flush_interval, self._on_cursor_timer
-        )
+        self._cursor_timer = loop.call_later(self._cursor_flush_interval, self._on_cursor_timer)
 
     def _on_cursor_timer(self) -> None:
         self._cursor_timer = None
@@ -1147,9 +1125,7 @@ class EventBroker:
     def _evict_idle(self, *, keep: str | None = None) -> None:
         while len(self._sinks) > self._max_sinks:
             candidates = [
-                cid
-                for cid, sink in self._sinks.items()
-                if cid != keep and sink.evictable
+                cid for cid, sink in self._sinks.items() if cid != keep and sink.evictable
             ]
             if not candidates:
                 break
@@ -1256,9 +1232,7 @@ async def event_stream(
             yield resync.to_wire()
         elif replay.events:
             replayed_max_id = max(event.event_id for event in replay.events)
-            replayed = [
-                event for event in replay.events if _matches_session(event, session_filter)
-            ]
+            replayed = [event for event in replay.events if _matches_session(event, session_filter)]
             logger.info(
                 "SSE replaying buffered events",
                 extra={

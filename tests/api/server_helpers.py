@@ -104,10 +104,7 @@ def assert_port_is_closed(
         error = _rebind_error(host, port)
         if error is None:
             return
-        if (
-            error.errno != errno.EADDRINUSE
-            or time.monotonic() >= deadline
-        ):
+        if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
             raise AssertionError(
                 f"port {host}:{port} cannot be re-bound after teardown: {error}"
             ) from error

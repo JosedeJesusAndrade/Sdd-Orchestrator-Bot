@@ -144,9 +144,9 @@ def test_no_dangerous_or_extra_android_permissions_declared() -> None:
 
 
 def test_cleartext_blocked_and_allowbackup_false_configured() -> None:
-    assert not any(
-        "usesCleartextTraffic" in line for line in _active_pyproject_lines()
-    ), "usesCleartextTraffic must stay absent/commented"
+    assert not any("usesCleartextTraffic" in line for line in _active_pyproject_lines()), (
+        "usesCleartextTraffic must stay absent/commented"
+    )
     config = _load_pyproject()
     manifest_app = config["tool"]["flet"]["android"]["manifest_application"]
     allow_backup = manifest_app["allowBackup"]
@@ -157,9 +157,7 @@ def test_cleartext_blocked_and_allowbackup_false_configured() -> None:
 def test_client_code_has_no_tls_verification_bypass() -> None:
     assert _client_python_files(), "expected packaged client Python sources"
     offenses = _tls_bypass_offenses()
-    assert offenses == [], "client code must use standard TLS verification:\n" + "\n".join(
-        offenses
-    )
+    assert offenses == [], "client code must use standard TLS verification:\n" + "\n".join(offenses)
 
 
 def _tracked_files() -> list[str]:
@@ -181,9 +179,7 @@ def test_no_keystores_secrets_or_env_files_tracked() -> None:
         name = path.name
         if path.suffix.lower() in _FORBIDDEN_ARCHIVE_SUFFIXES:
             offenders.append(f"artifact/keystore tracked: {raw}")
-        if name in _FORBIDDEN_TRACKED_NAMES or name.startswith(
-            _FORBIDDEN_TRACKED_PREFIXES
-        ):
+        if name in _FORBIDDEN_TRACKED_NAMES or name.startswith(_FORBIDDEN_TRACKED_PREFIXES):
             offenders.append(f"runtime state/secret file tracked: {raw}")
         if name == ".env" or (name.startswith(".env.") and name not in _EXAMPLE_FILES):
             offenders.append(f"env file tracked: {raw}")
@@ -201,8 +197,8 @@ def test_no_keystores_secrets_or_env_files_tracked() -> None:
             content_offenders.append(f"private key material: {raw}")
         if _TELEGRAM_TOKEN_RE.search(text):
             content_offenders.append(f"telegram bot token pattern: {raw}")
-    assert content_offenders == [], (
-        "secret material in tracked files:\n" + "\n".join(content_offenders)
+    assert content_offenders == [], "secret material in tracked files:\n" + "\n".join(
+        content_offenders
     )
 
 
@@ -212,9 +208,7 @@ def test_workflows_do_not_run_flet_or_flutter_builds() -> None:
     for workflow in workflows:
         lowered = workflow.read_text(encoding="utf-8").lower()
         for forbidden in ("flet build", "flutter build", "flet_cli"):
-            assert forbidden not in lowered, (
-                f"{workflow.name} must not invoke {forbidden!r}"
-            )
+            assert forbidden not in lowered, f"{workflow.name} must not invoke {forbidden!r}"
 
 
 def test_hygiene_files_are_excluded_from_apk_package() -> None:

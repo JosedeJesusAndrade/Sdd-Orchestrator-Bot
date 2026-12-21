@@ -124,9 +124,7 @@ async def test_cancel_when_not_running_reports_no_prompt() -> None:
 
 
 async def test_open_goes_through_submit_active_and_maps_busy_copy() -> None:
-    prompt = _OpenPromptService(
-        SubmissionResult(accepted=False, busy=True, reason="session_busy")
-    )
+    prompt = _OpenPromptService(SubmissionResult(accepted=False, busy=True, reason="session_busy"))
     sender = FakeSender()
     context = make_context(
         _container(prompt_service=prompt, message_sender=sender),

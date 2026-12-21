@@ -89,12 +89,10 @@ def test_histograms_render_cumulative_buckets() -> None:
     assert 'le="+Inf"' in text
     # The 0.02s observation lands in the <=0.05 bucket.
     assert (
-        'http_request_duration_seconds_bucket{method="GET",path="/v1/status",le="0.01"} 0'
-        in text
+        'http_request_duration_seconds_bucket{method="GET",path="/v1/status",le="0.01"} 0' in text
     )
     assert (
-        'http_request_duration_seconds_bucket{method="GET",path="/v1/status",le="0.05"} 1'
-        in text
+        'http_request_duration_seconds_bucket{method="GET",path="/v1/status",le="0.05"} 1' in text
     )
     assert "permission_latency_seconds_count 1" in text
     assert "permission_latency_seconds_sum 1.5" in text
@@ -137,4 +135,3 @@ def test_active_turns_is_pulled_from_the_core_at_scrape_time(tmp_path: Path) -> 
         response = client.get("/metrics", headers=auth(token))
     assert response.status_code == 200
     assert "active_turns 1" in response.text
-

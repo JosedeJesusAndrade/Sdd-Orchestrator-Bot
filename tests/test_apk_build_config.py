@@ -179,9 +179,7 @@ _DANGEROUS_PERMISSION_TOKENS = (
 
 def test_cleartext_and_permissions_are_not_enabled() -> None:
     text = _PYPROJECT.read_text(encoding="utf-8")
-    active_lines = [
-        line for line in text.splitlines() if not line.lstrip().startswith("#")
-    ]
+    active_lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     assert not any("usesCleartextTraffic" in line for line in active_lines)
     for token in _DANGEROUS_PERMISSION_TOKENS:
         assert not any(token in line for line in active_lines), (

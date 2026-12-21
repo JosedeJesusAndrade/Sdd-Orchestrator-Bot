@@ -99,9 +99,7 @@ async def _hydrated_sink(
     clock: FakeTime | None = None,
     name: str = "events.db",
 ) -> tuple[ConversationEventSink, SqliteStateStore, SqliteEventLog]:
-    store, log = _store(
-        tmp_path, name=name, max_events=max_events, ttl=ttl, clock=clock
-    )
+    store, log = _store(tmp_path, name=name, max_events=max_events, ttl=ttl, clock=clock)
     await store.initialize()
     sink = ConversationEventSink(
         conversation,
@@ -117,8 +115,7 @@ def _db_rows(tmp_path: Path, conversation: str = _CONV) -> list[tuple[int, str]]
     conn = sqlite3.connect(tmp_path / "events.db")
     try:
         rows = conn.execute(
-            "SELECT event_id, type FROM sse_events WHERE conversation = ? "
-            "ORDER BY event_id ASC",
+            "SELECT event_id, type FROM sse_events WHERE conversation = ? ORDER BY event_id ASC",
             (conversation,),
         ).fetchall()
         return [(int(row[0]), str(row[1])) for row in rows]
@@ -203,9 +200,7 @@ async def test_replay_across_restart_and_monotonic_ids_restored(
     await store2.initialize()
     broker2 = EventBroker(event_log=SqliteEventLog(store2, clock=clock), now_seconds=clock)
     try:
-        sink2, subscription, replay = await broker2.asubscribe(
-            _CONV, last_event_id=1
-        )
+        sink2, subscription, replay = await broker2.asubscribe(_CONV, last_event_id=1)
         assert replay.resync_reason is None
         assert [event.event_id for event in replay.events] == [2, 3]
         assert replay.events[-1].type == "turn.completed"
@@ -240,9 +235,7 @@ async def test_asubscribe_replay_and_live_delivery_do_not_duplicate(
         sink.append("turn.text", {"i": 1}, turn_id="t1")
         await sink.flush()
 
-        sink2, subscription, replay = await broker.asubscribe(
-            _CONV, last_event_id=1
-        )
+        sink2, subscription, replay = await broker.asubscribe(_CONV, last_event_id=1)
         assert [event.event_id for event in replay.events] == [2]
         live = sink2.append("turn.text", {"i": 2}, turn_id="t1")
         await sink2.flush()
@@ -303,9 +296,7 @@ async def test_hydration_restores_cursor_floor_ring_and_terminals(
         )
     await store.aclose()
 
-    replay_store = SqliteStateStore(
-        str(tmp_path / "events.db"), max_events=4, clock=clock
-    )
+    replay_store = SqliteStateStore(str(tmp_path / "events.db"), max_events=4, clock=clock)
     await replay_store.initialize()
     sink = ConversationEventSink(
         _CONV,
@@ -342,9 +333,7 @@ async def test_max_events_retention_advances_floor_and_resync_expired(
     tmp_path: Path,
 ) -> None:
     clock = FakeTime()
-    sink, store, _log = await _hydrated_sink(
-        tmp_path, max_events=2, clock=clock
-    )
+    sink, store, _log = await _hydrated_sink(tmp_path, max_events=2, clock=clock)
     try:
         for index in range(4):
             sink.append("turn.text", {"i": index}, turn_id="t1")
@@ -372,9 +361,7 @@ async def test_max_events_retention_advances_floor_and_resync_expired(
 
 async def test_ttl_expiry_prune_emits_expired(tmp_path: Path) -> None:
     clock = FakeTime()
-    sink, store, _log = await _hydrated_sink(
-        tmp_path, ttl=100.0, clock=clock
-    )
+    sink, store, _log = await _hydrated_sink(tmp_path, ttl=100.0, clock=clock)
     try:
         last = sink.append("turn.started", {}, turn_id="t1")
         sink.append("turn.completed", {"text": "done"}, turn_id="t1")
@@ -479,9 +466,7 @@ class FailingAppendLog:
         self.appends = 0
         self.reads = 0
 
-    async def append_event(
-        self, event: EventEnvelope, *, now: float
-    ) -> LogPruneOutcome | None:
+    async def append_event(self, event: EventEnvelope, *, now: float) -> LogPruneOutcome | None:
         self.appends += 1
         return None
 
@@ -496,9 +481,7 @@ class FailingAppendLog:
     ) -> EventLogState | None:
         return EventLogState(cursor=0, evicted_upto=0, events=())
 
-    async def save_cursor(
-        self, conversation: str, cursor: int, *, now: float
-    ) -> bool:
+    async def save_cursor(self, conversation: str, cursor: int, *, now: float) -> bool:
         return False
 
     async def prune_conversation(self, conversation: str) -> LogPruneOutcome | None:
@@ -549,9 +532,7 @@ async def test_append_exception_degrades_without_raising(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class RaisingLog(FailingAppendLog):
-        async def append_event(
-            self, event: EventEnvelope, *, now: float
-        ) -> LogPruneOutcome | None:
+        async def append_event(self, event: EventEnvelope, *, now: float) -> LogPruneOutcome | None:
             raise RuntimeError("db down")
 
     sink = ConversationEventSink("api:degraded", event_log=RaisingLog())
@@ -572,9 +553,7 @@ async def test_replay_read_failure_emits_unknown_resync(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     class ReadFailLog(FailingAppendLog):
-        async def append_event(
-            self, event: EventEnvelope, *, now: float
-        ) -> LogPruneOutcome | None:
+        async def append_event(self, event: EventEnvelope, *, now: float) -> LogPruneOutcome | None:
             return LogPruneOutcome(removed=0, floor=0)
 
     sink = ConversationEventSink("api:readfail", event_log=ReadFailLog())

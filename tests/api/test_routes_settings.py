@@ -65,9 +65,7 @@ def test_update_scalar_setting(tmp_path: Path) -> None:
     core, service = _core()
     client, _store, token, _cid = build_client(core, tmp_path)
     with client:
-        response = client.put(
-            "/v1/settings/timeout", json={"value": 45}, headers=auth(token)
-        )
+        response = client.put("/v1/settings/timeout", json={"value": 45}, headers=auth(token))
     assert response.status_code == 200
     assert response.json() == {"key": "timeout", "value": 45}
     assert service.set_calls == [("timeout", "45")]
@@ -77,9 +75,7 @@ def test_invalid_timeout_is_422(tmp_path: Path) -> None:
     core, _service = _core()
     client, _store, token, _cid = build_client(core, tmp_path)
     with client:
-        response = client.put(
-            "/v1/settings/timeout", json={"value": "abc"}, headers=auth(token)
-        )
+        response = client.put("/v1/settings/timeout", json={"value": "abc"}, headers=auth(token))
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_value"
     assert response.json()["error"]["kind"] == "settings"
@@ -89,9 +85,7 @@ def test_unknown_setting_is_422(tmp_path: Path) -> None:
     core, _service = _core()
     client, _store, token, _cid = build_client(core, tmp_path)
     with client:
-        response = client.put(
-            "/v1/settings/nonsense", json={"value": "x"}, headers=auth(token)
-        )
+        response = client.put("/v1/settings/nonsense", json={"value": "x"}, headers=auth(token))
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_value"
 

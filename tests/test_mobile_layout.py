@@ -336,10 +336,14 @@ def test_attach_and_mic_disabled_with_coming_soon_tooltip() -> None:
     composer = build_composer(workdir=".")
 
     attach = next(
-        c for c in _walk(composer.control) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.ADD
+        c
+        for c in _walk(composer.control)
+        if isinstance(c, ft.IconButton) and c.icon == ft.Icons.ADD
     )
     mic = next(
-        c for c in _walk(composer.control) if isinstance(c, ft.IconButton) and c.icon == ft.Icons.MIC
+        c
+        for c in _walk(composer.control)
+        if isinstance(c, ft.IconButton) and c.icon == ft.Icons.MIC
     )
     for button in (attach, mic):
         assert button.disabled is True

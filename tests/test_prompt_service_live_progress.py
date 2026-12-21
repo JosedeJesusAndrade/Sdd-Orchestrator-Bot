@@ -49,9 +49,7 @@ class _Store:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return self.active
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         if self.active is not None and self.active.name == name:
             return self.active
         return None
@@ -65,9 +63,7 @@ class _Store:
         self.increments += 1
         return self.increments
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         self.increments += 1
         return self.increments
 
@@ -219,9 +215,7 @@ async def test_live_backend_replaces_the_ticker(monkeypatch) -> None:
     try:
         await asyncio.wait_for(view.first_update.wait(), timeout=_WAIT_TIMEOUT)
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(
-                view.handle.second_update.wait(), timeout=_NO_TICK_TIMEOUT
-            )
+            await asyncio.wait_for(view.handle.second_update.wait(), timeout=_NO_TICK_TIMEOUT)
     finally:
         release.set()
     await asyncio.wait_for(run_task, timeout=_WAIT_TIMEOUT)
@@ -371,9 +365,7 @@ async def test_cli_backend_never_receives_on_delta_even_with_delta_handle(monkey
 
     monkeypatch.setattr(prompt_service, "PROGRESS_UPDATE_INTERVAL", 0.01)
     view = _DeltaView()
-    backend = _Backend(
-        live=False, result=AIBackendResult(stdout="listo"), gate=view.first_update
-    )
+    backend = _Backend(live=False, result=AIBackendResult(stdout="listo"), gate=view.first_update)
     service = PromptService(
         session_store=_Store(_session("ses_existing")), provider_factory=_Factory(backend)
     )

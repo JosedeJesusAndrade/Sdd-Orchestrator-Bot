@@ -288,10 +288,7 @@ class FletPermissionPresenter:
         """
         queued = self._current is not None
         visible_slots = 1 if self._current is not None else 0
-        while (
-            len(self._queue) + visible_slots >= self._max_pending
-            and self._queue
-        ):
+        while len(self._queue) + visible_slots >= self._max_pending and self._queue:
             dropped = self._queue.pop(0)
             await self._drop_overflow(dropped)
         if len(self._queue) + visible_slots >= self._max_pending:

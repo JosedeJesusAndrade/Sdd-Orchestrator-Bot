@@ -24,7 +24,9 @@ def _request(request_id: str, session_id: str) -> PermissionRequest:
 
 
 class FakePermissionRouter:
-    def __init__(self, pending: tuple[PermissionRequest, ...] = (), *, accepted: bool = True) -> None:
+    def __init__(
+        self, pending: tuple[PermissionRequest, ...] = (), *, accepted: bool = True
+    ) -> None:
         self._pending = pending
         self._accepted = accepted
         self.replies: list[tuple[str, PermissionDecision]] = []
@@ -47,9 +49,7 @@ def _register_owner(client: Any, session_id: str, cid: ConversationKey) -> None:
 
 
 def test_list_filters_to_authenticated_conversation(tmp_path: Path) -> None:
-    router = FakePermissionRouter(
-        pending=(_request("p1", "ses_a"), _request("p2", "ses_other"))
-    )
+    router = FakePermissionRouter(pending=(_request("p1", "ses_a"), _request("p2", "ses_other")))
     client, _store, token, cid = build_client(_core(router), tmp_path)
     _register_owner(client, "ses_a", cid)
     with client:

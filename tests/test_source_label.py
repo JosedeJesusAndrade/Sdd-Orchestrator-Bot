@@ -62,8 +62,8 @@ async def test_empty_source_label_adds_no_prefix(monkeypatch) -> None:
 
 
 def test_flet_chat_view_source_label_is_shared_app() -> None:
-    source = (
-        Path(__file__).resolve().parent.parent / "flet_app" / "flet_chat_view.py"
-    ).read_text(encoding="utf-8")
+    source = (Path(__file__).resolve().parent.parent / "flet_app" / "flet_chat_view.py").read_text(
+        encoding="utf-8"
+    )
     assert 'source_label = "📱 App"' in source
     assert "📱 Flet" not in source

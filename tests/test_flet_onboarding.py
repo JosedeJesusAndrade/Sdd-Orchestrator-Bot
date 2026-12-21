@@ -105,9 +105,7 @@ def test_detect_runtime_explicit_override_and_storage_fallback() -> None:
     assert detect_runtime({"FLET_APP_RUNTIME": "apk"}) is FletAppRuntime.APK
     assert detect_runtime({"FLET_APP_RUNTIME": " WORKSHOP "}) is FletAppRuntime.WORKSHOP
     assert (
-        detect_runtime(
-            {"FLET_APP_RUNTIME": "workshop", "FLET_APP_STORAGE_DATA": "/tmp/data"}
-        )
+        detect_runtime({"FLET_APP_RUNTIME": "workshop", "FLET_APP_STORAGE_DATA": "/tmp/data"})
         is FletAppRuntime.WORKSHOP
     )
     assert (
@@ -120,10 +118,7 @@ def test_detect_runtime_fails_closed_to_apk_with_storage() -> None:
     assert detect_runtime({}) is FletAppRuntime.WORKSHOP
     assert detect_runtime({"FLET_APP_STORAGE_DATA": ""}) is FletAppRuntime.WORKSHOP
     assert detect_runtime({"FLET_APP_STORAGE_DATA": "   "}) is FletAppRuntime.WORKSHOP
-    assert (
-        detect_runtime({"FLET_APP_STORAGE_DATA": "/data/user/0/app/files"})
-        is FletAppRuntime.APK
-    )
+    assert detect_runtime({"FLET_APP_STORAGE_DATA": "/data/user/0/app/files"}) is FletAppRuntime.APK
     # Invalid/blank explicit values are tolerated and fall back to storage/env.
     assert (
         detect_runtime({"FLET_APP_RUNTIME": "bogus", "FLET_APP_STORAGE_DATA": "/x"})
@@ -149,9 +144,7 @@ def test_detect_runtime_fails_closed_to_apk_with_storage() -> None:
         ("http://localhost:8000", "url_https_required"),
     ],
 )
-def test_validate_base_url_apk_rejects_invalid_or_insecure(
-    raw: str, error: str
-) -> None:
+def test_validate_base_url_apk_rejects_invalid_or_insecure(raw: str, error: str) -> None:
     result = validate_base_url(raw, runtime=FletAppRuntime.APK)
 
     assert result.ok is False
@@ -162,9 +155,7 @@ def test_validate_base_url_apk_rejects_invalid_or_insecure(
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "127.1.2.3", "::1", "0.0.0.0"])
 def test_validate_base_url_apk_rejects_loopback_even_over_https(host: str) -> None:
     formatted = f"[{host}]" if ":" in host else host
-    result = validate_base_url(
-        f"https://{formatted}:8443", runtime=FletAppRuntime.APK
-    )
+    result = validate_base_url(f"https://{formatted}:8443", runtime=FletAppRuntime.APK)
 
     assert result.ok is False
     assert result.error == "url_loopback"
@@ -179,12 +170,8 @@ def test_validate_base_url_apk_accepts_https_public_and_normalizes() -> None:
 
 
 def test_validate_base_url_workshop_allows_http_lan_and_loopback() -> None:
-    lan = validate_base_url(
-        "http://192.168.1.10:8000", runtime=FletAppRuntime.WORKSHOP
-    )
-    loopback = validate_base_url(
-        "http://127.0.0.1:8000/", runtime=FletAppRuntime.WORKSHOP
-    )
+    lan = validate_base_url("http://192.168.1.10:8000", runtime=FletAppRuntime.WORKSHOP)
+    loopback = validate_base_url("http://127.0.0.1:8000/", runtime=FletAppRuntime.WORKSHOP)
 
     assert lan.ok is True and lan.value == "http://192.168.1.10:8000"
     assert loopback.ok is True and loopback.value == "http://127.0.0.1:8000"
@@ -199,15 +186,9 @@ def test_validation_and_exchange_errors_have_actionable_copy() -> None:
     assert "localhost" in onboarding_error_message(OnboardingUrlError("url_loopback"))
     assert "usuario" in onboarding_error_message(OnboardingUrlError("url_credentials"))
     assert "código" in onboarding_error_message(OnboardingError("x", code="code_required"))
-    assert "401" in onboarding_error_message(
-        GatewayAuthError("unauthorized", status=401)
-    )
-    assert "404" in onboarding_error_message(
-        GatewayNotFoundError("not found", status=404)
-    )
-    assert "400" in onboarding_error_message(
-        GatewayValidationError("invalid", status=400)
-    )
+    assert "401" in onboarding_error_message(GatewayAuthError("unauthorized", status=401))
+    assert "404" in onboarding_error_message(GatewayNotFoundError("not found", status=404))
+    assert "400" in onboarding_error_message(GatewayValidationError("invalid", status=400))
     assert "conectar" in onboarding_error_message(GatewayTransportError("no route"))
 
 
@@ -218,8 +199,8 @@ def test_config_path_resolution_uses_storage_then_dev_fallback(tmp_path: Path) -
     env = {"FLET_APP_STORAGE_DATA": str(tmp_path)}
     assert resolve_config_path(env) == tmp_path / "flet_client_config.json"
     assert resolve_token_path(env) == tmp_path / "flet_client.json"
-    assert resolve_config_path({}) == DEFAULT_CONFIG_PATH == (
-        Path("data") / "flet_client_config.json"
+    assert (
+        resolve_config_path({}) == DEFAULT_CONFIG_PATH == (Path("data") / "flet_client_config.json")
     )
     assert resolve_config_path({"FLET_APP_STORAGE_DATA": "  "}) == DEFAULT_CONFIG_PATH
 
@@ -530,9 +511,7 @@ async def test_prepare_client_apk_without_credentials_or_code_requires_onboardin
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError(f"no request expected, got {request.url.path}")
 
-    http = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler), base_url=_APK_URL
-    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=_APK_URL)
     with pytest.raises(OnboardingRequiredError) as exc:
         await prepare_client(base_url=_APK_URL, http=http)
     await http.aclose()
@@ -624,9 +603,7 @@ async def test_prepare_client_workshop_uses_api_base_url_env(
     seen: list[tuple[str, str]] = []
     http = _client(_exchange_transport(seen), base_url="http://192.168.1.50:9000")
 
-    session = await prepare_client(
-        store=token_store, http=http, runtime=FletAppRuntime.WORKSHOP
-    )
+    session = await prepare_client(store=token_store, http=http, runtime=FletAppRuntime.WORKSHOP)
     await session.http.aclose()
 
     assert session.base_url == "http://192.168.1.50:9000"

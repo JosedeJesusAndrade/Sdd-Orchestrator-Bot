@@ -120,9 +120,7 @@ class IdempotencyStore:
     def __len__(self) -> int:
         return len(self._entries)
 
-    def get(
-        self, conversation_id: ConversationKey, client_msg_id: str
-    ) -> IdempotencyEntry | None:
+    def get(self, conversation_id: ConversationKey, client_msg_id: str) -> IdempotencyEntry | None:
         """Return the cached entry, or ``None`` when absent or expired."""
         key = (str(conversation_id), client_msg_id)
         entry = self._entries.get(key)
@@ -274,9 +272,7 @@ class IdempotencyStore:
                     key=lambda item: self._entries[item].stored_at,
                 )
                 self._entries.pop(oldest, None)
-        entry = IdempotencyEntry(
-            turn_id=turn_id, status=status, stored_at=stored_at
-        )
+        entry = IdempotencyEntry(turn_id=turn_id, status=status, stored_at=stored_at)
         self._entries[key] = entry
         return entry
 
@@ -285,9 +281,7 @@ class IdempotencyStore:
 
     def _prune(self, now: float) -> None:
         expired = [
-            key
-            for key, entry in self._entries.items()
-            if (now - entry.stored_at) >= self._window
+            key for key, entry in self._entries.items() if (now - entry.stored_at) >= self._window
         ]
         for key in expired:
             self._entries.pop(key, None)
@@ -372,9 +366,7 @@ class PersistentIdempotencyStore:
             row.status,
             stored_at=row.created_at,
         )
-        entry = IdempotencyEntry(
-            turn_id=row.turn_id, status=row.status, stored_at=row.created_at
-        )
+        entry = IdempotencyEntry(turn_id=row.turn_id, status=row.status, stored_at=row.created_at)
         return Reservation(entry=entry, created=outcome.created)
 
     async def aget(
@@ -405,9 +397,7 @@ class PersistentIdempotencyStore:
         client_msg_id: str,
         status: str,
     ) -> None:
-        result = await self._store.aupdate_status(
-            str(conversation_id), client_msg_id, status
-        )
+        result = await self._store.aupdate_status(str(conversation_id), client_msg_id, status)
         if isinstance(result, StateDbFailure):
             self._log_db_failure("aupdate_status", str(conversation_id))
         self._memory.update_status(conversation_id, client_msg_id, status)
@@ -418,9 +408,7 @@ class PersistentIdempotencyStore:
         client_msg_id: str,
         turn_id: str,
     ) -> None:
-        result = await self._store.adelete_if_running(
-            str(conversation_id), client_msg_id, turn_id
-        )
+        result = await self._store.adelete_if_running(str(conversation_id), client_msg_id, turn_id)
         if isinstance(result, StateDbFailure):
             self._log_db_failure("adelete_if_running", str(conversation_id))
         self._memory.delete_if_running(conversation_id, client_msg_id, turn_id)
@@ -438,16 +426,10 @@ class PersistentIdempotencyStore:
 
     @staticmethod
     def _entry_from_row(row: IdempotencyRow) -> IdempotencyEntry:
-        return IdempotencyEntry(
-            turn_id=row.turn_id, status=row.status, stored_at=row.created_at
-        )
+        return IdempotencyEntry(turn_id=row.turn_id, status=row.status, stored_at=row.created_at)
 
     def _log_db_failure(self, operation: str, conversation_id: str | None) -> None:
-        masked = (
-            mask_conversation_key(conversation_id)
-            if conversation_id is not None
-            else None
-        )
+        masked = mask_conversation_key(conversation_id) if conversation_id is not None else None
         logger.warning(
             "idempotency persistence failed; falling back to memory",
             extra={

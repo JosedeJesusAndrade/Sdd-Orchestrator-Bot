@@ -79,11 +79,10 @@ def test_custom_clock_sets_timestamp() -> None:
     event = sink.append("turn.started", {})
     assert event.ts == "2026-12-01T12:00:00Z"
 
+
 def test_append_carries_session_name() -> None:
     sink = ConversationEventSink("api:abc")
-    event = sink.append(
-        "turn.text", {"t": "x"}, session_id="ses_1", session_name="chat-1"
-    )
+    event = sink.append("turn.text", {"t": "x"}, session_id="ses_1", session_name="chat-1")
     assert event.session_name == "chat-1"
     assert event.to_dict()["session_name"] == "chat-1"
 
@@ -101,12 +100,8 @@ def test_two_turns_keep_a_terminal_each_and_replay_returns_both() -> None:
     sink = ConversationEventSink("api:abc")
     sink.append("turn.started", {}, turn_id="A", session_name="chat-1")
     sink.append("turn.started", {}, turn_id="B", session_name="chat-2")
-    terminal_a = sink.append(
-        "turn.completed", {"n": "A"}, turn_id="A", session_name="chat-1"
-    )
-    terminal_b = sink.append(
-        "turn.completed", {"n": "B"}, turn_id="B", session_name="chat-2"
-    )
+    terminal_a = sink.append("turn.completed", {"n": "A"}, turn_id="A", session_name="chat-1")
+    terminal_b = sink.append("turn.completed", {"n": "B"}, turn_id="B", session_name="chat-2")
 
     assert sink.terminal_for("A") is terminal_a
     assert sink.terminal_for("B") is terminal_b
@@ -190,12 +185,8 @@ def test_emit_delta_is_monotonic_and_never_enters_ring_or_replay() -> None:
 
     sink = ConversationEventSink("api:abc")
     started = sink.append("turn.started", {}, turn_id="t")
-    first = sink.emit_delta(
-        {"turn_id": "t", "seq": 1, "delta": "a", "kind": "text"}, turn_id="t"
-    )
-    second = sink.emit_delta(
-        {"turn_id": "t", "seq": 2, "delta": "b", "kind": "text"}, turn_id="t"
-    )
+    first = sink.emit_delta({"turn_id": "t", "seq": 1, "delta": "a", "kind": "text"}, turn_id="t")
+    second = sink.emit_delta({"turn_id": "t", "seq": 2, "delta": "b", "kind": "text"}, turn_id="t")
     assert first.event_id == started.event_id + 1
     assert second.event_id == first.event_id + 1
     assert first.type == DELTA_EVENT_TYPE

@@ -134,9 +134,7 @@ def _persistent(
 ) -> tuple[PersistentIdempotencyStore, SqliteStateStore, list[float]]:
     now = [1000.0]
     state = SqliteStateStore(str(tmp_path / "state.db"), clock=lambda: now[0])
-    store = PersistentIdempotencyStore(
-        state, window=window, clock=lambda: now[0]
-    )
+    store = PersistentIdempotencyStore(state, window=window, clock=lambda: now[0])
     return store, state, now
 
 
@@ -191,18 +189,14 @@ async def test_persistent_terminal_statuses_survive_restart(tmp_path: Path) -> N
 
     now = [1000.0]
     state2 = SqliteStateStore(str(tmp_path / "state.db"), clock=lambda: now[0])
-    store2 = PersistentIdempotencyStore(
-        state2, window=10.0, clock=lambda: now[0]
-    )
+    store2 = PersistentIdempotencyStore(state2, window=10.0, clock=lambda: now[0])
     await store2.initialize()
     for suffix, status in cases:
         entry = await store2.aget(CID, f"msg-{suffix}")
         assert entry is not None
         assert entry.turn_id == f"turn-{suffix}"
         assert entry.status == status
-        retry = await store2.areserve(
-            CID, f"msg-{suffix}", f"turn-retry-{suffix}"
-        )
+        retry = await store2.areserve(CID, f"msg-{suffix}", f"turn-retry-{suffix}")
         assert retry.created is False
         assert retry.entry.turn_id == f"turn-{suffix}"
         assert retry.entry.status == status
@@ -240,9 +234,7 @@ async def test_persistent_orphan_running_becomes_error_on_initialize(
 
     now = [1000.0]
     state2 = SqliteStateStore(str(tmp_path / "state.db"), clock=lambda: now[0])
-    store2 = PersistentIdempotencyStore(
-        state2, window=10.0, clock=lambda: now[0]
-    )
+    store2 = PersistentIdempotencyStore(state2, window=10.0, clock=lambda: now[0])
     await store2.initialize()
     entry = await store2.aget(CID, "msg")
     assert entry is not None

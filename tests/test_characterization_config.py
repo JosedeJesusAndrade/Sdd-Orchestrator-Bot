@@ -59,9 +59,7 @@ async def _run(
         cast(SessionStore, store),
         workdir_service=workdir_service,
     )
-    container = gateway_container(
-        SimpleNamespace(settings_service=service, session_store=store)
-    )
+    container = gateway_container(SimpleNamespace(settings_service=service, session_store=store))
     await config_command(make_update(msg), make_context(container, args=args))
 
 

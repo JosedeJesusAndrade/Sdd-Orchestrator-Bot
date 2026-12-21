@@ -68,9 +68,7 @@ class FakePromptService:
             self.submit_hook()
         return self.submit_result
 
-    async def reconcile(
-        self, cid: ConversationKey, session_name: str
-    ) -> ReconcileResult:
+    async def reconcile(self, cid: ConversationKey, session_name: str) -> ReconcileResult:
         self.reconcile_calls.append(session_name)
         return self.reconcile_result
 
@@ -90,9 +88,7 @@ def test_submit_returns_202_and_uses_background_submit(tmp_path: Path) -> None:
     service = FakePromptService()
     client, _store, token, _cid = build_client(_core(service), tmp_path)
     with client:
-        response = client.post(
-            "/v1/prompts", json={"text": "hello"}, headers=auth(token)
-        )
+        response = client.post("/v1/prompts", json={"text": "hello"}, headers=auth(token))
     assert response.status_code == 202
     body = response.json()
     # The turn id uses the core's single format (W2), never a protocol-distinct
@@ -132,9 +128,7 @@ def test_busy_returns_409_without_queueing(tmp_path: Path) -> None:
     service = FakePromptService(submit_result=SubmissionResult(accepted=False, busy=True))
     client, _store, token, _cid = build_client(_core(service), tmp_path)
     with client:
-        response = client.post(
-            "/v1/prompts", json={"text": "hello"}, headers=auth(token)
-        )
+        response = client.post("/v1/prompts", json={"text": "hello"}, headers=auth(token))
     assert response.status_code == 409
     error = response.json()["error"]
     assert error["code"] == "busy"
@@ -147,9 +141,7 @@ def test_busy_returns_409_without_queueing(tmp_path: Path) -> None:
 def test_idempotent_retry_returns_same_turn(tmp_path: Path) -> None:
     service = FakePromptService()
     idempotency = IdempotencyStore(window=600.0)
-    client, _store, token, _cid = build_client(
-        _core(service), tmp_path, idempotency=idempotency
-    )
+    client, _store, token, _cid = build_client(_core(service), tmp_path, idempotency=idempotency)
     payload = {"text": "hello", "client_msg_id": "msg-1"}
     with client:
         first = client.post("/v1/prompts", json=payload, headers=auth(token))
@@ -163,14 +155,10 @@ def test_idempotent_retry_returns_same_turn(tmp_path: Path) -> None:
 
 def test_busy_with_client_msg_id_rolls_back_reservation(tmp_path: Path) -> None:
     service = FakePromptService(
-        submit_result=SubmissionResult(
-            accepted=False, busy=True, reason="session_busy"
-        )
+        submit_result=SubmissionResult(accepted=False, busy=True, reason="session_busy")
     )
     idempotency = IdempotencyStore(window=600.0)
-    client, _store, token, _cid = build_client(
-        _core(service), tmp_path, idempotency=idempotency
-    )
+    client, _store, token, _cid = build_client(_core(service), tmp_path, idempotency=idempotency)
     payload = {"text": "hello", "client_msg_id": "msg-busy"}
     with client:
         first = client.post("/v1/prompts", json=payload, headers=auth(token))
@@ -184,13 +172,9 @@ def test_busy_with_client_msg_id_rolls_back_reservation(tmp_path: Path) -> None:
 
 
 def test_forbidden_with_client_msg_id_rolls_back_reservation(tmp_path: Path) -> None:
-    service = FakePromptService(
-        submit_result=SubmissionResult(accepted=False, busy=False)
-    )
+    service = FakePromptService(submit_result=SubmissionResult(accepted=False, busy=False))
     idempotency = IdempotencyStore(window=600.0)
-    client, _store, token, _cid = build_client(
-        _core(service), tmp_path, idempotency=idempotency
-    )
+    client, _store, token, _cid = build_client(_core(service), tmp_path, idempotency=idempotency)
     payload = {"text": "hello", "client_msg_id": "msg-denied"}
     with client:
         first = client.post("/v1/prompts", json=payload, headers=auth(token))
@@ -216,9 +200,7 @@ def test_cancel_is_idempotent(tmp_path: Path) -> None:
 
 def test_state_is_server_derived_via_reconcile(tmp_path: Path) -> None:
     service = FakePromptService(
-        reconcile_result=ReconcileResult(
-            session_id="ses_a", server_status="busy", busy=True
-        )
+        reconcile_result=ReconcileResult(session_id="ses_a", server_status="busy", busy=True)
     )
     client, _store, token, _cid = build_client(_core(service), tmp_path)
     with client:
@@ -244,6 +226,7 @@ def test_explicit_reconcile_reports_aborted_stale(tmp_path: Path) -> None:
     assert response.status_code == 200
     assert response.json()["aborted_stale"] is True
     assert response.json()["busy"] is False
+
 
 def test_submit_with_session_returns_202_with_session(tmp_path: Path) -> None:
     service = FakePromptService()
@@ -383,14 +366,10 @@ def test_submit_draft_binds_created_session_id_without_clobber(
     tmp_path: Path,
 ) -> None:
     """A draft turn (result.session_id None) binds + indexes its created ses_."""
-    service = FakePromptService(
-        submit_result=SubmissionResult(accepted=True, session_id=None)
-    )
+    service = FakePromptService(submit_result=SubmissionResult(accepted=True, session_id=None))
     index = SessionConvIndex()
     observed: list[ConversationKey | None] = []
-    client, token, cid, broker = _client_with_sessions(
-        tmp_path, service, index=index
-    )
+    client, token, cid, broker = _client_with_sessions(tmp_path, service, index=index)
 
     def _hook() -> None:
         view = service.submit_calls[0]["view"]
@@ -453,9 +432,7 @@ def test_submit_registers_resolved_real_id_before_submit(tmp_path: Path) -> None
     index = SessionConvIndex()
     observed: list[ConversationKey | None] = []
     service.submit_hook = lambda: observed.append(index.get("ses_live"))
-    client, token, cid, _broker = _client_with_sessions(
-        tmp_path, service, index=index
-    )
+    client, token, cid, _broker = _client_with_sessions(tmp_path, service, index=index)
 
     with client:
         response = client.post(

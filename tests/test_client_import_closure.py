@@ -162,9 +162,7 @@ def test_client_entries_do_not_load_server_stack(tmp_path: Path) -> None:
     for case_id in ("flet_app_main", "root_main"):
         result = results[case_id]
         assert result.returncode == 0, result.stderr or result.error
-        assert _hits(result) == set(), (
-            f"import {case_id} loaded {sorted(_hits(result))}"
-        )
+        assert _hits(result) == set(), f"import {case_id} loaded {sorted(_hits(result))}"
     assert "ROOT_MAIN=True" in results["root_main"].stdout.splitlines()
 
 
@@ -221,12 +219,10 @@ def test_services_package_stays_pure_and_contract_free() -> None:
             lazy_openai.append(relative)
 
     assert offenders == [], (
-        "services/ must stay pure (no frontends/transport/contracts):\n"
-        + "\n".join(offenders)
+        "services/ must stay pure (no frontends/transport/contracts):\n" + "\n".join(offenders)
     )
     assert lazy_openai == ["services/transcription_service.py"], (
-        "only the Whisper voice transcriber may lazily import openai: "
-        f"{lazy_openai}"
+        f"only the Whisper voice transcriber may lazily import openai: {lazy_openai}"
     )
 
 
@@ -235,17 +231,13 @@ def test_transcription_service_does_not_load_openai_at_import() -> None:
         [
             BatchCase(
                 id="transcription_service",
-                script=_hits_script(
-                    "import services.transcription_service", ("openai", "jiter")
-                ),
+                script=_hits_script("import services.transcription_service", ("openai", "jiter")),
             )
         ]
     )
     result = results["transcription_service"]
     assert result.returncode == 0, result.stderr or result.error
-    assert _hits(result) == set(), (
-        f"services.transcription_service loaded {sorted(_hits(result))}"
-    )
+    assert _hits(result) == set(), f"services.transcription_service loaded {sorted(_hits(result))}"
 
 
 def test_contracts_leaf_has_only_allowed_import_roots() -> None:

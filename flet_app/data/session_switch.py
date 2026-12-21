@@ -109,11 +109,7 @@ class SessionSwitcher:
         cached = self._cache.get(name)
         if cached is None:
             loaded = tuple(await self._load_history(name))
-            cached = (
-                loaded[-self._max_messages :]
-                if len(loaded) > self._max_messages
-                else loaded
-            )
+            cached = loaded[-self._max_messages :] if len(loaded) > self._max_messages else loaded
             self._cache[name] = cached
             self._cache.move_to_end(name)
             self._current = name

@@ -142,9 +142,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             app.state.permission_presenter = presenter
     broker = cast(EventBroker, app.state.broker)
     state_store = cast(SqliteStateStore | None, getattr(app.state, "state_store", None))
-    idempotency_store = cast(
-        IdempotencyPort | None, getattr(app.state, "idempotency", None)
-    )
+    idempotency_store = cast(IdempotencyPort | None, getattr(app.state, "idempotency", None))
     prune_task: asyncio.Task[None] | None = None
     try:
         initialized_by_idempotency = False

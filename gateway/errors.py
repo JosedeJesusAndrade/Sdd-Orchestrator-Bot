@@ -206,12 +206,8 @@ def _from_workdir(failure: WorkdirFailure) -> GatewayError:
     """Mirror :func:`api.errors._workdir_error` (403 forbidden vs 400 bad input)."""
     detail = failure.detail or str(failure.kind)
     if failure.kind in _WORKDIR_FORBIDDEN_KINDS:
-        return GatewayForbiddenError(
-            detail, code="forbidden", kind="workdir", status=403
-        )
-    return GatewayValidationError(
-        detail, code="workdir_error", kind="workdir", status=400
-    )
+        return GatewayForbiddenError(detail, code="forbidden", kind="workdir", status=403)
+    return GatewayValidationError(detail, code="workdir_error", kind="workdir", status=400)
 
 
 def from_core_exception(exc: object) -> GatewayError:
@@ -250,9 +246,7 @@ def _map_core_exception(exc: object) -> GatewayError:
         )
 
     if isinstance(exc, (SessionNotFoundError, InvalidSessionIdError, SessionNotDiscoveredError)):
-        return GatewayNotFoundError(
-            str(exc), code="not_found", kind="session", status=404
-        )
+        return GatewayNotFoundError(str(exc), code="not_found", kind="session", status=404)
 
     if isinstance(exc, InvalidSessionNameError):
         return GatewayValidationError(
@@ -260,9 +254,7 @@ def _map_core_exception(exc: object) -> GatewayError:
         )
 
     if isinstance(exc, InvalidSessionTargetError):
-        return GatewayValidationError(
-            str(exc), code="invalid_value", kind="session", status=422
-        )
+        return GatewayValidationError(str(exc), code="invalid_value", kind="session", status=422)
 
     if isinstance(exc, SessionExistsError):
         return GatewayConflictError(
@@ -286,18 +278,12 @@ def _map_core_exception(exc: object) -> GatewayError:
         return _from_workdir(exc)
 
     if isinstance(exc, InvalidWorkdirError):
-        return GatewayValidationError(
-            str(exc), code="invalid_value", kind="settings", status=422
-        )
+        return GatewayValidationError(str(exc), code="invalid_value", kind="settings", status=422)
 
     if isinstance(exc, (InvalidSettingValueError, UnknownSettingError)):
-        return GatewayValidationError(
-            str(exc), code="invalid_value", kind="settings", status=422
-        )
+        return GatewayValidationError(str(exc), code="invalid_value", kind="settings", status=422)
 
     if isinstance(exc, (InvalidProviderError, InvalidModelError)):
-        return GatewayValidationError(
-            str(exc), code="invalid_value", kind="settings", status=422
-        )
+        return GatewayValidationError(str(exc), code="invalid_value", kind="settings", status=422)
 
     return GatewayError(str(exc), code="internal_error", kind="internal", status=500)

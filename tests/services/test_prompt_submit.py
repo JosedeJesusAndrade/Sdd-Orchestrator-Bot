@@ -26,9 +26,7 @@ class _Store:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
         return None
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return SessionInfo(
             name=name,
             real_id=None,
@@ -46,9 +44,7 @@ class _Store:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 0
 
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
@@ -101,9 +97,7 @@ async def test_submit_runs_authorize_capture_reconcile_then_execute(monkeypatch)
     monkeypatch.setattr(service, "reconcile", fake_reconcile)
     monkeypatch.setattr(service, "execute", fake_execute)
 
-    result = await service.submit(
-        cid, "default", "hola", cast(Any, object()), gate=AllowAllGate()
-    )
+    result = await service.submit(cid, "default", "hola", cast(Any, object()), gate=AllowAllGate())
 
     assert result.accepted is True
     assert order == ["authorize", "capture", "reconcile", "execute"]
@@ -124,9 +118,7 @@ async def test_submit_denied_gate_does_not_reconcile_or_execute(monkeypatch) -> 
     monkeypatch.setattr(service, "reconcile", fake_reconcile)
     monkeypatch.setattr(service, "execute", fake_execute)
 
-    result = await service.submit(
-        conv(2), "default", "hola", cast(Any, object()), gate=_DenyGate()
-    )
+    result = await service.submit(conv(2), "default", "hola", cast(Any, object()), gate=_DenyGate())
 
     assert result.accepted is False
     assert result.busy is False
@@ -155,9 +147,7 @@ async def test_submit_busy_returns_busy_and_does_not_execute(monkeypatch) -> Non
     monkeypatch.setattr(service, "reconcile", fake_reconcile)
     monkeypatch.setattr(service, "execute", fake_execute)
 
-    result = await service.submit(
-        cid, "default", "hola", cast(Any, object()), gate=AllowAllGate()
-    )
+    result = await service.submit(cid, "default", "hola", cast(Any, object()), gate=AllowAllGate())
 
     assert result.accepted is False
     assert result.busy is True
@@ -185,9 +175,7 @@ async def test_submit_guard_rejects_a_second_session_at_the_limit(monkeypatch) -
     monkeypatch.setattr(service, "reconcile", fake_reconcile)
     monkeypatch.setattr(service, "execute", fake_execute)
 
-    result = await service.submit(
-        cid, "chat-2", "hola", cast(Any, object()), gate=AllowAllGate()
-    )
+    result = await service.submit(cid, "chat-2", "hola", cast(Any, object()), gate=AllowAllGate())
 
     assert result.accepted is False
     assert result.busy is True
@@ -211,9 +199,7 @@ async def test_submit_guard_rejects_same_session_as_session_busy(monkeypatch) ->
     monkeypatch.setattr(service, "reconcile", fake_reconcile)
     monkeypatch.setattr(service, "execute", fake_execute)
 
-    result = await service.submit(
-        cid, "chat-1", "hola", cast(Any, object()), gate=AllowAllGate()
-    )
+    result = await service.submit(cid, "chat-1", "hola", cast(Any, object()), gate=AllowAllGate())
 
     assert result.accepted is False
     assert result.busy is True

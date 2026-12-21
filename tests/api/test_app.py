@@ -76,4 +76,3 @@ def test_route_outside_v1_is_not_found() -> None:
         response = client.get("/sessions")
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
-

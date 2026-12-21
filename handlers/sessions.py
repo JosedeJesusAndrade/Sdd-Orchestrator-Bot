@@ -233,11 +233,15 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await msg.reply_text(_ADOPT_PLACEHOLDER.format(real_id=parsed.real_id[:24]))
         return
 
-    if parsed.kind in (
-        SessionCommandKind.NEW,
-        SessionCommandKind.SWITCH,
-        SessionCommandKind.DELETE,
-    ) and not parsed.name:
+    if (
+        parsed.kind
+        in (
+            SessionCommandKind.NEW,
+            SessionCommandKind.SWITCH,
+            SessionCommandKind.DELETE,
+        )
+        and not parsed.name
+    ):
         await msg.reply_text(_format_usage(strings, SessionUsage(kind=parsed.kind)))
         return
 
@@ -251,9 +255,7 @@ async def session_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         raise
     except GatewayNotFoundError as error:
         if parsed.kind is SessionCommandKind.ADOPT:
-            await msg.reply_text(
-                f"\u274c La sesi\u00f3n `{parsed.real_id}` no existe en OpenCode."
-            )
+            await msg.reply_text(f"\u274c La sesi\u00f3n `{parsed.real_id}` no existe en OpenCode.")
             return
         await _reply_not_found(msg, strings, parsed, error.detail)
     except GatewayValidationError:

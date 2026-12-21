@@ -72,9 +72,7 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return self._session
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return self._session if name == self._session.name else None
 
     async def get_chat_setting(
@@ -85,9 +83,7 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 0
 
     async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
@@ -178,9 +174,7 @@ async def test_turn_survives_subscriber_disconnect_and_replays_result() -> None:
     assert sink.terminal.type == "turn.completed"
 
     # Reconnecting after the started event recovers the result via replay.
-    _sink2, subscription2, replay = broker.subscribe(
-        str(_CID), last_event_id=started.event_id
-    )
+    _sink2, subscription2, replay = broker.subscribe(str(_CID), last_event_id=started.event_id)
     try:
         types = [event.type for event in replay.events]
         assert "turn.text" in types
@@ -234,9 +228,7 @@ async def test_telegram_chat_turn_survives_disconnect_and_replays_terminal() -> 
 
     _sink, subscription, _replay = broker.subscribe(str(telegram_cid))
     await _wait_until(lambda: backend.started.is_set())
-    started = next(
-        event for event in sink.replay(0).events if event.type == "turn.started"
-    )
+    started = next(event for event in sink.replay(0).events if event.type == "turn.started")
     broker.unsubscribe(str(telegram_cid), subscription)
     assert backend.cancelled is False
 
@@ -314,9 +306,7 @@ async def test_sse_generator_disconnect_does_not_abort_and_replays_terminal() ->
     assert sink.terminal.type == "turn.completed"
 
     # Reconnecting after the started event replays the terminal outcome.
-    _sink2, subscription2, replay = broker.subscribe(
-        str(_CID), last_event_id=started["event_id"]
-    )
+    _sink2, subscription2, replay = broker.subscribe(str(_CID), last_event_id=started["event_id"])
     try:
         types = [event.type for event in replay.events]
         assert "turn.completed" in types

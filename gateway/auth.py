@@ -200,9 +200,7 @@ class LocalClientStateStore:
                 pending_id if isinstance(pending_id, str) and pending_id else None
             ),
             pending_text=pending_text if isinstance(pending_text, str) else None,
-            pending_session=(
-                pending_session if isinstance(pending_session, str) else None
-            ),
+            pending_session=(pending_session if isinstance(pending_session, str) else None),
         )
 
     def load(self) -> ClientState:
@@ -245,9 +243,7 @@ class LocalClientStateStore:
             return
         self.save(replace(current, last_event_id=None))
 
-    def save_pending_send(
-        self, client_msg_id: str, text: str, session: str
-    ) -> None:
+    def save_pending_send(self, client_msg_id: str, text: str, session: str) -> None:
         """Remember the idempotency key of an in-flight logical send."""
         current = self._current()
         self.save(

@@ -147,13 +147,17 @@ class OnboardingScreen:
         raw_url = (self.url_field.value or "").strip()
         validation = validate_base_url(raw_url, runtime=self._runtime)
         if not validation.ok or validation.value is None:
-            self.set_error(onboarding_error_message(OnboardingUrlError(validation.error or "url_scheme")))
+            self.set_error(
+                onboarding_error_message(OnboardingUrlError(validation.error or "url_scheme"))
+            )
             return
         code: str | None = None
         if self._needs_pairing:
             clean_code = (self.code_field.value or "").strip()
             if not clean_code:
-                self.set_error(onboarding_error_message(OnboardingError("code required", code="code_required")))
+                self.set_error(
+                    onboarding_error_message(OnboardingError("code required", code="code_required"))
+                )
                 return
             code = clean_code
         self.set_error(None)

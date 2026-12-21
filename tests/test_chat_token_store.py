@@ -113,9 +113,7 @@ def test_token_provider_missing_chat_raises_auth_error(tmp_path: Path) -> None:
     assert excinfo.value.kind == "auth"
 
 
-def test_store_does_not_log_secrets(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_store_does_not_log_secrets(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     path = tmp_path / "telegram_tokens.json"
     store = ChatTokenStore(path)
     with caplog.at_level(logging.DEBUG, logger="opencode_bot"):
@@ -142,9 +140,7 @@ def test_saved_file_hardening_matches_platform_contract(tmp_path: Path) -> None:
         assert store.load() == tokens
 
 
-def test_harden_tolerates_chmod_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_harden_tolerates_chmod_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def failing_chmod(self: Path, mode: int, *args: object, **kwargs: object) -> None:
         raise PermissionError(f"chmod denied: {mode}")
 

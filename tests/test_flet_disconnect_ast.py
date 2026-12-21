@@ -30,9 +30,7 @@ def _name_calls(node: ast.AST, name: str) -> list[ast.Call]:
     return [
         call
         for call in ast.walk(node)
-        if isinstance(call, ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == name
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == name
     ]
 
 

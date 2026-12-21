@@ -81,9 +81,7 @@ class FakeScheduler:
 
     def advance(self, seconds: float) -> None:
         self._clock.now += seconds
-        ready = [
-            job for job in self.jobs if not job[2].cancelled and job[0] <= self._clock.now
-        ]
+        ready = [job for job in self.jobs if not job[2].cancelled and job[0] <= self._clock.now]
         self.jobs = [job for job in self.jobs if job not in ready]
         for _at, callback, _timer in ready:
             callback()

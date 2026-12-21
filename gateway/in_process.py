@@ -68,9 +68,7 @@ def _as_raw(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, bool):
-        raise from_core_exception(
-            ValueError("boolean setting values are invalid")
-        )
+        raise from_core_exception(ValueError("boolean setting values are invalid"))
     if isinstance(value, (int, float)):
         return str(value)
     raise from_core_exception(ValueError("setting value must be a scalar"))
@@ -133,18 +131,12 @@ class InProcessGateway:
 
     # -- ConversationsCapability -------------------------------------------
 
-    async def conversations(
-        self, limit: int = 50
-    ) -> list[dto.ConversationSummaryOut]:
+    async def conversations(self, limit: int = 50) -> list[dto.ConversationSummaryOut]:
         try:
-            summaries = await self._core.conversations_service.list_conversations(
-                self._cid
-            )
+            summaries = await self._core.conversations_service.list_conversations(self._cid)
         except Exception as exc:
             raise from_core_exception(exc) from exc
-        return [
-            dto.ConversationSummaryOut.from_core(item) for item in summaries[:limit]
-        ]
+        return [dto.ConversationSummaryOut.from_core(item) for item in summaries[:limit]]
 
     async def messages(
         self, handle: str, limit: int = 50, before: int | None = None
@@ -175,13 +167,9 @@ class InProcessGateway:
             raise from_core_exception(exc) from exc
         return dto.OpenConversationResponse(name=name)
 
-    async def rename_conversation(
-        self, real_id: str, title: str
-    ) -> dto.SessionInfoOut | None:
+    async def rename_conversation(self, real_id: str, title: str) -> dto.SessionInfoOut | None:
         try:
-            session = await self._core.session_service.rename(
-                self._cid, real_id, title
-            )
+            session = await self._core.session_service.rename(self._cid, real_id, title)
         except Exception as exc:
             raise from_core_exception(exc) from exc
         return dto.SessionInfoOut.from_core(session) if session is not None else None
@@ -351,9 +339,7 @@ class InProcessGateway:
         self, session: str | None, last_event_id: int | None
     ) -> AsyncIterator[Event]:
         if self._broker is None:
-            raise GatewayUnsupportedError(
-                "events", code="unsupported", kind="capability"
-            )
+            raise GatewayUnsupportedError("events", code="unsupported", kind="capability")
         sink, subscription, replay = self._broker.subscribe(
             str(self._cid), last_event_id=last_event_id
         )
@@ -398,9 +384,7 @@ class InProcessGateway:
                         continue
                     if envelope.event_id:
                         current = subscription.last_delivered_id or 0
-                        subscription.last_delivered_id = max(
-                            current, envelope.event_id
-                        )
+                        subscription.last_delivered_id = max(current, envelope.event_id)
                     yield _envelope_to_event(envelope)
                     emitted = True
                 if not emitted:
@@ -415,19 +399,14 @@ class InProcessGateway:
         if router is None:
             return []
         return [
-            dto.PermissionRequestOut.from_core(request)
-            for request in router.pending_requests()
+            dto.PermissionRequestOut.from_core(request) for request in router.pending_requests()
         ]
 
-    async def reply_permission(
-        self, request_id: str, reply: Reply
-    ) -> dto.PermissionReplyResponse:
+    async def reply_permission(self, request_id: str, reply: Reply) -> dto.PermissionReplyResponse:
         router = self._core.permission_router
         if router is None:
             return dto.PermissionReplyResponse(accepted=False)
-        accepted = await router.resolve_from_ui(
-            request_id, PermissionDecision(reply=reply)
-        )
+        accepted = await router.resolve_from_ui(request_id, PermissionDecision(reply=reply))
         return dto.PermissionReplyResponse(accepted=bool(accepted))
 
     # -- ModelsCapability --------------------------------------------------
@@ -514,9 +493,7 @@ class InProcessGateway:
 
     async def workdir_peers(self, session: str) -> dto.WorkdirPeersResponse:
         try:
-            peers = await self._core.conversations_service.workdir_peers(
-                self._cid, session
-            )
+            peers = await self._core.conversations_service.workdir_peers(self._cid, session)
         except Exception as exc:
             raise from_core_exception(exc) from exc
         return dto.WorkdirPeersResponse(peers=peers)
@@ -544,9 +521,7 @@ class InProcessGateway:
 
     async def migrate_identity(self, source: str = "flet:local") -> None:
         del source
-        raise GatewayUnsupportedError(
-            "migrate_identity", code="unsupported", kind="capability"
-        )
+        raise GatewayUnsupportedError("migrate_identity", code="unsupported", kind="capability")
 
     async def revoke(self, client_id: str) -> dto.RevokeResponse:
         del client_id
@@ -554,9 +529,7 @@ class InProcessGateway:
 
     # -- TelegramExtras ----------------------------------------------------
 
-    async def transcribe(
-        self, audio: bytes, filename: str = "audio.ogg"
-    ) -> str | None:
+    async def transcribe(self, audio: bytes, filename: str = "audio.ogg") -> str | None:
         suffix = Path(filename).suffix
         if not suffix or len(suffix) > 10 or not suffix[1:].isalnum():
             suffix = ".ogg"
@@ -564,9 +537,7 @@ class InProcessGateway:
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(audio)
-            return await self._core.transcription_service.transcribe(
-                temp_path, key=self._cid
-            )
+            return await self._core.transcription_service.transcribe(temp_path, key=self._cid)
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(temp_path)
@@ -601,9 +572,7 @@ class InProcessGateway:
 
     async def trigger_update(self) -> None:
         if self._update_trigger is None:
-            raise GatewayUnsupportedError(
-                "trigger_update", code="unsupported", kind="capability"
-            )
+            raise GatewayUnsupportedError("trigger_update", code="unsupported", kind="capability")
         self._update_trigger()
 
     async def reset_active_session(self) -> str:

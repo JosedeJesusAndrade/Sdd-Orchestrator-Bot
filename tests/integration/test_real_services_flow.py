@@ -23,9 +23,7 @@ async def _next_event(events: AsyncIterator[Event], *, timeout: float = 5.0) -> 
     return await asyncio.wait_for(anext(events), timeout=timeout)
 
 
-async def _until_terminal(
-    events: AsyncIterator[Event], *, timeout: float = 5.0
-) -> list[Event]:
+async def _until_terminal(events: AsyncIterator[Event], *, timeout: float = 5.0) -> list[Event]:
     received: list[Event] = []
     while True:
         event = await _next_event(events, timeout=timeout)
@@ -55,11 +53,7 @@ async def test_prompt_submit_streams_to_a_terminal_event(
 
     assert submitted.status == "running"
     assert submitted.session == "default"
-    texts = [
-        str(event.payload.get("text", ""))
-        for event in received
-        if event.type == "turn.text"
-    ]
+    texts = [str(event.payload.get("text", "")) for event in received if event.type == "turn.text"]
     assert any(stack.backend.stdout in text for text in texts)
     terminal = received[-1]
     assert terminal.type == "turn.completed"
@@ -89,9 +83,7 @@ async def test_session_switch_updates_and_persists_the_active_pointer(
     assert switched.is_active is True
 
     snapshot = await stack.gateway.list_sessions()
-    assert [session.name for session in snapshot.sessions if session.is_active] == [
-        "alpha"
-    ]
+    assert [session.name for session in snapshot.sessions if session.is_active] == ["alpha"]
     details = await stack.gateway.session_details()
     assert details.name == "alpha"
 
@@ -124,14 +116,12 @@ async def test_settings_and_workdir_updates_persist(
     assert str(stack.target_workdir) in summary.recent
 
     assert await stack.store.get_chat_setting(stack.cid, "timeout") == 120
-    assert Path(
-        str(await stack.store.get_chat_setting(stack.cid, "workdir"))
-    ) == stack.target_workdir
+    assert (
+        Path(str(await stack.store.get_chat_setting(stack.cid, "workdir"))) == stack.target_workdir
+    )
     reloaded = SessionStore(stack.session_path)
     assert await reloaded.get_chat_setting(stack.cid, "timeout") == 120
-    assert Path(
-        str(await reloaded.get_chat_setting(stack.cid, "workdir"))
-    ) == stack.target_workdir
+    assert Path(str(await reloaded.get_chat_setting(stack.cid, "workdir"))) == stack.target_workdir
 
 
 async def test_sse_replay_returns_the_terminal_event_after_last_event_id(
@@ -151,9 +141,7 @@ async def test_sse_replay_returns_the_terminal_event_after_last_event_id(
     assert terminal.type == "turn.completed"
     assert terminal.event_id > 0
 
-    replay = stack.gateway.events(
-        session="default", last_event_id=terminal.event_id - 1
-    )
+    replay = stack.gateway.events(session="default", last_event_id=terminal.event_id - 1)
     try:
         first = await _next_event(replay)
         assert first.type == "hello"

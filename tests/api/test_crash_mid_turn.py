@@ -57,9 +57,7 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return _SESSION if name == _SESSION.name else None
 
     async def get_chat_setting(
@@ -70,14 +68,10 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 0
 
-    async def update_session_id(
-        self, conversation_id: ConversationKey, real_id: str
-    ) -> None:
+    async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         return None
 
     async def update_session_id_for(
@@ -94,9 +88,7 @@ class FakeServerClient:
         self.aborts = 0
         self._go_idle = go_idle_on_abort
 
-    async def get_session_status(
-        self, session_id: str, *, directory: Any = None
-    ) -> str:
+    async def get_session_status(self, session_id: str, *, directory: Any = None) -> str:
         return self.status
 
     async def abort(self, session_id: str, *, directory: Any = None) -> bool:

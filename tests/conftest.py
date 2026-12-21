@@ -83,9 +83,7 @@ def pytest_collection_modifyitems(
 
     counts = dict.fromkeys(CATEGORY_MARKERS, 0)
     for item in items:
-        category_names = [
-            m.name for m in item.iter_markers() if m.name in CATEGORY_MARKERS
-        ]
+        category_names = [m.name for m in item.iter_markers() if m.name in CATEGORY_MARKERS]
         if len(category_names) == 1:
             counts[category_names[0]] += 1
     config.stash[PYRAMID_COUNTS_KEY] = counts

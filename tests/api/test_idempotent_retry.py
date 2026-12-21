@@ -60,9 +60,7 @@ class FakeStore:
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo:
         return _SESSION
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return _SESSION if name == _SESSION.name else None
 
     async def get_chat_setting(
@@ -73,14 +71,10 @@ class FakeStore:
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 0
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 0
 
-    async def update_session_id(
-        self, conversation_id: ConversationKey, real_id: str
-    ) -> None:
+    async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         return None
 
     async def update_session_id_for(
@@ -331,9 +325,7 @@ async def test_orphan_running_becomes_error_at_app_startup(tmp_path: Path) -> No
     token, client_id = token_store.issue()
     cid = mint_conversation_key(client_id)
     prep_state = SqliteStateStore(settings.state_db_path)
-    prep_store = PersistentIdempotencyStore(
-        prep_state, window=settings.idempotency_window
-    )
+    prep_store = PersistentIdempotencyStore(prep_state, window=settings.idempotency_window)
     reserved = await prep_store.areserve(cid, "msg-orphan", "turn_orphan")
     assert reserved.created is True
     await prep_state.aclose()
@@ -351,9 +343,10 @@ async def test_orphan_running_becomes_error_at_app_startup(tmp_path: Path) -> No
         token_store=token_store,
     )
     transport = httpx.ASGITransport(app=app)
-    async with app.router.lifespan_context(app), httpx.AsyncClient(
-        transport=transport, base_url="http://test"
-    ) as client:
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+    ):
         retry = await client.post(
             "/v1/prompts",
             json={"text": "hello", "client_msg_id": "msg-orphan"},
@@ -377,17 +370,11 @@ async def test_fail_open_persistent_idempotency_returns_202_without_5xx(
     payload = {"text": "hello", "client_msg_id": "msg-fail-open"}
 
     with caplog.at_level(logging.WARNING, logger="opencode_bot"):
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            first = await client.post(
-                "/v1/prompts", json=payload, headers=auth(token)
-            )
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/v1/prompts", json=payload, headers=auth(token))
             assert first.status_code == 202
             await _spin_until(lambda: backend.started.is_set())
-            second = await client.post(
-                "/v1/prompts", json=payload, headers=auth(token)
-            )
+            second = await client.post("/v1/prompts", json=payload, headers=auth(token))
             assert second.status_code == 202
             assert second.json()["turn_id"] == first.json()["turn_id"]
             assert backend.calls == 1

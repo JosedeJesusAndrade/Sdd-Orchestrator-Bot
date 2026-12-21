@@ -73,9 +73,7 @@ def test_all_concurrency_limit_paths_agree(
         ("9", None),
     ],
 )
-def test_normalize_per_client_max_turns_off_and_clamp(
-    raw: object, expected: int | None
-) -> None:
+def test_normalize_per_client_max_turns_off_and_clamp(raw: object, expected: int | None) -> None:
     assert core_config.normalize_per_client_max_turns(raw) == expected
 
 
@@ -85,8 +83,7 @@ def test_normalize_per_client_invalid_string_is_off_and_warns(
     with caplog.at_level(logging.WARNING, logger="opencode_bot"):
         assert core_config.normalize_per_client_max_turns("x") is None
     assert any(
-        getattr(record, "event", "") == "config_invalid_default"
-        for record in caplog.records
+        getattr(record, "event", "") == "config_invalid_default" for record in caplog.records
     )
 
 
@@ -135,7 +132,11 @@ async def test_composition_defaults_the_sub_cap_off(
         await core.session_store.create_session(cid, name)
     for name in ("s1", "s2", "s3"):
         accepted = await core.prompt_service.submit(
-            cid, name, "hola", object(), background=True  # type: ignore[arg-type]
+            cid,
+            name,
+            "hola",
+            object(),  # type: ignore[arg-type]
+            background=True,
         )
         assert accepted.accepted is True
     await _drain(core.prompt_service, park)
@@ -159,21 +160,33 @@ async def test_composition_wires_the_sub_cap_decorator(
 
     for name in ("s1", "s2"):
         accepted = await core.prompt_service.submit(
-            cid, name, "hola", object(), background=True  # type: ignore[arg-type]
+            cid,
+            name,
+            "hola",
+            object(),  # type: ignore[arg-type]
+            background=True,
         )
         assert accepted.accepted is True
 
     # Same client over its sub-cap is rejected even though the global limit
     # still has room.
     rejected = await core.prompt_service.submit(
-        cid, "s3", "hola", object(), background=True  # type: ignore[arg-type]
+        cid,
+        "s3",
+        "hola",
+        object(),  # type: ignore[arg-type]
+        background=True,
     )
     assert rejected.accepted is False
     assert rejected.reason == "concurrency_limit"
 
     # Another client still uses the remainder of the global budget.
     other = await core.prompt_service.submit(
-        other_cid, "s1", "hola", object(), background=True  # type: ignore[arg-type]
+        other_cid,
+        "s1",
+        "hola",
+        object(),  # type: ignore[arg-type]
+        background=True,
     )
     assert other.accepted is True
     await _drain(core.prompt_service, park)

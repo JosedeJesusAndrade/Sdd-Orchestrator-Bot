@@ -24,9 +24,7 @@ def test_gateway_adapter_boundaries() -> None:
 
     # The extras Protocol is importable by a handler without pulling api/services.
     extras_hits = imported_modules(_EXTRAS) & forbidden
-    assert extras_hits == set(), (
-        f"gateway/extras.py imports forbidden roots: {sorted(extras_hits)}"
-    )
+    assert extras_hits == set(), f"gateway/extras.py imports forbidden roots: {sorted(extras_hits)}"
 
     modules = imported_modules(_IN_PROCESS)
     assert "services" in modules

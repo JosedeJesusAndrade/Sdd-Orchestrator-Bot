@@ -135,14 +135,10 @@ class _SettingsStore:
     def __init__(self, settings: dict[str, Any] | None = None) -> None:
         self.settings = dict(settings or {})
 
-    async def get_chat_setting(
-        self, conversation_id: Any, key: str, default: Any = None
-    ) -> Any:
+    async def get_chat_setting(self, conversation_id: Any, key: str, default: Any = None) -> Any:
         return self.settings.get(key, default)
 
-    async def set_chat_setting(
-        self, conversation_id: Any, key: str, value: Any
-    ) -> None:
+    async def set_chat_setting(self, conversation_id: Any, key: str, value: Any) -> None:
         self.settings[key] = value
 
 
@@ -234,25 +230,17 @@ def _build(
 
 
 def _client(app: Any) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    )
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
 async def test_http_extras_parity_with_in_process_gateway(tmp_path: Path) -> None:
     env = _build(tmp_path)
     probe = _Probe("bot_tester")
     async with _client(env.app) as client:
-        http = HttpGateway(
-            client, static_token_provider(env.token), connectivity_probe=probe
-        )
-        ip = InProcessGateway(
-            cast(Any, env.core), env.cid, connectivity_probe=probe
-        )
+        http = HttpGateway(client, static_token_provider(env.token), connectivity_probe=probe)
+        ip = InProcessGateway(cast(Any, env.core), env.cid, connectivity_probe=probe)
 
-        assert (await http.health_probe()).model_dump() == (
-            await ip.health_probe()
-        ).model_dump()
+        assert (await http.health_probe()).model_dump() == (await ip.health_probe()).model_dump()
 
         assert await http.new_branch_name("T") == await ip.new_branch_name("T")
 
@@ -260,18 +248,16 @@ async def test_http_extras_parity_with_in_process_gateway(tmp_path: Path) -> Non
             await ip.create_pull_request("T", "feature/x")
         ).model_dump()
 
-        assert await http.transcribe(b"audio-bytes", "note.ogg") == (
-            await ip.transcribe(b"audio-bytes", "note.ogg")
-        ) == "hola mundo"
+        assert (
+            await http.transcribe(b"audio-bytes", "note.ogg")
+            == (await ip.transcribe(b"audio-bytes", "note.ogg"))
+            == "hola mundo"
+        )
         assert env.transcription.calls[-1][1] == ".ogg"
 
-        assert await http.reset_active_session() == (
-            await ip.reset_active_session()
-        ) == "chat-1"
+        assert await http.reset_active_session() == (await ip.reset_active_session()) == "chat-1"
 
-        assert (await http.wdir_list()).model_dump() == (
-            await ip.wdir_list()
-        ).model_dump()
+        assert (await http.wdir_list()).model_dump() == (await ip.wdir_list()).model_dump()
         assert (await http.wdir_switch("alpha")).model_dump() == (
             await ip.wdir_switch("alpha")
         ).model_dump()
@@ -284,9 +270,7 @@ async def test_http_extras_parity_with_in_process_gateway(tmp_path: Path) -> Non
         PullRequestError("push", "push failed"),
     ],
 )
-async def test_pull_request_outcome_error_parity(
-    tmp_path: Path, error: Exception
-) -> None:
+async def test_pull_request_outcome_error_parity(tmp_path: Path, error: Exception) -> None:
     env = _build(tmp_path, pull_requests=_FakePullRequests(error=error))
     async with _client(env.app) as client:
         http = HttpGateway(client, static_token_provider(env.token))
@@ -331,9 +315,7 @@ async def test_health_probe_merges_local_probe_failure() -> None:
 async def test_trigger_update_uses_injected_callback() -> None:
     transport = httpx.MockTransport(lambda request: httpx.Response(500))
     calls: list[str] = []
-    async with httpx.AsyncClient(
-        transport=transport, base_url="http://test"
-    ) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         gateway = HttpGateway(
             client,
             static_token_provider("tok"),
@@ -366,9 +348,7 @@ async def test_submit_forwards_additive_copy_from_turn_view() -> None:
         transport=httpx.MockTransport(handler), base_url="http://test"
     ) as client:
         gateway = HttpGateway(client, static_token_provider("tok"))
-        view = SimpleNamespace(
-            source_label="\U0001f4f1 Telegram", strings=TELEGRAM_STRINGS
-        )
+        view = SimpleNamespace(source_label="\U0001f4f1 Telegram", strings=TELEGRAM_STRINGS)
         response = await gateway.submit("hola", view=cast(Any, view))
         await gateway.submit("mundo")
 

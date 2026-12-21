@@ -298,10 +298,7 @@ def run_script_batch(cases: list[BatchCase]) -> dict[str, ProbeResult]:
     ids = [case.id for case in cases]
     if len(set(ids)) != len(ids):
         raise ValueError("BatchCase ids must be unique")
-    payload = [
-        {"id": case.id, "script": case.script, "env": dict(case.env)}
-        for case in cases
-    ]
+    payload = [{"id": case.id, "script": case.script, "env": dict(case.env)} for case in cases]
     completed = subprocess.run(
         [sys.executable, "-c", _BATCH_RUNNER],
         input=json.dumps(payload, ensure_ascii=False),

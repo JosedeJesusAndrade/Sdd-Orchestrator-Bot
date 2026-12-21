@@ -61,11 +61,7 @@ class FakeScheduler:
 
     def advance(self, seconds: float) -> None:
         self._clock.now += seconds
-        ready = [
-            job
-            for job in self._jobs
-            if not job[2].cancelled and job[0] <= self._clock.now
-        ]
+        ready = [job for job in self._jobs if not job[2].cancelled and job[0] <= self._clock.now]
         self._jobs = [job for job in self._jobs if job not in ready]
         for _at, callback, _timer in ready:
             callback()
@@ -271,9 +267,7 @@ async def test_resync_flow_turns_streaming_placeholder_into_final_markdown() -> 
             delta = event.payload.get("delta")
             if not isinstance(delta, str) or not delta:
                 return
-            delta_handle = handles.get("h") or await view.start_progress(
-                update=False
-            )
+            delta_handle = handles.get("h") or await view.start_progress(update=False)
             handles["h"] = delta_handle
             await delta_handle.delta(delta)
         elif event.type == "turn.text":

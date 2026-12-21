@@ -23,9 +23,7 @@ async def issue_chat_token(
     """Issue a bearer token pinned to ``telegram:{chat_id}`` (loopback only)."""
     require_admin(request)
     identity = f"telegram:{body.chat_id}"
-    token, client_id = store.issue(
-        label=f"telegram-chat:{body.chat_id}", identity=identity
-    )
+    token, client_id = store.issue(label=f"telegram-chat:{body.chat_id}", identity=identity)
     return ChatTokenIssueResponse(token=token, client_id=client_id, identity=identity)
 
 

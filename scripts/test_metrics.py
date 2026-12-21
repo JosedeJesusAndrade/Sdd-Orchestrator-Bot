@@ -53,15 +53,9 @@ def collect_counts() -> dict[str, int]:
         raise SystemExit(f"pytest collection failed (code {code}):\n{buffer.getvalue()}")
     counts: Counter[str] = Counter()
     for item in collector.items:
-        categories = [
-            mark.name
-            for mark in item.iter_markers()
-            if mark.name in CATEGORY_MARKERS
-        ]
+        categories = [mark.name for mark in item.iter_markers() if mark.name in CATEGORY_MARKERS]
         if len(categories) != 1:
-            raise SystemExit(
-                f"{item.nodeid} has {len(categories)} category markers: {categories}"
-            )
+            raise SystemExit(f"{item.nodeid} has {len(categories)} category markers: {categories}")
         counts[categories[0]] += 1
     return {name: counts.get(name, 0) for name in CATEGORY_MARKERS}
 
@@ -166,13 +160,13 @@ def _print_durations(durations: dict[str, Any], requested: int) -> None:
     print()
     print(f"=== Duraciones (top {requested} fases) ===")
     elapsed = durations.get("elapsed_seconds")
-    print(f"Full suite elapsed: {elapsed if elapsed is not None else 'n/d'}s "
-          f"(presupuesto <= {FULL_BUDGET_SECONDS:.0f}s)")
+    print(
+        f"Full suite elapsed: {elapsed if elapsed is not None else 'n/d'}s "
+        f"(presupuesto <= {FULL_BUDGET_SECONDS:.0f}s)"
+    )
     slow_tests = durations.get("slow_tests", [])
     slow_status = "PASS" if len(slow_tests) < SLOW_TESTS_GLOBAL_MAX else "WARN"
-    print(
-        f"Tests >1s: {len(slow_tests)} (objetivo < {SLOW_TESTS_GLOBAL_MAX}) -> {slow_status}"
-    )
+    print(f"Tests >1s: {len(slow_tests)} (objetivo < {SLOW_TESTS_GLOBAL_MAX}) -> {slow_status}")
     for entry in sorted(
         durations.get("top_phases", []), key=lambda item: item["seconds"], reverse=True
     )[:requested]:

@@ -130,7 +130,14 @@ class TelegramTurnRenderer:
         state = snapshot.state
         if state is None:
             return
-        active = next((item for item in (snapshot.sessions.sessions if snapshot.sessions else []) if item.is_active), None)
+        active = next(
+            (
+                item
+                for item in (snapshot.sessions.sessions if snapshot.sessions else [])
+                if item.is_active
+            ),
+            None,
+        )
         active_name = active.name if active is not None else state.session
         session_id = state.session_id or active_name or ""
         if state.busy:
@@ -179,8 +186,7 @@ class TelegramTurnRenderer:
             if turn_state.session_id == session_id:
                 return True
             if session_name and (
-                turn_state.session_name == session_name
-                or turn_state.session_id == session_name
+                turn_state.session_name == session_name or turn_state.session_id == session_name
             ):
                 return True
         return False
@@ -224,9 +230,7 @@ class TelegramTurnRenderer:
         if turn_state.started:
             return
         turn_state.started = True
-        message = await self._sender.send_plain(
-            self._chat_id, self.strings.processing
-        )
+        message = await self._sender.send_plain(self._chat_id, self.strings.processing)
         if message is not None:
             turn_state.message_id = message.message_id
 
@@ -260,9 +264,7 @@ class TelegramTurnRenderer:
             if turn_state.message_id is None or text == turn_state.last_progress:
                 continue
             try:
-                await self._sender.edit_message(
-                    self._chat_id, turn_state.message_id, text
-                )
+                await self._sender.edit_message(self._chat_id, turn_state.message_id, text)
             except Exception as exc:
                 logger.warning(
                     "Telegram progress edit failed",
@@ -347,9 +349,7 @@ class TelegramTurnRenderer:
         snapshot = turn_state.delta_text
         preview = snapshot[: self._max_preview_length]
         try:
-            await self._sender.edit_message(
-                self._chat_id, turn_state.message_id, preview
-            )
+            await self._sender.edit_message(self._chat_id, turn_state.message_id, preview)
         except Exception as exc:
             logger.warning(
                 "Telegram delta edit failed",
@@ -423,9 +423,7 @@ class TelegramTurnRenderer:
         turn_state.terminal = True
         if turn_state.message_id is not None:
             try:
-                await self._sender.edit_message(
-                    self._chat_id, turn_state.message_id, text
-                )
+                await self._sender.edit_message(self._chat_id, turn_state.message_id, text)
             except Exception as exc:
                 logger.warning(
                     "Telegram terminal edit failed",

@@ -52,9 +52,7 @@ class _Store:
         self.settings = dict(settings or {})
         self.model = model
 
-    async def get_session(
-        self, conversation_id: ConversationKey, name: str
-    ) -> SessionInfo | None:
+    async def get_session(self, conversation_id: ConversationKey, name: str) -> SessionInfo | None:
         return self.sessions.get(name)
 
     async def get_active_session(self, conversation_id: ConversationKey) -> SessionInfo | None:
@@ -68,17 +66,13 @@ class _Store:
     ) -> Any:
         return self.settings.get(key, default)
 
-    async def increment_prompt_count_for(
-        self, conversation_id: ConversationKey, name: str
-    ) -> int:
+    async def increment_prompt_count_for(self, conversation_id: ConversationKey, name: str) -> int:
         return 1
 
     async def increment_prompt_count(self, conversation_id: ConversationKey) -> int:
         return 1
 
-    async def update_session_id(
-        self, conversation_id: ConversationKey, real_id: str
-    ) -> None:
+    async def update_session_id(self, conversation_id: ConversationKey, real_id: str) -> None:
         return None
 
     async def update_session_id_for(
@@ -273,7 +267,11 @@ async def test_running_sessions_isolates_per_session(monkeypatch: pytest.MonkeyP
         (conv(2), "chat-1"),
     ):
         accepted = await service.submit(
-            conversation_id, name, "hola", object(), background=True  # type: ignore[arg-type]
+            conversation_id,
+            name,
+            "hola",
+            object(),  # type: ignore[arg-type]
+            background=True,
         )
         assert accepted.accepted is True
     await _wait_for(lambda: park.calls == 3)
@@ -306,7 +304,11 @@ async def test_concurrency_guard_is_global_and_per_session(
     assert distinct.accepted is False
     assert distinct.reason == "concurrency_limit"
     other_client = await service.submit(
-        conv(2), "chat-1", "d", object(), background=True  # type: ignore[arg-type]
+        conv(2),
+        "chat-1",
+        "d",
+        object(),  # type: ignore[arg-type]
+        background=True,
     )
     assert other_client.accepted is False
     assert other_client.reason == "concurrency_limit"
@@ -386,7 +388,11 @@ async def test_total_active_turns_unions_every_conversation(
         (conv(3), "chat-3"),
     ):
         accepted = await service.submit(
-            conversation_id, name, "a", object(), background=True  # type: ignore[arg-type]
+            conversation_id,
+            name,
+            "a",
+            object(),  # type: ignore[arg-type]
+            background=True,
         )
         assert accepted.accepted is True
     await _wait_for(lambda: park.calls == 3)

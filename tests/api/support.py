@@ -72,7 +72,5 @@ def fake_core(**services: object) -> SimpleNamespace:
     prompt_service = services.get("prompt_service")
     services.setdefault("backend", "server")
     services.setdefault("parallel_enabled", getattr(prompt_service, "parallel_enabled", True))
-    services.setdefault(
-        "max_concurrent_turns", getattr(prompt_service, "max_concurrent_turns", 3)
-    )
+    services.setdefault("max_concurrent_turns", getattr(prompt_service, "max_concurrent_turns", 3))
     return SimpleNamespace(**services)

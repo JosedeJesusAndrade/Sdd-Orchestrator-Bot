@@ -72,9 +72,7 @@ class _Workdir:
 
 class _EffectiveWorkdir:
     async def resolve(self, cid: ConversationKey) -> WorkdirResolution:
-        return WorkdirResolution(
-            path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False
-        )
+        return WorkdirResolution(path=Path("C:/work"), source=WorkdirSource.SETTING, mismatch=False)
 
 
 class _Catalog:
@@ -120,9 +118,7 @@ def _core() -> Any:
     )
 
 
-def _assert_response_model(
-    client: TestClient, path: str, method: str, ref_name: str
-) -> None:
+def _assert_response_model(client: TestClient, path: str, method: str, ref_name: str) -> None:
     """Assert the endpoint declares the expected DTO as its response model."""
     spec = cast(Any, client.app).openapi()
     operation = spec["paths"][path][method.lower()]
@@ -132,8 +128,7 @@ def _assert_response_model(
     )
     schema = json_content["schema"]
     assert schema.get("$ref", "").endswith(f"/{ref_name}"), (
-        f"{method} {path} response model is {schema.get('$ref')!r}, "
-        f"expected {ref_name}"
+        f"{method} {path} response model is {schema.get('$ref')!r}, expected {ref_name}"
     )
 
 
@@ -193,9 +188,7 @@ def test_ancestors_response_shape(tmp_path: Path) -> None:
 def test_model_current_response_shape(tmp_path: Path) -> None:
     client, _store, token, _cid = build_client(_core(), tmp_path)
     with client:
-        response = client.put(
-            "/v1/models/current", json={"model": "flash"}, headers=auth(token)
-        )
+        response = client.put("/v1/models/current", json={"model": "flash"}, headers=auth(token))
     assert response.json() == {"model": "deepseek/deepseek-flash"}
     _assert_response_model(client, "/v1/models/current", "PUT", "ModelCurrentResponse")
 
@@ -205,9 +198,7 @@ def test_revoke_response_shape(tmp_path: Path) -> None:
     record = store.lookup(token)
     assert record is not None
     with client:
-        response = client.post(
-            "/v1/pairing/revoke", json={"client_id": record.client_id}
-        )
+        response = client.post("/v1/pairing/revoke", json={"client_id": record.client_id})
     assert response.json() == {"revoked": True}
     _assert_response_model(client, "/v1/pairing/revoke", "POST", "RevokeResponse")
 

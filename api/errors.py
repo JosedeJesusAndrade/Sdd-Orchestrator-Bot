@@ -169,9 +169,7 @@ async def _api_error_handler(request: Request, exc: Exception) -> JSONResponse:
 async def _validation_error_handler(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     _record_error(request, "validation")
-    return error_response(
-        ApiError(422, "invalid_request", "validation", str(exc.errors()))
-    )
+    return error_response(ApiError(422, "invalid_request", "validation", str(exc.errors())))
 
 
 async def _http_exception_handler(request: Request, exc: Exception) -> JSONResponse:

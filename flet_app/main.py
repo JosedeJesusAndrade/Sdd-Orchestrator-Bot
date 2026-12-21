@@ -193,8 +193,10 @@ logger = logging.getLogger(__name__)
 
 def _clear_persisted_cursor(state_store: LocalClientStateStore | None = None) -> None:
     """Best-effort removal of the persisted SSE resume cursor."""
-    store = state_store if state_store is not None else LocalClientStateStore(
-        resolve_client_state_path()
+    store = (
+        state_store
+        if state_store is not None
+        else LocalClientStateStore(resolve_client_state_path())
     )
     try:
         store.clear_last_event_id()
@@ -367,9 +369,7 @@ class MountTarget(Protocol):
 class LocalRunningPort(Protocol):
     """The subset of the turn tracker the mount reads (F-P4)."""
 
-    def is_local_running(
-        self, conversation_id: ConversationKey, session_name: str
-    ) -> bool: ...
+    def is_local_running(self, conversation_id: ConversationKey, session_name: str) -> bool: ...
 
 
 class SwitcherPort(Protocol):
@@ -642,8 +642,7 @@ async def main(
             token_store=token_store,
         )
         if force_onboarding or (
-            resolved_runtime is FletAppRuntime.APK
-            and (plan.needs_url or plan.needs_pairing)
+            resolved_runtime is FletAppRuntime.APK and (plan.needs_url or plan.needs_pairing)
         ):
             await show_onboarding(
                 initial_url=plan.base_url or "",
@@ -674,7 +673,9 @@ async def main(
             )
             return
         except Exception as exc:
-            logger.exception("No se pudo preparar el cliente /v1", extra={"event": "flet_api_unavailable"})
+            logger.exception(
+                "No se pudo preparar el cliente /v1", extra={"event": "flet_api_unavailable"}
+            )
             page.add(
                 ft.Container(
                     alignment=ft.Alignment.CENTER,
@@ -736,9 +737,7 @@ async def main(
 
     def registry_protected(name: str) -> bool:
         """Never evict the displayed session or one with a live turn (D9)."""
-        return name == displayed_session or active_turns.is_local_running(
-            CONVERSATION_ID, name
-        )
+        return name == displayed_session or active_turns.is_local_running(CONVERSATION_ID, name)
 
     # Per-session render models: one ListView + one FletChatView per session
     # handle, bounded LRU (8). Only the displayed session's conversation is
@@ -808,7 +807,9 @@ async def main(
         try:
             await session.http.aclose()
         except Exception:
-            logger.debug("No se pudo cerrar el cliente HTTP", extra={"event": "flet_http_close_failed"})
+            logger.debug(
+                "No se pudo cerrar el cliente HTTP", extra={"event": "flet_http_close_failed"}
+            )
         page.clean()
         await main(
             page,
@@ -827,9 +828,7 @@ async def main(
         try:
             token_store.clear()
             reset_cursor()
-            await restart_shell(
-                error=onboarding_error_message(exc) if exc is not None else None
-            )
+            await restart_shell(error=onboarding_error_message(exc) if exc is not None else None)
         finally:
             auth_handling = False
 
@@ -966,9 +965,7 @@ async def main(
         )
         status_result = raw[0]
         peers_result = raw[1]
-        status_snapshot = (
-            None if isinstance(status_result, BaseException) else status_result
-        )
+        status_snapshot = None if isinstance(status_result, BaseException) else status_result
         chat.set_status(status_snapshot)
         if not isinstance(peers_result, BaseException):
             apply_workdir_notice(list(peers_result.peers))
@@ -981,9 +978,7 @@ async def main(
         entry and clears the matching ``active_turns`` flag. Invoked at resync
         start, new_chat/reset and page close (R-MEM-03 / D9).
         """
-        keys = [
-            key for key in turn_progress if session is None or key[0] == session
-        ]
+        keys = [key for key in turn_progress if session is None or key[0] == session]
         for key in keys:
             handle = turn_progress.pop(key, None)
             if handle is not None:
@@ -1013,9 +1008,7 @@ async def main(
     def _attach_load_more(column: ft.ListView) -> None:
         """Keep exactly one load-more row at the top when ``has_more``."""
         stale = [
-            control
-            for control in column.controls
-            if getattr(control, "data", None) == "load-more"
+            control for control in column.controls if getattr(control, "data", None) == "load-more"
         ]
         for control in stale:
             column.controls.remove(control)
@@ -1137,9 +1130,7 @@ async def main(
         session_name = displayed_session
         view = registry.view_for(session_name)
         #: Idempotency key: a transport retry reuses the pending id (R-APK-02).
-        client_msg_id = client_msg_id_for_send(
-            state_store, text=text, session=session_name
-        )
+        client_msg_id = client_msg_id_for_send(state_store, text=text, session=session_name)
         try:
             # Clear the composer and show the user bubble BEFORE the turn so the
             # assistant placeholder (from ``turn.started``) lands below it. The
@@ -1177,9 +1168,7 @@ async def main(
                 result = None
             except GatewayError as exc:
                 chat.composer.field.value = text
-                await view.send(
-                    f"❌ Error: `{exc.detail or exc.code}`", update=False
-                )
+                await view.send(f"❌ Error: `{exc.detail or exc.code}`", update=False)
                 result = None
             except Exception as exc:
                 chat.composer.field.value = text
@@ -1357,9 +1346,7 @@ async def main(
 
     async def apply_startup_state(state: StartupState) -> None:
         """Render one consolidated startup/reconnect snapshot into the shell."""
-        render_chrome(
-            ChromeState(sidebar=state.sidebar, status=state.status, peers=state.peers)
-        )
+        render_chrome(ChromeState(sidebar=state.sidebar, status=state.status, peers=state.peers))
         if state.busy:
             active_turns.add(displayed_session)
         else:
@@ -1433,9 +1420,7 @@ async def main(
             if handle is None:
                 handle = await view.start_progress(update=False)
                 turn_progress[key] = handle
-            await handle.update(
-                str(payload.get("text") or view.strings.processing), update=False
-            )
+            await handle.update(str(payload.get("text") or view.strings.processing), update=False)
         elif event_type == "turn.text":
             text = str(payload.get("text") or "")
             if text:
@@ -1456,9 +1441,7 @@ async def main(
         elif event_type == "turn.cancelled":
             handle = turn_progress.pop(key, None)
             if handle is not None:
-                await handle.error(
-                    str(payload.get("text") or view.strings.cancelled), update=False
-                )
+                await handle.error(str(payload.get("text") or view.strings.cancelled), update=False)
             active_turns.discard(session_name)
             switcher.invalidate(session_name)
             dispatcher.submit("refresh", refresh_all)
@@ -1687,9 +1670,7 @@ async def main(
     page.on_media_change = on_media_change
     page.update()
 
-    startup_state = await load_startup_state(
-        gateway, sidebar, status_strip, displayed_session
-    )
+    startup_state = await load_startup_state(gateway, sidebar, status_strip, displayed_session)
     await apply_startup_state(startup_state)
 
     # The SSE pump is the ONLY turn transport: it survives disconnects (backoff,

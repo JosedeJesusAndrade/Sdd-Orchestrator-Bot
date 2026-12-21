@@ -149,8 +149,7 @@ def evaluate_metrics(counts: Mapping[str, int]) -> MetricsEvaluation:
     else:
         guardrail_status = "FAIL"
     guardrail_detail = (
-        f"G/T objetivo <= {GUARDRAIL_TARGET_MAX:.0%}; "
-        f"> {GUARDRAIL_WARN_MAX:.0%} bloqueante"
+        f"G/T objetivo <= {GUARDRAIL_TARGET_MAX:.0%}; > {GUARDRAIL_WARN_MAX:.0%} bloqueante"
     )
     rules.append(
         RuleResult(

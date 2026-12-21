@@ -22,9 +22,7 @@ if TYPE_CHECKING:
 class TelegramExtras(Protocol):
     """Capabilities exclusive to the Telegram adapters (HTTP and in-process)."""
 
-    async def transcribe(
-        self, audio: bytes, filename: str = "audio.ogg"
-    ) -> str | None: ...
+    async def transcribe(self, audio: bytes, filename: str = "audio.ogg") -> str | None: ...
 
     async def new_branch_name(self, title: str) -> str: ...
 

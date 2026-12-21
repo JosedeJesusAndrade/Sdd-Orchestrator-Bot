@@ -162,9 +162,7 @@ async def test_resume_does_not_replay_stale_progress_but_delivers_new_progress()
     replay = sink.replay(sink.last_event_id)
     assert replay.events == ()
 
-    agen = _stream(
-        sink, subscription, last_event_id=sink.last_event_id, replay_result=replay
-    )
+    agen = _stream(sink, subscription, last_event_id=sink.last_event_id, replay_result=replay)
     try:
         await anext(agen)  # retry
         await anext(agen)  # hello

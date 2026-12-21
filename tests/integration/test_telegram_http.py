@@ -148,9 +148,7 @@ class _StreamingASGITransport(httpx.AsyncBaseTransport):
                 with contextlib.suppress(asyncio.CancelledError):
                     await app_task
 
-        return httpx.Response(
-            status, headers=headers, stream=_BodyStream(body_iterator())
-        )
+        return httpx.Response(status, headers=headers, stream=_BodyStream(body_iterator()))
 
 
 # ── Fake core services ─────────────────────────────────────────────────
@@ -262,9 +260,7 @@ class _FakePromptService:
             handle = await view.start_progress()
             await view.send("respuesta")
             await handle.finish(view.strings.completed)
-        return SubmissionResult(
-            accepted=True, session_id="ses_a", turn_id=view.turn_id
-        )
+        return SubmissionResult(accepted=True, session_id="ses_a", turn_id=view.turn_id)
 
     def cancel(self, cid: object, session_name: str) -> bool:
         del cid, session_name
@@ -283,9 +279,7 @@ class _FakePermissionRouter:
     def pending_requests(self) -> tuple[PermissionRequest, ...]:
         return tuple(self._pending)
 
-    async def resolve_from_ui(
-        self, request_id: str, decision: PermissionDecision
-    ) -> bool:
+    async def resolve_from_ui(self, request_id: str, decision: PermissionDecision) -> bool:
         self.resolve_calls.append((request_id, decision))
         return any(request.id == request_id for request in self._pending)
 
@@ -327,9 +321,7 @@ class _FakePullRequests:
 
 
 class _FakeHealth:
-    async def snapshot(
-        self, cid: object, *, connectivity_probe: object = None
-    ) -> HealthSnapshot:
+    async def snapshot(self, cid: object, *, connectivity_probe: object = None) -> HealthSnapshot:
         del cid, connectivity_probe
         return HealthSnapshot(
             version="1.2.3",
@@ -391,12 +383,8 @@ class _FakeBot:
     async def get_me(self) -> dict[str, Any]:
         return {"username": "bot"}
 
-    async def send_message(
-        self, chat_id: int, text: str, reply_markup: Any = None
-    ) -> Any:
-        self.sent.append(
-            {"chat_id": chat_id, "text": text, "reply_markup": reply_markup}
-        )
+    async def send_message(self, chat_id: int, text: str, reply_markup: Any = None) -> Any:
+        self.sent.append({"chat_id": chat_id, "text": text, "reply_markup": reply_markup})
         return SimpleNamespace(message_id=len(self.sent))
 
     async def edit_message_text(
@@ -509,9 +497,7 @@ async def test_handle_message_submits_over_http_and_sse_renders_the_turn(
     tmp_path: Path,
 ) -> None:
     prompts = _FakePromptService()
-    app, broker, _tokens, _store, tokens_path = _build(
-        tmp_path, prompt_service=prompts
-    )
+    app, broker, _tokens, _store, tokens_path = _build(tmp_path, prompt_service=prompts)
     chat_store = ChatTokenStore(tokens_path)
     async with httpx.AsyncClient(
         transport=_StreamingASGITransport(app), base_url="http://test"
@@ -532,13 +518,13 @@ async def test_handle_message_submits_over_http_and_sse_renders_the_turn(
         pump_task = asyncio.create_task(pipeline.pump.run())
         try:
             await _wait_subscribed(broker, _CID_111)
-            await handle_message(
-                make_update(FakeMessage("hola")), make_context(container)
-            )
+            await handle_message(make_update(FakeMessage("hola")), make_context(container))
             await _wait_for(
-                lambda: len(sender.formatted) == 1
-                and any(
-                    text == TELEGRAM_STRINGS.completed for _chat, _mid, text in sender.edits
+                lambda: (
+                    len(sender.formatted) == 1
+                    and any(
+                        text == TELEGRAM_STRINGS.completed for _chat, _mid, text in sender.edits
+                    )
                 )
             )
         finally:
@@ -562,9 +548,7 @@ async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
     tmp_path: Path,
 ) -> None:
     prompts = _FakePromptService(emit=False)
-    app, broker, _tokens, _store, tokens_path = _build(
-        tmp_path, prompt_service=prompts
-    )
+    app, broker, _tokens, _store, tokens_path = _build(tmp_path, prompt_service=prompts)
     chat_store = ChatTokenStore(tokens_path)
     async with httpx.AsyncClient(
         transport=_StreamingASGITransport(app), base_url="http://test"
@@ -585,9 +569,7 @@ async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
         sink = broker.sink_for(_CID_111)
         try:
             await _wait_subscribed(broker, _CID_111)
-            await handle_message(
-                make_update(FakeMessage("hola")), make_context(container_one)
-            )
+            await handle_message(make_update(FakeMessage("hola")), make_context(container_one))
             prompts.busy = True
             sink.append(
                 "turn.started",
@@ -596,9 +578,7 @@ async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
                 session_id="ses_a",
                 session_name="chat-1",
             )
-            await _wait_for(
-                lambda: sender_one.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
-            )
+            await _wait_for(lambda: sender_one.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)])
         finally:
             await _stop_pump(pipeline_one, pump_one)
         assert len(prompts.calls) == 1
@@ -618,9 +598,7 @@ async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
         pump_two = asyncio.create_task(pipeline_two.pump.run())
         try:
             await _wait_subscribed(broker, _CID_111)
-            await _wait_for(
-                lambda: sender_two.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
-            )
+            await _wait_for(lambda: sender_two.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)])
             sink.append(
                 "turn.text",
                 {"text": "respuesta"},
@@ -636,10 +614,12 @@ async def test_bot_restart_with_inflight_turn_reconciles_without_second_submit(
                 session_name="chat-1",
             )
             await _wait_for(
-                lambda: sender_two.formatted == [(_CHAT_111, "respuesta")]
-                and any(
-                    text == TELEGRAM_STRINGS.completed
-                    for _chat, _message_id, text in sender_two.edits
+                lambda: (
+                    sender_two.formatted == [(_CHAT_111, "respuesta")]
+                    and any(
+                        text == TELEGRAM_STRINGS.completed
+                        for _chat, _message_id, text in sender_two.edits
+                    )
                 )
             )
         finally:
@@ -680,9 +660,7 @@ async def test_bot_restart_after_terminal_recovers_result_without_resend(
         sink = broker.sink_for(_CID_111)
         try:
             await _wait_subscribed(broker, _CID_111)
-            await handle_message(
-                make_update(FakeMessage("hola")), make_context(container_one)
-            )
+            await handle_message(make_update(FakeMessage("hola")), make_context(container_one))
         finally:
             await _stop_pump(pipeline_one, pump_one)
         sink.append(
@@ -723,9 +701,7 @@ async def test_bot_restart_after_terminal_recovers_result_without_resend(
         pump_two = asyncio.create_task(pipeline_two.pump.run())
         try:
             await _wait_subscribed(broker, _CID_111)
-            await _wait_for(
-                lambda: sender_two.formatted == [(_CHAT_111, "respuesta final")]
-            )
+            await _wait_for(lambda: sender_two.formatted == [(_CHAT_111, "respuesta final")])
         finally:
             await _stop_pump(pipeline_two, pump_two)
 
@@ -744,9 +720,7 @@ async def test_permissions_reach_only_the_owner_chat_and_resolve_via_http(
         permission_router=permission_router,
     )
     chat_store = ChatTokenStore(tokens_path)
-    app.state.session_conv_index.register(
-        "ses_a", ConversationKey(_CID_111)
-    )
+    app.state.session_conv_index.register("ses_a", ConversationKey(_CID_111))
     async with httpx.AsyncClient(
         transport=_StreamingASGITransport(app), base_url="http://test"
     ) as client:
@@ -894,13 +868,12 @@ async def test_http_extras_and_local_update_use_the_chat_identity(
         assert restart_calls == [True]
         assert json.loads((tmp_path / "telegram_tokens.json").read_text(encoding="utf-8"))
 
+
 async def test_turn_delta_streams_over_http_and_final_reconciles(
     tmp_path: Path,
 ) -> None:
     prompts = _FakePromptService(emit=False)
-    app, broker, _tokens, _store, tokens_path = _build(
-        tmp_path, prompt_service=prompts
-    )
+    app, broker, _tokens, _store, tokens_path = _build(tmp_path, prompt_service=prompts)
     chat_store = ChatTokenStore(tokens_path)
     async with httpx.AsyncClient(
         transport=_StreamingASGITransport(app), base_url="http://test"
@@ -928,9 +901,7 @@ async def test_turn_delta_streams_over_http_and_final_reconciles(
                 session_id="ses_a",
                 session_name="chat-1",
             )
-            await _wait_for(
-                lambda: sender.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)]
-            )
+            await _wait_for(lambda: sender.plain == [(_CHAT_111, TELEGRAM_STRINGS.processing)])
             sink.emit_delta(
                 {
                     "turn_id": "t_stream",
@@ -958,10 +929,11 @@ async def test_turn_delta_streams_over_http_and_final_reconciles(
                 session_name="chat-1",
             )
             await _wait_for(
-                lambda: sender.formatted == [(_CHAT_111, "Hola mundo")]
-                and any(
-                    text == TELEGRAM_STRINGS.completed
-                    for _chat, _mid, text in sender.edits
+                lambda: (
+                    sender.formatted == [(_CHAT_111, "Hola mundo")]
+                    and any(
+                        text == TELEGRAM_STRINGS.completed for _chat, _mid, text in sender.edits
+                    )
                 )
             )
         finally:
