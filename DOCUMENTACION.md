@@ -162,7 +162,8 @@ conversación: resuelve una ruta con precedencia estricta (setting del chat →
 del core referencia `OPENCODE_WORKDIR` ni `BASE_DIR` directamente.
 
 `OpenCodeModelCatalog` alimenta el selector de modelo de Flet: consulta
-`GET /config/providers`, cae a `opencode models --verbose` y, como último
+`GET /api/provider` + `GET /api/model?types=chat` con `location[directory]`,
+cae a `opencode models` (líneas planas, sin flag verbose) y, como último
 recurso, a los alias de `MODEL_ALIASES`. Cachea las opciones 300 s y recomputa
 `is_default` por conversación en cada lectura.
 
@@ -440,9 +441,13 @@ singletons compartidos entre conversaciones.
 El selector de Flet no usa la lista estática de alias: `OpenCodeModelCatalog`
 lee la lista **real** de proveedores y modelos del agente. Orden de fuentes:
 
-1. `GET /config/providers` (rápido y completo); conserva solo proveedores
-   ejecutables y modelos con `status == "active"` y salida de texto.
-2. `opencode models --verbose` fuera del event loop (respaldo).
+1. `GET /api/provider` + `GET /api/model?types=chat` con
+   `location[directory]` (rápido y completo); conserva solo proveedores no
+   deshabilitados y modelos con `enabled is True`, `status == "active"`,
+   `type == "chat"`, `capabilities.output` (arreglo) con `"text"` y orden del
+   servidor. Los modelos beta habilitados se ocultan a propósito (nota de UX).
+2. `opencode models` fuera del event loop (respaldo con líneas planas
+   `provider/model`; el flag verbose se eliminó en v2).
 3. Los ids canónicos de `MODEL_ALIASES`.
 4. Snapshot vacío.
 
@@ -556,9 +561,14 @@ conversación de Telegram.
 
 El bot no inventa IDs y **no** consulta `opencode session list` al terminar:
 
-- **Server:** crea la sesión con `POST /session` y recibe el `id` explícito.
-- **CLI:** `opencode run --format json` emite NDJSON con `sessionID`; si el
-  parseo falla, se recupera con la regex `ses_...` del stdout.
+- **Server (v2):** crea la sesión con `POST /api/session` (`title`,
+  `location.directory`, `agent`, `model`, `id` opcional) y recibe `data.id`
+  explícito; las sesiones existentes configuran modelo/agente con
+  `POST /api/session/{id}/model` y `/agent` solo si difieren.
+- **CLI:** `opencode run --format json` emite NDJSON con `sessionID` (eventos
+  `text` y error de nivel superior); si el parseo falla, se recupera con la
+  regex `ses_...` del stdout. `--continue --session <id>` continúa la sesión o
+  la crea si no existe.
 
 `PromptService._persist_session_id()` guarda el ID solo si la sesión activa aún
 no tenía uno.
@@ -594,18 +604,22 @@ no quedan, crea `default`.
 
 ### 5.9 Lectura de historial (SQLite directo)
 
-`AgentSessions` responde el historial de la GUI y de Telegram. En producción usa
-`query_opencode_db_direct` (`opencode/db.py`), que abre una conexión
-`mode=ro` de corta vida al mismo `opencode.db` del agente y responde en
-milisegundos (sin el arranque de Node de ~2 s por llamada del CLI). Si el archivo
-no existe o la consulta falla, cae a `query_opencode_db` (CLI). Todo `real_id`
-se valida con `is_valid_real_id` y cada literal se escapa con la regla `''`
-antes de interpolar el SQL.
+`AgentSessions` responde el historial de la GUI y de Telegram. Todas las
+lecturas van directo a SQLite en solo lectura (`mode=ro`): `query_opencode_db`
+(`opencode/client.py`) delega en `read_sql_sync` (`opencode/db.py`), que abre
+una conexión de corta vida al mismo `opencode.db` del agente y responde en
+milisegundos. Nunca se invoca la CLI de base de datos (eliminada en v2). En v2
+se leen `session_v2`/`session_message`/`session_part` con unión de filas
+solo-legacy y dedupe donde gana v2; el historial normaliza solo texto visible
+de usuario/asistente. Todo `real_id` se valida con `is_valid_real_id` y cada
+literal se escapa con la regla `''` antes de interpolar el SQL.
 
 La capa de persistencia (`persistence/sessions.py`) mantiene además una caché TTL
-para `fetch_opencode_sessions()` y evita reejecutar el subproceso en cada
-handler; `invalidate_opencode_sessions_cache()` se llama desde
-`SessionService` tras cada operación que muta sesiones.
+para `fetch_opencode_sessions()` (que ejecuta `opencode session list --format
+json` y mapea `updated`/`created` de ms a la vista existente, con fallback al
+formato legado) y evita reejecutar el subproceso en cada handler;
+`invalidate_opencode_sessions_cache()` se llama desde `SessionService` tras cada
+operación que muta sesiones.
 
 ---
 
@@ -629,10 +643,18 @@ Cualquier otro valor lanza `ValueError` al construir el core.
 - Basic auth con usuario `opencode` y `OPENCODE_PASSWORD` (fallback heredado
   `OPENCODE_SERVER_PASSWORD`).
 - Loopback obligatorio salvo `OPENCODE_SERVER_ALLOW_REMOTE`.
-- Cada request lleva `?directory=<workdir de la conversación>`; el servidor
-  publica sesiones, eventos y permisos por directorio.
+- Solo se habla con `/api/*` (v2): las rutas de sesión van por id y los
+  endpoints con ubicación (`/api/provider`, `/api/model`,
+  `/api/permission/request`) llevan el deepObject
+  `location[directory]=<ruta absoluta>`. El SSE global `GET /api/event` se
+  filtra por el id de sesión del evento.
+- Antes de cada prompt, las sesiones existentes configuran modelo/agente en la
+  sesión (`/model`, `/agent`) solo si difieren; el prompt es
+  `POST /api/session/{id}/prompt` con cuerpo `{text}`.
 - El stream SSE se abre **antes** de enviar el prompt para no perder un
-  `permission.asked`.
+  `permission.asked`; los eventos v2 (`session.text.*`, `session.execution.*`,
+  `session.idle`, `permission.asked/replied`) se normalizan y solo el texto
+  visible llega a la UI.
 - El texto del asistente llega en deltas y se reenvía a `on_progress`
   (throttled, solo la cola).
 - El timeout es un deadline **idle**: se reinicia con cada evento. Esperar a un
@@ -655,12 +677,16 @@ opencode run --format json [--model <model>] [--agent <agent>] \
 ```
 
 - Usa `asyncio.create_subprocess_exec` con `NO_COLOR=1`.
-- Parsea NDJSON (`type == "text"` → `part.text`; `sessionID` → continuidad).
-- Si el formato cambia, devuelve el stdout crudo y recupera el ID con regex.
+- Parsea NDJSON v2 (`type == "text"` → `part.text`; error de nivel superior
+  `type == "error"` con `error.message`; `sessionID` → continuidad); ignora
+  `reasoning`/`tool_use`/`step_*`.
+- `--session <id>` significa continuar-o-crear-si-falta en v2; si el formato
+  cambia, devuelve el stdout crudo y recupera el ID con regex.
 - Timeout por `asyncio.wait_for`; al expirar mata el proceso
   (`taskkill /F /T` en Windows, `terminate()` en POSIX).
 - No ofrece permisos interactivos: el agente los auto-rechaza en modo no
-  interactivo.
+  interactivo. Es una limitación documentada; no se usa `--auto` ni
+  `--thinking`.
 - El progreso es un ticker de tiempo (5 s), no streaming real.
 
 ### 6.4 Lifecycle del servidor
@@ -714,6 +740,37 @@ ni backlog, bajo una sola política GLOBAL:
   se registra `event=engine_capacity_degraded` y `/v1/status` lo refleja. Un
   SKIP no escribe veredicto: **nunca** se finge paralelismo. Detalle en
   [`docs/api/engine-validation.md`](docs/api/engine-validation.md).
+
+### 6.6 Contrato v2, alcance y no-goals
+
+El runtime es **v2-only** (OpenCode 2.6.6, `/api/*`); no hay adaptador
+multi-versión ni fallback silencioso a v1. El contrato público `/v1`, los
+frontends (Telegram/Flet/APK), presenters, router de permisos, auth, envelopes,
+idempotencia y esquema de estado no cambian: la migración preserva el
+comportamiento observable.
+
+- **Salud/versión:** `GET /api/info` autenticado con JSON `version >= 2`; un
+  `200` HTML, `401`, JSON inválido o versión v1 se rechazan sin arrancar.
+- **Auth:** usuario fijo `opencode`; `OPENCODE_PASSWORD` preferida y
+  `OPENCODE_SERVER_PASSWORD` como fallback heredado. No hay variable de
+  usuario; las contraseñas nunca se registran.
+- **Datos:** SQLite directo `mode=ro` (`session_v2`/`session_message`/
+  `session_part` + unión legacy); `opencode session list --format json` mapea
+  ms a la vista; nunca se ejecuta la CLI de base de datos.
+- **Catálogo:** `/api/provider` + `/api/model?types=chat` con
+  `location[directory]`; filtro estricto y orden del servidor; respaldo
+  `opencode models` en líneas planas (sin flag verbose) y luego alias.
+- **CLI:** NDJSON v2 con error de nivel superior; `--session` continúa o crea;
+  en modo no interactivo los permisos se auto-rechazan (limitación
+  documentada).
+
+**No-goals diferidos:** adaptador multi-versión/soporte v1; descubrimiento o
+emparejamiento del servicio en segundo plano, contraseña central o
+auto-adopción del puerto 28894; rollout/canary/telemetría de drift de versión;
+sondas ampliadas de ubicación/DB en Windows/Linux; rediseño de esquema
+DB/read-model; auto-aprobación de permisos CLI con `--auto` y `--thinking`;
+replay SSE durable/reconstrucción de event-log; adjuntos/files/skills/agents
+en prompts (solo se envía texto).
 
 ---
 
@@ -829,7 +886,9 @@ Flujo:
    `POST /v1/permissions/{id}/reply`. Flet resuelve permisos por `/v1`.
 6. El primer `resolve_from_ui()` gana; los clics duplicados se ignoran.
    `permission.resolved` edita el mensaje original (respuesta, timeout o vía).
-7. El backend responde al servidor con `POST /permission/{id}/reply`.
+7. El backend responde al servidor con
+   `POST /api/session/{session_id}/permission/{request_id}/reply` con cuerpo
+   `{decision, message?}` (`once`/`always`/`reject`) y espera `204`.
 
 Reglas:
 
@@ -1295,8 +1354,11 @@ actualización del bot de un fallo y reiniciar solo ese proceso.
 - **IDs de sesión:** se validan con `^ses_[A-Za-z0-9]+$` antes de consultar la
   DB; el SQL se interpola con escape de comillas (`''`) y la CLI no ofrece
   parámetros bind.
-- **Servidor:** loopback por defecto, Basic auth obligatoria, ownership del
-  proceso, `?directory=` por conversación; el bot no se conecta al engine.
+- **Servidor:** loopback por defecto, Basic auth obligatoria (usuario
+  `opencode`; `OPENCODE_PASSWORD` preferida, `OPENCODE_SERVER_PASSWORD`
+  heredada), ownership del proceso, rutas de sesión por id y
+  `location[directory]` en endpoints con ubicación; el bot no se conecta al
+  engine.
 - **Permisos:** fail closed sin presenters; cada chat recibe solo sus permisos
   por SSE (sin broadcast); el humano decide `allow`/`always`/`reject`.
 - **APK Android:** build manual fuera de CI; `allowBackup="false"`, sin
@@ -1357,8 +1419,10 @@ define `OPENCODE_SERVER_ALLOW_REMOTE=1` y protege el puerto con TLS y firewall.
 
 ### La respuesta nunca llega / SSE mudo
 
-Suele faltar o ser incorrecto el `?directory=`. Verifica `OPENCODE_WORKDIR` y
-el workdir del chat (`/wdir` o `/config workdir`).
+Verifica `OPENCODE_WORKDIR` y el workdir del chat (`/wdir` o `/config
+workdir`): los endpoints con ubicación usan `location[directory]` y el SSE
+global filtra por id de sesión. Confirma también `GET /api/info` autenticado y
+que el evento corresponda a la sesión activa.
 
 ### Timeout de prompt
 

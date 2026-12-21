@@ -30,6 +30,7 @@ def _run_harness(
     env: dict[str, str | None] = {
         "API_ENGINE_CAPACITY_PATH": str(capacity_path),
         "OPENCODE_WORKDIR": str(workdir),
+        "OPENCODE_PASSWORD": None,
         "OPENCODE_SERVER_PASSWORD": None,
     }
     env["RUN_ENGINE_HARNESS"] = "1" if gate else None
@@ -56,6 +57,7 @@ def test_harness_exit_codes_and_capacity_isolation(
     )
     if result.returncode == 2:
         assert "SKIP:" in result.stdout
+        assert "OPENCODE_PASSWORD" in result.stdout
         assert "No capacity verdict was written" in result.stdout
         assert not capacity_path.exists()
         assert not report_path.exists()

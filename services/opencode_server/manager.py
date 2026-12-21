@@ -100,7 +100,7 @@ class OpenCodeServerManager:
         self._drain_tasks: list[asyncio.Task[None]] = []
         #: Directory used by the process this manager spawned. Restarts reuse
         #: it so the process cwd stays consistent with the first spawn
-        #: (per-call routing still uses ``?directory=``).
+        #: (per-call routing still uses v2 locations/session ids).
         self._spawn_directory: Path | None = None
         #: Adoption is logged at INFO only once per manager; probing a shared
         #: server must not spam the log on every prompt.

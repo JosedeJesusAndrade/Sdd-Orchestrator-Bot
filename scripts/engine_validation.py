@@ -1,13 +1,21 @@
 """Server-only engine concurrency validation harness (P2.4 / R-ENGINE-01/02).
 
-This is an OPT-IN developer/operator tool. It starts ONLY the OpenCode server
-(``opencode serve``) — never the Telegram bot and never the Flet GUI — then
-opens 1..N distinct sessions in the same workdir and sends each one a prompt
-carrying a UNIQUE marker. It asserts that:
+This is an OPT-IN developer/operator tool. It starts ONLY the OpenCode v2
+server (``opencode serve``) — never the Telegram bot and never the Flet GUI —
+then opens 1..N distinct sessions in the same workdir and sends each one a
+prompt carrying a UNIQUE marker. It asserts that:
 
   1. every turn reaches a terminal state within an explicit timeout;
   2. each turn's final text contains ITS OWN marker and NONE of the others;
   3. all turns complete (no hang, no crossed text).
+
+The harness talks to the v2 ``/api/*`` surface only: readiness is the
+authenticated ``GET /api/info`` JSON probe with ``version >= 2`` (performed by
+:class:`OpenCodeServerManager`), the Basic-auth password is the resolved
+``core_config.OPENCODE_PASSWORD`` (``OPENCODE_PASSWORD`` preferred, legacy
+``OPENCODE_SERVER_PASSWORD`` fallback), and existing sessions get their
+model/agent configured on the session before ``POST /api/session/{id}/prompt``.
+The password is never logged.
 
 It also records time-to-first-token and, when ``psutil`` is installed, the
 server's peak RSS / CPU time per level. The verdict is written to the capacity
@@ -20,8 +28,8 @@ Outcomes:
              limit is capped to it and ``event=engine_capacity_degraded`` is
              logged at boot. Never fake parallelism.
   SKIP     — the harness could not run here (no binary, no password, no healthy
-             server, or even a single turn failed). NOTHING is written, so the
-             configured default (3) is preserved.
+             v2 server, or even a single turn failed). NOTHING is written, so
+             the configured default (3) is preserved.
 
 Run it explicitly::
 
@@ -399,7 +407,7 @@ def _build_manager() -> OpenCodeServerManager:
         ServerConfig(
             host=core_config.OPENCODE_SERVER_HOST,
             port=core_config.OPENCODE_SERVER_PORT,
-            password=core_config.OPENCODE_SERVER_PASSWORD,
+            password=core_config.OPENCODE_PASSWORD,
             binary=core_config.OPENCODE_SERVER_BINARY,
             directory=core_config.OPENCODE_WORKDIR,
             allow_remote=core_config.OPENCODE_SERVER_ALLOW_REMOTE,
@@ -500,8 +508,10 @@ async def run_harness() -> CapacityReport:
     workdir = os.getenv("ENGINE_HARNESS_WORKDIR", core_config.OPENCODE_WORKDIR).strip()
     if not Path(workdir).is_dir():
         raise HarnessSkipError(f"workdir does not exist: {workdir}")
-    if not core_config.OPENCODE_SERVER_PASSWORD:
-        raise HarnessSkipError("OPENCODE_SERVER_PASSWORD is not set")
+    if not core_config.OPENCODE_PASSWORD:
+        raise HarnessSkipError(
+            "OPENCODE_PASSWORD is not set (legacy fallback OPENCODE_SERVER_PASSWORD is also unset)"
+        )
 
     model = os.getenv("ENGINE_HARNESS_MODEL", core_config.DEFAULT_MODEL).strip()
     timeout = _timeout()
@@ -509,7 +519,7 @@ async def run_harness() -> CapacityReport:
     started_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     psutil = _load_psutil()
     manager = _build_manager()
-    client = OpenCodeServerClient(manager.base_url, core_config.OPENCODE_SERVER_PASSWORD, workdir)
+    client = OpenCodeServerClient(manager.base_url, core_config.OPENCODE_PASSWORD, workdir)
 
     report = CapacityReport(
         outcome="SKIP",

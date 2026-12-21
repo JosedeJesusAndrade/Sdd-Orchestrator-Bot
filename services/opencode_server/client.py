@@ -106,6 +106,9 @@ class OpenCodeServerClient:
         except OpenCodeAuthError:
             self._log_unhealthy(ServerProbe(False, "unauthorized", detail="HTTP 401"))
             return False
+        except OpenCodeRequestError as exc:
+            self._log_unhealthy(ServerProbe(False, "http_error", detail=f"HTTP {exc.status_code}"))
+            return False
         except OpenCodeUnavailableError as exc:
             if exc.status_code is not None:
                 self._log_unhealthy(ServerProbe(False, "http_error", detail=type(exc).__name__))

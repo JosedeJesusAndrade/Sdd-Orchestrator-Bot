@@ -503,7 +503,7 @@ async def test_restart_respawns_in_the_remembered_directory(
 ) -> None:
     """The replacement process uses the same cwd as the original spawn.
 
-    Per-call routing keeps using ``?directory=``; only the process cwd is
+    Per-call routing uses v2 locations/session ids; only the process cwd is
     aligned instead of falling back to ``OPENCODE_WORKDIR``.
     """
     monkeypatch.setattr(manager_module, "IS_WINDOWS", False)

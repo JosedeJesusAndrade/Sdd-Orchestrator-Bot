@@ -13,7 +13,8 @@ Sources, in order (MD-02):
      (list) containing ``"text"``. Server order is preserved (no client sort);
      beta/alpha/deprecated models are intentionally excluded.
   2. :class:`CliModelsSource` — ``opencode models`` (plain ``provider/model``
-     lines, no ``--verbose``) off the event loop via ``asyncio.to_thread``.
+     lines; v2 removed the verbose flag) off the event loop via
+     ``asyncio.to_thread``.
   3. :class:`AliasModelsSource` — the canonical ids of ``MODEL_ALIASES``. Alias
      keys are never exposed as options (MD-03).
   4. Empty snapshot.

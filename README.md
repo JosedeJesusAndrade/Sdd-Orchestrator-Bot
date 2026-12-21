@@ -65,6 +65,22 @@ La referencia completa de comandos está en [DOCUMENTACION.md](DOCUMENTACION.md)
 - **Ciclo de vida del servidor con un supervisor.** El proceso API (`api_main.py`) adopta un `opencode serve` saludable o lanza el suyo propio, espera en `GET /api/info` (JSON v2, version >= 2) y lo supervisa; al apagarse solo detiene las instancias que él mismo inició. El bot ya no arranca ni supervisa el motor.
 - **Una API, varios clientes.** La API `/v1` es el producto; el APK (principal), el taller Flet dev-only y Telegram (fallback) comparten el mismo contrato `GatewayClient` y el mismo núcleo en `api_main.py`.
 
+## Motor OpenCode v2
+
+El adaptador del motor es **v2-only** (OpenCode 2.6.6, superficie `/api/*`); el contrato público `/v1`, los frontends y los presenters no cambian.
+
+- **Auth:** Basic auth con usuario fijo `opencode`; `OPENCODE_PASSWORD` es la preferida y `OPENCODE_SERVER_PASSWORD` queda como fallback heredado solo si la primera está vacía o ausente. No existe variable de usuario; las contraseñas nunca se registran en logs.
+- **Salud/versión:** `GET /api/info` autenticado debe responder `200` JSON con `version >= 2`. Un `200` HTML, `401`, JSON inválido o una versión v1 se rechazan claramente sin arrancar un servidor.
+- **Sesiones y prompts:** creación con `POST /api/session` (`title`, `location.directory`, `agent`, `model`, `id`); las sesiones existentes configuran modelo/agente con `POST /api/session/{id}/model` y `/agent` solo si difieren; `POST /api/session/{id}/prompt` envía `{text}` (sin modelo/agente/parts) y `409` indica sesión ocupada. Las rutas de sesión van por id; los endpoints con ubicación usan el deepObject `location[directory]=<ruta absoluta>`.
+- **Historial, estado y permisos:** `GET /api/session/{id}/message` devuelve `{data, cursor}` normalizado a texto visible; `GET /api/session/active` alimenta busy/idle; `POST /api/session/{id}/interrupt?resume=false` cancela; los permisos se listan por sesión o por `location` y se responden con `{decision, message?}` (`204`). SSE en `GET /api/event` es global, tolera framing real/envelope/string-data y filtra por sesión.
+- **Catálogo:** `GET /api/provider` + `GET /api/model?types=chat` con `location`; filtro estricto (`enabled=true`, `status=active`, `type=chat`, `capabilities.output` contiene `text`), orden del servidor; los modelos beta habilitados quedan ocultos a propósito (nota de UX). Respaldo CLI: `opencode models` en líneas planas (sin flag verbose), alias estáticos y snapshot vacío.
+- **CLI:** `opencode run --format json` parsea NDJSON (texto y error de nivel superior); `--continue --session <id>` continúa o crea la sesión si falta; `opencode session list --format json` mapea `updated` de ms a la vista existente. En modo no interactivo el agente auto-rechaza permisos: es una limitación documentada.
+- **Base de datos:** lecturas directas SQLite `mode=ro` sobre `session_v2`/`session_message`/`session_part` con unión de filas solo-legacy; nunca se invoca la CLI de base de datos.
+
+**No-goals diferidos:** adaptador multi-versión o soporte v1; descubrimiento/emparejamiento del servicio en segundo plano, contraseña central o auto-adopción del puerto 28894; rollout/canary/telemetría de drift de versión; sondas ampliadas de ubicación/DB en Windows/Linux; rediseño de esquema DB o read-model; auto-aprobación de permisos CLI con `--auto` (y `--thinking`); replay SSE durable/reconstrucción de event-log; adjuntos/files/skills/agents en prompts (solo se envía `text`).
+
+Detalle operativo y de sondas en [`docs/api/engine-validation.md`](docs/api/engine-validation.md) y [`DOCUMENTACION.md`](DOCUMENTACION.md) §6.
+
 ## Arquitectura
 
 ```text
@@ -117,7 +133,7 @@ El razonamiento de diseño, las alternativas descartadas y la migración de `ses
 - **Flet 1.0.3** para la UI compartida: la construye como **APK Android** (producto principal, extra `[gui]`) y la ejecuta como **taller dev-only** en escritorio/web (extra `[workshop]`); cliente HTTP/SSE de la API
 - **FastAPI + uvicorn** para la API HTTP/SSE (`/v1`)
 - **httpx** para el cliente HTTP/SSE (API y OpenCode)
-- **SQLite** para lecturas de sesión rápidas y de solo lectura directamente desde `opencode.db` (con fallback a la CLI)
+- **SQLite** de solo lectura directa para sesiones e historial (`session_v2`/`session_message`/`session_part`, con unión de filas solo-legacy); sin CLI de base de datos
 - **pytest + pytest-asyncio** para las pruebas, **mypy --strict** para los tipos y **ruff** para lint/formato
 - **OpenCode** como backend del agente (modo servidor por defecto, CLI como rollback)
 

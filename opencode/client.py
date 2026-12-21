@@ -91,10 +91,10 @@ async def query_opencode_db(
 ) -> list[dict[str, Any]]:
     """Execute a read-only SQL query directly against the OpenCode SQLite file.
 
-    OpenCode v2 removed the ``opencode db`` CLI command, so this wrapper keeps
-    its signature/error contract but always reads SQLite directly in read-only
-    mode (``mode=ro``) via :func:`opencode.db.read_sql_sync` in an executor
-    thread. It never spawns a subprocess.
+    OpenCode v2 removed the database CLI command, so this wrapper keeps its
+    signature/error contract but always reads SQLite directly in read-only mode
+    (``mode=ro``) via :func:`opencode.db.read_sql_sync` in an executor thread.
+    It never spawns a subprocess.
 
     Args:
         sql: The SQL to execute. Normalized with :func:`_normalize_sql` for

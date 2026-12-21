@@ -131,6 +131,11 @@ from __future__ import annotations
 # component to file-default integration):
 # unit=1322, component=533, integration=479, architecture=56, static=72, e2e=4
 # (B=2296, G=128, E=4, T=2466).
+# Plus opencode-v2-migration P5 (engine validation v2 unit file +4 unit,
+# health HTTP-error diagnostic +1 unit; static anti-v1/docs guard file +5
+# static):
+# unit=1327, component=533, integration=479, architecture=56, static=77, e2e=4
+# (B=2301, G=133, E=4, T=2476).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -139,11 +144,13 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # P4: +16 unit (v2 DB/discovery characterization file), +2 unit
     # (test_session_parse JSON cases); component -1 / integration +1
     # (test_opencode_db missing-DB test now file-default integration).
-    'unit': 1322,
+    # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
+    # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
+    'unit': 1327,
     'component': 533,
     'integration': 479,
     'architecture': 56,
-    'static': 72,
+    'static': 77,
     'e2e': 4,
 }
 
@@ -332,6 +339,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_model_picker.py': 'component',
     'tests/test_navigation.py': 'component',
     'tests/test_opencode_db.py': 'integration',
+    'tests/test_opencode_v2_static_guards.py': 'static',
     'tests/test_opencode_server_backend.py': 'unit',
     'tests/test_opencode_server_client.py': 'unit',
     'tests/test_opencode_server_manager.py': 'unit',

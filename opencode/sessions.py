@@ -210,7 +210,7 @@ class OpenCodeSessions:
     ) -> None:
         self._default_directory = Path(default_directory)
         # Retained for call-site/API compatibility: both paths now read SQLite
-        # directly (OpenCode v2 has no ``opencode db`` CLI).
+        # directly (OpenCode v2 has no database CLI command).
         self._direct = direct
         self._db_path = Path(db_path) if db_path is not None else None
 

@@ -324,7 +324,7 @@ SESSIONS_PATH = SESSION_DB  # alias for SessionStore
 # ── Constants  ──────────────────────────────────────
 DEFAULT_SESSION_NAME = "default"
 PROGRESS_UPDATE_INTERVAL = 5  # seconds between "procesando..." updates
-INTERNAL_SUBPROCESS_TIMEOUT = 10  # seconds for opencode session list / db queries
+INTERNAL_SUBPROCESS_TIMEOUT = 10  # seconds for opencode session list / DB queries
 
 # DB schema exploration at startup (bot.py). False by default; set EXPLORE_DB=1.
 EXPLORE_DB = os.getenv("EXPLORE_DB", "").lower() in ("1", "true", "yes")

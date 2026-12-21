@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import posixpath
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
@@ -34,8 +35,16 @@ def clamp_limit(limit: int) -> int:
 
 
 def normalize_directory(directory: str | Path) -> str:
-    """Normalize a directory to forward-slash posix form for comparisons."""
-    return str(directory).replace("\\", "/")
+    """Normalize a directory to a canonical forward-slash posix form.
+
+    Backslashes are converted to slashes, trailing slashes are dropped and
+    ``.``/``..`` segments are collapsed (matching :meth:`Path.as_posix` on the
+    resolved workdirs) without touching an empty value.
+    """
+    text = str(directory).replace("\\", "/")
+    if not text:
+        return ""
+    return posixpath.normpath(text)
 
 
 def table_exists(tables: Iterable[object] | sqlite3.Connection, name: str) -> bool:

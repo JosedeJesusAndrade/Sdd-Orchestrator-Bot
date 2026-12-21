@@ -90,7 +90,8 @@ SESSION_BUSY: BusyReason = "session_busy"
 CONCURRENCY_LIMIT: BusyReason = "concurrency_limit"
 
 #: Bounded hard-cleanup attempts for a stale/orphaned turn. A single accepted
-#: ``POST /abort`` is NOT proof of idle: the server can keep reporting ``busy``
+#: A best-effort interrupt (``POST /api/session/{id}/interrupt``) is NOT proof of
+#: idle: the server can keep reporting ``busy``
 #: while the turn unwinds (or ignore the abort). Each attempt re-checks the
 #: server status; a small linear backoff separates the retries.
 DEFAULT_STALE_ABORT_ATTEMPTS = 3
@@ -700,7 +701,7 @@ class PromptService:
     ) -> tuple[bool, bool]:
         """FORCE an orphaned turn idle, re-checking the server after each abort.
 
-        A successful ``POST /abort`` only means the request was ACCEPTED: the
+        A successful interrupt request only means it was ACCEPTED: the
         server can keep reporting ``busy`` while the turn unwinds (or ignore the
         abort). Trusting that single reply is what left sessions stuck for hours
         (``aborted_stale=True`` yet busy until a manual restart). So after every
@@ -1027,7 +1028,7 @@ class PromptService:
                     on_delta=on_delta,
                 )
             except Exception as exc:
-                # A typed backend failure (stream stalled, session.error, ...)
+                # A typed backend failure (stream stalled, execution.failed, ...)
                 # must replace the live placeholder instead of leaving it on
                 # the processing text forever. The error is re-raised so the
                 # caller logs it.
@@ -1460,11 +1461,12 @@ class PromptService:
 
 
 def _messages_from_server(raw: list[dict[str, Any]]) -> list[Message]:
-    """Map ``GET /session/{id}/message`` payloads to renderable ``Message``s.
+    """Map normalized v2 history records to renderable ``Message``s.
 
-    The HTTP shape is ``[{"info": {...}, "parts": [...]}]``; only ``text`` parts
-    of a message with a known role are visible. Reasoning, tool and step parts
-    are intentionally dropped: they are not conversation turns.
+    ``OpenCodeServerClient.get_messages`` normalizes ``GET /api/session/{id}/message``
+    into neutral ``[{"info": {...}, "parts": [...]}]`` records; only ``text``
+    parts of a message with a known role are visible. Reasoning, tool and step
+    parts are intentionally dropped: they are not conversation turns.
     """
     messages: list[Message] = []
     for item in raw:

@@ -168,6 +168,10 @@ async def test_v2_list_union_dedupes_orders_and_normalizes_directory(tmp_path: P
         )
         == 4
     )
+    trailing = await OpenCodeSessions("C:/unused", db_path=db_file).list_sessions(
+        directory="C:/Workspace/./Demo/"
+    )
+    assert [item.real_id for item in trailing] == [item.real_id for item in listed]
 
     overlap = await sessions.get_session("ses_overlap")
     assert overlap is not None

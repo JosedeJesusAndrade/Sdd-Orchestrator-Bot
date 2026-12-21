@@ -89,7 +89,7 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True)
 class _PermissionEvent:
-    """A permission request reconstructed from ``GET /permission``."""
+    """A permission request reconstructed from the v2 permission endpoints."""
 
     request: PermissionRequest
 
@@ -330,11 +330,11 @@ class OpenCodeServerBackend:
         """Run one prompt through the server and stream its output.
 
         ``workdir`` is the CONVERSATION's directory and scopes every call
-        (session create, SSE stream, prompt, permissions, fallback, abort).
-        The OpenCode server publishes events per ``?directory=``; sending the
-        prompt and listening on different directories connects successfully
-        but yields no events. When ``workdir`` is ``None`` the client's default
-        directory is used.
+        (session create, location queries, prompt, permissions, fallback,
+        abort). Location-scoped v2 requests carry
+        ``location[directory]=<workdir>``; session routes are addressed by id.
+        The SSE stream is global and filters by the event's session id. When
+        ``workdir`` is ``None`` the client's default directory is used.
         """
         effective_timeout = timeout if timeout is not None else self._timeout
         directory = workdir

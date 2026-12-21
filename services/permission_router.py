@@ -26,7 +26,8 @@ Flet, or both. The router owns that rendezvous:
   6. The pending entry is always removed in ``finally`` (no leaked futures).
 
 The router only *decides*. The backend sends the decision to the server via
-``POST /permission/{id}/reply``; UI adapters stay presentation-only.
+``POST /api/session/{id}/permission/{request_id}/reply``; UI adapters stay
+presentation-only.
 """
 
 from __future__ import annotations

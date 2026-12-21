@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
@@ -251,9 +252,27 @@ async def test_client_health_requires_authenticated_v2_json(
         httpx.Response(200, json={}),
         httpx.Response(200, text="not json"),
         httpx.Response(401),
+        httpx.Response(404, json={"_tag": "SessionNotFound"}),
     ):
         bad = make_client(lambda _request, resp=response: resp)
         assert await bad.health() is False
+
+
+async def test_client_health_logs_http_error_for_non_401_4xx(
+    make_client: Callable[..., OpenCodeServerClient],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = make_client(lambda _request: httpx.Response(404, json={"_tag": "SessionNotFound"}))
+    with caplog.at_level(logging.WARNING):
+        assert await client.health() is False
+    records = [
+        record.__dict__
+        for record in caplog.records
+        if record.__dict__.get("event") == "opencode_health_unsupported"
+    ]
+    assert len(records) == 1
+    assert records[0]["reason"] == "http_error"
+    assert records[0]["detail"] == "HTTP 404"
 
 
 async def test_create_session_body_model_agent_id_and_directory(

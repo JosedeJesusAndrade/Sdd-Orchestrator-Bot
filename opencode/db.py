@@ -1,7 +1,7 @@
 """Direct read-only access to the OpenCode SQLite database.
 
-OpenCode v2 removed the ``opencode db`` CLI command, so every DB reader goes
-through this module. Each query opens a short-lived ``mode=ro`` connection and
+OpenCode v2 removed the database CLI command, so every DB reader goes through
+this module. Each query opens a short-lived ``mode=ro`` connection and
 closes it, so a concurrent writer (the OpenCode server/CLI) is never disturbed
 and we always see the last committed snapshot.
 
