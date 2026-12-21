@@ -40,6 +40,7 @@ class PermissionRequest:
     always: tuple[str, ...]
     message_id: str | None
     call_id: str | None
+    message: str | None = None
 
 
 @dataclass(frozen=True)

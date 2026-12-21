@@ -1,9 +1,11 @@
 """Lifecycle manager for a long-lived ``opencode serve`` process.
 
-The bot owns the server in server mode: it probes an existing healthy instance
-(and adopts it), or spawns one and waits until ``/global/health`` answers.
-Ownership matters: ``stop()`` only kills a process this manager spawned, so a
-bot and the Flet GUI can coexist against the same server.
+The bot owns the server in server mode: it probes an existing healthy v2
+instance via authenticated ``GET /api/info`` (JSON version >= 2) and adopts it,
+or spawns one and waits until that same probe answers. Ownership matters:
+``stop()`` only kills a process this manager spawned, so a bot and the Flet GUI
+can coexist against the same server. It only ever talks to the configured
+host/port (never auto-discovers an unrelated background service).
 
 Windows specifics: npm installs ``opencode`` as a ``.cmd`` shim, which
 ``CreateProcess`` cannot execute directly — the command is wrapped in
@@ -25,10 +27,13 @@ from pathlib import Path
 import httpx
 
 from services.opencode_server.errors import (
+    OpenCodeAuthError,
     OpenCodeServerConfigError,
     OpenCodeServerError,
     OpenCodeUnavailableError,
+    OpenCodeUnsupportedVersionError,
 )
+from services.opencode_v2.server_info import ServerProbe, probe_response
 from utils.logging import get_module_logger, log_exception
 
 logger = get_module_logger(__name__)
@@ -100,10 +105,19 @@ class OpenCodeServerManager:
         #: Adoption is logged at INFO only once per manager; probing a shared
         #: server must not spam the log on every prompt.
         self._adoption_logged = False
+        #: Last real ``GET /api/info`` probe outcome (cleared on every
+        #: ``ensure_running`` and only set by the real HTTP probe, never by a
+        #: monkeypatched ``health()`` in tests).
+        self._last_probe: ServerProbe | None = None
 
     @property
     def base_url(self) -> str:
         return f"http://{self._config.host}:{self._config.port}"
+
+    @property
+    def last_probe(self) -> ServerProbe | None:
+        """Last real ``/api/info`` probe result (diagnostic, no secrets)."""
+        return self._last_probe
 
     @property
     def is_owned(self) -> bool:
@@ -117,31 +131,97 @@ class OpenCodeServerManager:
         return process.pid if process is not None else None
 
     async def health(self) -> bool:
-        """Return True when ``GET /global/health`` answers 200 (2s budget)."""
+        """Return True only for authenticated ``GET /api/info`` JSON version >= 2."""
+        return (await self._probe_info()).ok
+
+    async def _probe_info(self) -> ServerProbe:
+        """Probe ``GET /api/info`` with Basic auth (2s budget) and remember it."""
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(HEALTH_TIMEOUT),
                 auth=httpx.BasicAuth(AUTH_USERNAME, self._config.password),
             ) as client:
-                response = await client.get(f"{self.base_url}/global/health")
-                return response.status_code == 200
-        except httpx.HTTPError:
-            return False
+                response = await client.get(f"{self.base_url}/api/info")
+        except httpx.HTTPError as exc:
+            probe = ServerProbe(
+                ok=False,
+                reason="unreachable",
+                detail=type(exc).__name__,
+            )
+            self._last_probe = probe
+            return probe
+
+        headers = getattr(response, "headers", None)
+        content_type: str | None = None
+        if headers is not None:
+            raw_content_type = headers.get("content-type")
+            if isinstance(raw_content_type, str):
+                content_type = raw_content_type
+        body = getattr(response, "text", "")
+        probe = probe_response(
+            status_code=response.status_code,
+            body=body if isinstance(body, str) else "",
+            content_type=content_type,
+        )
+        self._last_probe = probe
+        if not probe.ok:
+            logger.debug(
+                "OpenCode /api/info probe failed",
+                extra={
+                    "event": "opencode_server_probe_failed",
+                    "base_url": self.base_url,
+                    "reason": probe.reason,
+                    "version": probe.version,
+                    "detail": probe.detail,
+                },
+            )
+        return probe
+
+    def _guard_failed_probe(self) -> None:
+        """Raise a clear error for reachable-but-invalid servers before spawning."""
+        probe = self._last_probe
+        if probe is None or probe.ok:
+            return
+        if probe.reason == "unsupported_version":
+            raise OpenCodeUnsupportedVersionError(
+                "El servidor OpenCode reportó una versión no soportada en "
+                f"GET /api/info: {probe.version or 'desconocida'}. Se requiere "
+                "OpenCode v2 (JSON de /api/info con version >= 2). Revisa "
+                "OPENCODE_PASSWORD (fallback OPENCODE_SERVER_PASSWORD) y el "
+                "binario opencode.",
+                version=probe.version,
+            )
+        if probe.reason == "unauthorized":
+            raise OpenCodeAuthError(
+                "El servidor OpenCode rechazó las credenciales en "
+                "GET /api/info (401). Revisa OPENCODE_PASSWORD (o la variable "
+                "heredada OPENCODE_SERVER_PASSWORD)."
+            )
+        if probe.reason in ("html", "invalid_json"):
+            raise OpenCodeUnsupportedVersionError(
+                "Se esperaba JSON de OpenCode v2 en /api/info; revisa "
+                "OPENCODE_PASSWORD (fallback OPENCODE_SERVER_PASSWORD) y que el "
+                "binario sea v2."
+            )
 
     async def ensure_running(self, *, directory: str | Path | None = None) -> None:
-        """Adopt a healthy server, or spawn one and wait until it is healthy.
+        """Adopt a healthy v2 server, or spawn one and wait until it is valid.
 
         ``directory`` is the CONVERSATION's workdir when known: it becomes the
         spawn cwd for a server this call starts. An already-healthy server is
-        adopted untouched — routing is per request (``?directory=``), so a
-        shared process can serve several project folders.
+        adopted untouched — each request carries the conversation's location.
+        A reachable server that answers HTML/invalid JSON/401 or reports a
+        version < 2 is rejected with an actionable error (never a silent v1
+        fallback or spawn). Only unreachable/HTTP-error endpoints are spawned.
 
         Raises ``OpenCodeServerConfigError`` immediately when the password is
-        empty (the server would reject every authenticated route) and
-        ``OpenCodeUnavailableError`` when the spawned server never becomes
-        healthy within ``config.timeout``.
+        empty (the server would reject every authenticated route),
+        ``OpenCodeUnsupportedVersionError`` / ``OpenCodeAuthError`` for an
+        invalid configured endpoint, and ``OpenCodeUnavailableError`` when the
+        spawned server never becomes healthy within ``config.timeout``.
         """
         self._require_password()
+        self._last_probe = None
 
         if await self.health():
             if self._adoption_logged:
@@ -157,6 +237,7 @@ class OpenCodeServerManager:
                 )
             return
 
+        self._guard_failed_probe()
         await self.start(directory=directory)
 
         loop = asyncio.get_running_loop()
@@ -175,6 +256,7 @@ class OpenCodeServerManager:
             await asyncio.sleep(START_POLL_INTERVAL)
 
         await self.stop()
+        self._guard_failed_probe()
         raise OpenCodeUnavailableError(
             f"El servidor OpenCode no respondió en {self._config.timeout:g}s ({self.base_url})."
         )
@@ -195,7 +277,7 @@ class OpenCodeServerManager:
         workdir = Path(directory) if directory is not None else Path(self._config.directory)
         cmd = self._build_command()
         env = os.environ.copy()
-        env["OPENCODE_SERVER_PASSWORD"] = self._config.password
+        env["OPENCODE_PASSWORD"] = self._config.password
 
         try:
             process = await asyncio.create_subprocess_exec(
@@ -371,8 +453,9 @@ class OpenCodeServerManager:
     def _require_password(self) -> None:
         if not self._config.password:
             raise OpenCodeServerConfigError(
-                "OPENCODE_SERVER_PASSWORD no está configurado. El servidor "
-                "OpenCode exige Basic auth; define la variable antes de iniciar."
+                "OPENCODE_PASSWORD no está configurado (fallback heredado: "
+                "OPENCODE_SERVER_PASSWORD). El servidor OpenCode exige Basic "
+                "auth; define la variable antes de iniciar."
             )
 
     def _build_command(self) -> list[str]:

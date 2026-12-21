@@ -332,7 +332,8 @@ La plantilla comentada es `.env.example`.
 | `OPENCODE_PERMISSION_TIMEOUT` | No | `0` | `0` = esperar al humano sin límite; `>0` = auto-rechazar tras N segundos. |
 | `OPENCODE_SERVER_HOST` | No | `127.0.0.1` | Solo loopback (`127.0.0.1`, `::1`, `localhost`) salvo opt-in. |
 | `OPENCODE_SERVER_PORT` | No | `4096` | Puerto del servidor. |
-| `OPENCODE_SERVER_PASSWORD` | Sí en modo `server` | `""` | Basic auth (usuario `opencode`). Vacío = fallo al arrancar. |
+| `OPENCODE_PASSWORD` | Sí en modo `server` | `""` | Basic auth v2 (usuario `opencode`). Vacío = fallo al arrancar. |
+| `OPENCODE_SERVER_PASSWORD` | No (heredada) | `""` | Fallback de `OPENCODE_PASSWORD` solo si la preferida está vacía/ausente. |
 | `OPENCODE_SERVER_BINARY` | No | `OPENCODE_CMD` | Binario para `opencode serve`. |
 | `OPENCODE_SERVER_ALLOW_REMOTE` | No | deshabilitado | `1`/`true`/`yes` permite un host no loopback. |
 | `OPENAI_API_KEY` | No | `""` | Habilita transcripción de voz. |
@@ -358,7 +359,7 @@ Notas:
 - El servidor escucha solo en loopback porque el proceso que construye el core
   (`api_main.py`) es local; el bot ya no consulta el engine. Un host distinto
   lanza `OpenCodeServerConfigError` salvo `OPENCODE_SERVER_ALLOW_REMOTE=1`.
-- `OPENCODE_SERVER_PASSWORD` nunca se escribe en los logs.
+- `OPENCODE_PASSWORD` (y el fallback heredado `OPENCODE_SERVER_PASSWORD`) nunca se escribe en los logs.
 
 ### 3.3 Allow-list de chat IDs
 
@@ -624,8 +625,9 @@ Cualquier otro valor lanza `ValueError` al construir el core.
 `OpenCodeServerBackend` habla con `opencode serve`:
 
 - `OpenCodeServerManager.ensure_running()` adopta un servidor sano o lanza uno
-  y espera `GET /global/health`.
-- Basic auth con usuario `opencode` y `OPENCODE_SERVER_PASSWORD`.
+  y espera `GET /api/info` autenticado (JSON v2, `version >= 2`).
+- Basic auth con usuario `opencode` y `OPENCODE_PASSWORD` (fallback heredado
+  `OPENCODE_SERVER_PASSWORD`).
 - Loopback obligatorio salvo `OPENCODE_SERVER_ALLOW_REMOTE`.
 - Cada request lleva `?directory=<workdir de la conversación>`; el servidor
   publica sesiones, eventos y permisos por directorio.
@@ -1342,9 +1344,10 @@ provisión y revocación solo funcionan desde loopback.
 Otro proceso posee el lock de `sessions.json` (`API_LOCK_PATH`). Detén la
 instancia anterior; solo `api_main.py` adquiere el guard y construye el core.
 
-### Falla al arrancar por `OPENCODE_SERVER_PASSWORD`
+### Falla al arrancar por `OPENCODE_PASSWORD`
 
-El modo `server` exige Basic auth. Define la variable
+El modo `server` exige Basic auth (`OPENCODE_PASSWORD`; si falta se acepta el
+fallback heredado `OPENCODE_SERVER_PASSWORD`). Define la variable
 (`openssl rand -hex 16`) o usa `OPENCODE_BACKEND=cli`.
 
 ### `OPENCODE_SERVER_HOST no es una dirección loopback`

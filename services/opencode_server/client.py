@@ -1,25 +1,27 @@
-"""Async HTTP client for the OpenCode v1 HTTP API (``opencode serve``).
+"""Async HTTP client for the OpenCode v2 HTTP API (``opencode serve``).
 
-Contract source: ``sdd/flet-gui/opencode-api-contract`` (verified against
-OpenCode 1.19.1 on Windows).
+Contract source: OpenCode v2.6.6 OpenAPI (``/api/*`` routes).
 
 Design notes:
-  - One ``httpx.AsyncClient`` with Basic auth user ``opencode``.
-  - Every request carries ``?directory=<absolute posix path>``. The directory
-    can be overridden per call: the server scopes sessions, events, and
-    permissions by it, so a shared server must be addressed with the
-    CONVERSATION's workdir (not the process cwd).
-  - Idempotent GETs retry twice (0.5s / 1s). Prompts and permission replies
-    NEVER retry blindly: a duplicate prompt or reply has real side effects.
-  - ``stream_events()`` parses SSE framing (``data:`` lines, blank-line
-    delimited), drops heartbeats and plumbing events, and yields only
-    ``{"id", "type", "properties"}``.
+  - One ``httpx.AsyncClient`` with Basic auth user ``opencode`` and the
+    configured password (``OPENCODE_PASSWORD`` preferred, legacy
+    ``OPENCODE_SERVER_PASSWORD`` resolved by ``core_config``).
+  - Session routes are addressed by id only. Location-scoped endpoints carry
+    ``location[directory]=<absolute posix path>`` as a deepObject query; the
+    directory can be overridden per call with the CONVERSATION's workdir.
+  - Idempotent GETs retry twice (0.5s / 1s) on transport/5xx failures.
+    Prompts, session switches and permission replies NEVER retry blindly: a
+    duplicate has real side effects. Only connect-phase failures are marked
+    ``retryable``.
+  - ``stream_events()`` parses SSE framing (``data:``/``event:``/comments,
+    blank-line delimited) through the pure parser in ``services.opencode_v2``
+    and yields normalized ``{"id", "type", "session_id", "data"}`` events.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
+import contextlib
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, cast
@@ -29,10 +31,22 @@ import httpx
 from core_config import OPENCODE_SSE_CONNECT_TIMEOUT
 from services.opencode_server.errors import (
     OpenCodeAuthError,
+    OpenCodeBusyError,
+    OpenCodeLocationNotFoundError,
+    OpenCodePermissionNotFoundError,
     OpenCodeRequestError,
     OpenCodeServerError,
+    OpenCodeSessionNotFoundError,
     OpenCodeUnavailableError,
 )
+from services.opencode_v2.events import SSEFrameParser, normalize_event
+from services.opencode_v2.messages import MessagePayloadError, normalize_messages_payload
+from services.opencode_v2.models import parse_model_ref
+from services.opencode_v2.permissions import (
+    permission_from_v2,
+    reply_body,
+)
+from services.opencode_v2.server_info import ServerProbe, probe_response
 from services.permissions import PermissionRequest, Reply
 from utils.logging import get_module_logger
 
@@ -44,17 +58,19 @@ _RETRY_DELAYS: tuple[float, ...] = (0.5, 1.0)
 #: Match the backend's configurable connect wait: a 2 s TCP connect budget was
 #: too aggressive for the server's first-turn warm-up.
 _SSE_TIMEOUT = httpx.Timeout(30.0, connect=OPENCODE_SSE_CONNECT_TIMEOUT, read=None)
+_MAX_MESSAGE_LIMIT = 200
 
-# Events that are pure transport noise: on connect the server floods
-# plugin/catalog/reference/integration updates and heartbeats. If these are
-# not dropped, they consume the backend's event window before
-# ``permission.asked`` ever arrives.
-_FILTERED_TYPES = frozenset({"server.connected", "server.heartbeat"})
-_FILTERED_PREFIXES = ("plugin.added", "catalog.", "reference.", "integration.")
+
+def _normalize_directory(directory: str | Path) -> str:
+    """Resolve a workdir to an absolute posix spelling for deepObject queries."""
+    path = Path(directory).expanduser()
+    with contextlib.suppress(OSError):
+        path = path.resolve()
+    return path.as_posix()
 
 
 class OpenCodeServerClient:
-    """Thin typed wrapper around the OpenCode v1 endpoints."""
+    """Thin typed wrapper around the OpenCode v2 ``/api/*`` endpoints."""
 
     def __init__(
         self,
@@ -65,7 +81,7 @@ class OpenCodeServerClient:
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
-        self._default_directory = Path(directory).as_posix()
+        self._default_directory = _normalize_directory(directory)
         self._client = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
             auth=httpx.BasicAuth(AUTH_USERNAME, password),
@@ -78,37 +94,93 @@ class OpenCodeServerClient:
 
     @property
     def directory(self) -> str:
-        """The default ``?directory=`` used when a call does not override it."""
+        """The default location directory used when a call does not override it."""
         return self._default_directory
 
     # ── Endpoints ──────────────────────────────────────────────────────────
 
     async def health(self) -> bool:
-        """Return True when ``GET /global/health`` answers 200."""
+        """Return True only for ``200`` JSON ``/api/info`` with version major >= 2."""
         try:
-            response = await self._get("/global/health")
-            return response.status_code == 200
-        except OpenCodeServerError:
+            response = await self._request("GET", "/api/info")
+        except OpenCodeAuthError:
+            self._log_unhealthy(ServerProbe(False, "unauthorized", detail="HTTP 401"))
             return False
+        except OpenCodeUnavailableError as exc:
+            if exc.status_code is not None:
+                self._log_unhealthy(ServerProbe(False, "http_error", detail=type(exc).__name__))
+            else:
+                self._log_unhealthy(ServerProbe(False, "unreachable", detail=type(exc).__name__))
+            return False
+        except OpenCodeServerError as exc:
+            self._log_unhealthy(ServerProbe(False, "invalid_json", detail=type(exc).__name__))
+            return False
+
+        probe = probe_response(
+            status_code=response.status_code,
+            body=response.text,
+            content_type=response.headers.get("content-type"),
+        )
+        if not probe.ok:
+            self._log_unhealthy(probe)
+        return probe.ok
 
     async def create_session(
         self,
         title: str,
         *,
         directory: str | Path | None = None,
+        agent: str | None = None,
+        model: str | None = None,
+        session_id: str | None = None,
     ) -> str:
-        """Create a session and return its server-assigned id."""
-        response = await self._request(
-            "POST",
-            "/session",
-            json={"title": title},
-            directory=directory,
-        )
+        """Create a session (``POST /api/session``) and return its server id."""
+        body: dict[str, Any] = {
+            "title": title,
+            "location": {"directory": self._resolve_directory(directory)},
+        }
+        if agent:
+            body["agent"] = agent
+        if model is not None:
+            body["model"] = parse_model_ref(model)
+        if session_id:
+            body["id"] = session_id
+
+        response = await self._request("POST", "/api/session", json=body)
         data = self._json_object(response)
-        session_id = data.get("id")
-        if not isinstance(session_id, str) or not session_id:
+        session_data = data.get("data")
+        if not isinstance(session_data, dict):
             raise OpenCodeUnavailableError("El servidor no devolvió un id de sesión válido.")
-        return session_id
+        session_id_value = cast(dict[str, Any], session_data).get("id")
+        if not isinstance(session_id_value, str) or not session_id_value:
+            raise OpenCodeUnavailableError("El servidor no devolvió un id de sesión válido.")
+        return session_id_value
+
+    async def configure_session(
+        self,
+        session_id: str,
+        *,
+        model: str,
+        agent: str | None = None,
+        directory: str | Path | None = None,
+    ) -> None:
+        """Apply the turn's model/agent to an existing session when they differ."""
+        del directory  # session routes are addressed by id only
+        target_model = parse_model_ref(model)
+        data = await self._get_session_data(session_id)
+
+        if not self._model_ref_matches(data.get("model"), target_model):
+            await self._request(
+                "POST",
+                f"/api/session/{session_id}/model",
+                json={"model": target_model},
+            )
+        if agent is not None and data.get("agent") != agent:
+            await self._request(
+                "POST",
+                f"/api/session/{session_id}/agent",
+                json={"agent": agent},
+            )
 
     async def send_prompt(
         self,
@@ -119,18 +191,13 @@ class OpenCodeServerClient:
         agent: str | None = None,
         directory: str | Path | None = None,
     ) -> None:
-        """Queue an async prompt (``POST /session/{id}/prompt_async`` -> 204)."""
-        body: dict[str, Any] = {
-            "parts": [{"type": "text", "text": prompt}],
-            "model": self._split_model(model),
-        }
-        if agent:
-            body["agent"] = agent
+        """Queue an async prompt (``POST /api/session/{id}/prompt`` ``{text}``)."""
+        del agent, directory  # model is applied on the session, not per prompt
+        parse_model_ref(model)
         await self._request(
             "POST",
-            f"/session/{session_id}/prompt_async",
-            json=body,
-            directory=directory,
+            f"/api/session/{session_id}/prompt",
+            json={"text": prompt},
         )
 
     async def get_messages(
@@ -139,48 +206,79 @@ class OpenCodeServerClient:
         limit: int = 50,
         *,
         directory: str | Path | None = None,
+        order: str = "asc",
+        cursor: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return the session's messages (oldest first, as the server sends)."""
-        response = await self._get(
-            f"/session/{session_id}/message",
-            params={"limit": limit},
-            directory=directory,
-        )
-        raw: object = response.json()
+        """Return normalized visible history (oldest first by default)."""
+        del directory  # session routes are addressed by id only
+        clamped_limit = max(1, min(_MAX_MESSAGE_LIMIT, limit))
+        params: dict[str, Any] = {"limit": clamped_limit}
+        if cursor:
+            params["cursor"] = cursor
+        else:
+            params["order"] = order if order in ("asc", "desc") else "asc"
+
+        response = await self._get(f"/api/session/{session_id}/message", params=params)
+        payload = self._json_object(response)
+        raw = payload.get("data")
         if not isinstance(raw, list):
             raise OpenCodeUnavailableError("Respuesta inválida de /session/{id}/message.")
-        messages: list[dict[str, Any]] = []
         for item in raw:
             if not isinstance(item, dict):
                 raise OpenCodeUnavailableError("Mensaje inválido en la respuesta del servidor.")
-            messages.append(cast(dict[str, Any], item))
-        return messages
+        try:
+            return normalize_messages_payload(payload, order=order)
+        except MessagePayloadError as exc:
+            raise OpenCodeUnavailableError("Respuesta inválida de /session/{id}/message.") from exc
 
     async def list_providers(
         self,
         *,
         directory: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Return the provider catalog (``GET /config/providers``).
+        """Return the split v2 catalog as ``{"providers": [...], "models": [...]}``."""
+        location = self._location_params(directory)
+        provider_response = await self._get("/api/provider", params=location)
+        provider_data = self._data_list(provider_response, "/api/provider")
 
-        The payload is ``{"providers": [{id, name, source, models: {...}}],
-        "default": {providerID: modelID}}``. Parsing/filtering lives in
-        ``services.model_catalog`` so this stays a thin transport wrapper.
-        """
-        response = await self._get("/config/providers", directory=directory)
-        return self._json_object(response)
+        model_params: dict[str, Any] = {**location, "types": "chat"}
+        model_response = await self._get("/api/model", params=model_params)
+        model_data = self._data_list(model_response, "/api/model")
+        return {"providers": provider_data, "models": model_data}
 
     async def list_permissions(
         self,
         *,
+        session_id: str | None = None,
         directory: str | Path | None = None,
     ) -> list[PermissionRequest]:
-        """Return the pending permission requests (``GET /permission``)."""
-        response = await self._get("/permission", directory=directory)
-        raw: object = response.json()
-        if not isinstance(raw, list):
-            raise OpenCodeUnavailableError("Respuesta inválida de /permission.")
-        return [self._parse_permission(item) for item in raw if isinstance(item, dict)]
+        """List pending permissions for a session or the configured location."""
+        if session_id:
+            response = await self._get(f"/api/session/{session_id}/permission")
+            endpoint = "/api/session/{id}/permission"
+        else:
+            response = await self._get(
+                "/api/permission/request",
+                params=self._location_params(directory),
+            )
+            endpoint = "/api/permission/request"
+        data = self._data_list(response, endpoint)
+
+        requests: list[PermissionRequest] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            raw_item = cast(dict[str, Any], item)
+            request_id = raw_item.get("id")
+            if not isinstance(request_id, str) or not request_id:
+                raise OpenCodeUnavailableError("Solicitud de permiso sin id.")
+            mapped = permission_from_v2(
+                raw_item,
+                session_id_fallback=session_id or "",
+            )
+            if mapped is not None:
+                requests.append(mapped)
+        return requests
 
     async def reply_permission(
         self,
@@ -188,22 +286,29 @@ class OpenCodeServerClient:
         reply: Reply,
         message: str | None = None,
         *,
+        session_id: str = "",
         directory: str | Path | None = None,
     ) -> bool:
-        """Answer a permission request (``POST /permission/{id}/reply``)."""
-        body: dict[str, Any] = {"reply": reply}
-        if message is not None:
-            body["message"] = message
-        response = await self._request(
-            "POST",
-            f"/permission/{request_id}/reply",
-            json=body,
-            directory=directory,
-        )
+        """Answer a permission request; 204 (or true JSON) means accepted."""
+        del directory  # session routes are addressed by id only
+        if not session_id:
+            return False
+        try:
+            response = await self._request(
+                "POST",
+                f"/api/session/{session_id}/permission/{request_id}/reply",
+                json=reply_body(reply, message),
+            )
+        except OpenCodeRequestError as exc:
+            if exc.status_code in (400, 404, 409):
+                return False
+            raise
+        if response.status_code == 204:
+            return True
         try:
             return response.json() is True
-        except ValueError as exc:
-            raise OpenCodeUnavailableError("Respuesta inválida de /permission/{id}/reply.") from exc
+        except ValueError:
+            return False
 
     async def get_session_status(
         self,
@@ -211,32 +316,23 @@ class OpenCodeServerClient:
         *,
         directory: str | Path | None = None,
     ) -> str | None:
-        """Return the SERVER's turn status for ``session_id``.
-
-        ``GET /session/status`` answers ``{sessionID: {"type": ...}}`` where the
-        type is ``"idle"``, ``"busy"`` or ``"retry"``. A session absent from the
-        map is not running, so it is reported as ``"idle"``. When the endpoint is
-        unavailable (older server: ``404``) ``None`` means "unknown" and callers
-        must not guess.
-
-        This is the authoritative source for the resilience reconcile: after a
-        crash/restart the in-memory flag is gone, but the server still knows
-        whether the abandoned turn is busy.
-        """
+        """Return ``"busy"`` (active/running), ``"idle"`` (absent) or unknown."""
+        del directory  # session routes are addressed by id only
         try:
-            response = await self._get("/session/status", directory=directory)
+            response = await self._get("/api/session/active")
         except OpenCodeRequestError as exc:
             if exc.status_code == 404:
                 return None
             raise
-        data = self._json_object(response)
-        entry = data.get(session_id)
+        payload = self._json_object(response)
+        active = payload.get("data")
+        if not isinstance(active, dict):
+            raise OpenCodeUnavailableError("Respuesta inválida de /api/session/active.")
+        entry = cast(dict[str, Any], active).get(session_id)
         if entry is None:
             return "idle"
-        if isinstance(entry, dict):
-            status_type = entry.get("type")
-            if isinstance(status_type, str) and status_type:
-                return status_type
+        if isinstance(entry, dict) and cast(dict[str, Any], entry).get("type") == "running":
+            return "busy"
         return None
 
     async def abort(
@@ -245,22 +341,27 @@ class OpenCodeServerClient:
         *,
         directory: str | Path | None = None,
     ) -> bool:
-        """Best-effort abort (endpoint tentative; 404 means 'not supported').
-
-        Returns False instead of raising on 404 so callers can fall back to
-        closing the SSE stream and documenting that the turn may finish.
-        """
+        """Best-effort interrupt (``POST /api/session/{id}/interrupt?resume=false``)."""
+        del directory  # session routes are addressed by id only
         try:
-            await self._request(
+            response = await self._request(
                 "POST",
-                f"/session/{session_id}/abort",
-                directory=directory,
+                f"/api/session/{session_id}/interrupt",
+                params={"resume": "false"},
             )
         except OpenCodeRequestError as exc:
             if exc.status_code == 404:
                 return False
             raise
-        return True
+        try:
+            payload: object = response.json()
+        except ValueError:
+            return False
+        if isinstance(payload, dict):
+            interrupted = cast(dict[str, Any], payload).get("interrupted")
+            if isinstance(interrupted, bool):
+                return interrupted
+        return False
 
     async def stream_events(
         self,
@@ -268,67 +369,87 @@ class OpenCodeServerClient:
         on_connect: Callable[[], None] | None = None,
         directory: str | Path | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        """Yield filtered SSE events as ``{"id", "type", "properties"}``.
+        """Yield normalized v2 SSE events (``GET /api/event``)."""
+        del directory  # v2 stream is global; sessions filter by event session_id
+        parser = SSEFrameParser()
+        try:
+            async with self._client.stream(
+                "GET",
+                "/api/event",
+                headers={"Accept": "text/event-stream"},
+                timeout=_SSE_TIMEOUT,
+            ) as response:
+                if response.status_code >= 400:
+                    await response.aread()
+                    self._raise_response_error(response)
 
-        SSE framing is respected: consecutive ``data:`` lines belong to one
-        event and are joined with newlines; an empty line dispatches it.
-        Comment lines (``: heartbeat``) and blank lines are ignored.
+                if on_connect is not None:
+                    on_connect()
 
-        ``on_connect`` fires once the HTTP response headers have arrived (the
-        connection is established) but before any event is consumed. The
-        backend uses it to guarantee the stream is open *before* sending a
-        prompt, closing the verified ``permission.asked`` race.
-
-        ``directory`` scopes the stream: the server only publishes the events
-        of that project. It MUST match the directory the session belongs to,
-        otherwise the stream connects successfully but stays silent forever.
-        """
-        async with self._client.stream(
-            "GET",
-            "/event",
-            params=self._params(directory),
-            timeout=_SSE_TIMEOUT,
-        ) as response:
-            if response.status_code >= 400:
-                await response.aread()
-                self._raise_response_error(response)
-
-            if on_connect is not None:
-                on_connect()
-
-            data_lines: list[str] = []
-            async for line in response.aiter_lines():
-                if line == "":
-                    event = self._dispatch_event(data_lines)
-                    data_lines = []
+                async for line in response.aiter_lines():
+                    frame = parser.feed_line(line)
+                    if frame is None:
+                        continue
+                    event = normalize_event(frame.data, event_name=frame.event)
                     if event is not None:
                         yield event
-                    continue
-                if line.startswith(":"):
-                    continue
-                if line.startswith("data:"):
-                    data_lines.append(line[len("data:") :].lstrip())
 
-            event = self._dispatch_event(data_lines)
-            if event is not None:
-                yield event
+                trailing = parser.finish()
+                if trailing is not None:
+                    event = normalize_event(trailing.data, event_name=trailing.event)
+                    if event is not None:
+                        yield event
+        except httpx.HTTPError as exc:
+            retryable = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+            raise OpenCodeUnavailableError(
+                f"No se pudo conectar con el servidor OpenCode (GET /api/event): {exc}",
+                retryable=retryable,
+            ) from exc
 
     # ── Internals ──────────────────────────────────────────────────────────
+
+    def _log_unhealthy(self, probe: ServerProbe) -> None:
+        logger.warning(
+            "OpenCode /api/info health check failed",
+            extra={
+                "event": "opencode_health_unsupported",
+                "reason": probe.reason,
+                "version": probe.version,
+                "detail": probe.detail,
+            },
+        )
 
     def _resolve_directory(self, directory: str | Path | None) -> str:
         if directory is None:
             return self._default_directory
-        return Path(directory).as_posix()
+        return _normalize_directory(directory)
 
-    def _params(
+    def _location_params(
         self,
         directory: str | Path | None = None,
-        extra: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        params: dict[str, Any] = {"directory": self._resolve_directory(directory)}
-        if extra:
-            params.update(extra)
-        return params
+    ) -> dict[str, str]:
+        return {"location[directory]": self._resolve_directory(directory)}
+
+    async def _get_session_data(self, session_id: str) -> dict[str, Any]:
+        response = await self._get(f"/api/session/{session_id}")
+        payload = self._json_object(response)
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            raise OpenCodeUnavailableError("Respuesta inválida de /api/session/{id}.")
+        return cast(dict[str, Any], data)
+
+    @staticmethod
+    def _model_ref_matches(current: object, target: dict[str, str]) -> bool:
+        if not isinstance(current, dict):
+            return False
+        current_data = cast(dict[str, Any], current)
+        if current_data.get("providerID") != target["providerID"]:
+            return False
+        if current_data.get("id") != target["id"]:
+            return False
+        raw_variant = current_data.get("variant")
+        current_variant = raw_variant if isinstance(raw_variant, str) and raw_variant else None
+        return current_variant == target.get("variant")
 
     async def _request(
         self,
@@ -337,14 +458,13 @@ class OpenCodeServerClient:
         *,
         json: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
-        directory: str | Path | None = None,
     ) -> httpx.Response:
         """Single request, typed errors, no automatic retries."""
         try:
             response = await self._client.request(
                 method,
                 path,
-                params=self._params(directory, params),
+                params=params,
                 json=json,
             )
         except httpx.HTTPError as exc:
@@ -365,19 +485,12 @@ class OpenCodeServerClient:
         self,
         path: str,
         params: dict[str, Any] | None = None,
-        *,
-        directory: str | Path | None = None,
     ) -> httpx.Response:
         """Idempotent GET: retry transport/5xx failures twice."""
         last_error: OpenCodeUnavailableError | None = None
         for attempt in range(GET_ATTEMPTS):
             try:
-                return await self._request(
-                    "GET",
-                    path,
-                    params=params,
-                    directory=directory,
-                )
+                return await self._request("GET", path, params=params)
             except OpenCodeUnavailableError as exc:
                 last_error = exc
                 if attempt < len(_RETRY_DELAYS):
@@ -402,18 +515,62 @@ class OpenCodeServerClient:
         if status == 401:
             raise OpenCodeAuthError(
                 "El servidor OpenCode rechazó las credenciales (401). "
-                "Revisa OPENCODE_SERVER_PASSWORD."
+                "Revisa OPENCODE_PASSWORD (o la variable heredada "
+                "OPENCODE_SERVER_PASSWORD)."
             )
+
+        tag, server_message = self._error_details(response)
         if 400 <= status < 500:
+            if status == 404:
+                if tag == "LocationNotFound":
+                    raise OpenCodeLocationNotFoundError(
+                        server_message
+                        or "El directorio no existe para el servidor OpenCode (404).",
+                        body=body,
+                        error_tag=tag,
+                    )
+                if tag == "PermissionNotFound":
+                    raise OpenCodePermissionNotFoundError(
+                        server_message or "La solicitud de permiso ya no existe (404).",
+                        body=body,
+                        error_tag=tag,
+                    )
+                raise OpenCodeSessionNotFoundError(
+                    server_message or "La sesión no existe en el servidor OpenCode (404).",
+                    body=body,
+                    error_tag=tag or "SessionNotFound",
+                )
+            if status == 409:
+                raise OpenCodeBusyError(
+                    server_message or "La sesión OpenCode está ocupada (409).",
+                    body=body,
+                    error_tag=tag or "SessionBusy",
+                )
             raise OpenCodeRequestError(
-                f"El servidor OpenCode rechazó la petición ({status}).",
+                server_message or f"El servidor OpenCode rechazó la petición ({status}).",
                 status_code=status,
                 body=body,
+                error_tag=tag,
             )
         raise OpenCodeUnavailableError(
-            f"El servidor OpenCode falló ({status}).",
+            server_message or f"El servidor OpenCode falló ({status}).",
             status_code=status,
         )
+
+    @staticmethod
+    def _error_details(response: httpx.Response) -> tuple[str | None, str]:
+        try:
+            raw: object = response.json()
+        except ValueError:
+            return None, ""
+        if not isinstance(raw, dict):
+            return None, ""
+        payload = cast(dict[str, Any], raw)
+        raw_tag = payload.get("_tag")
+        tag = raw_tag if isinstance(raw_tag, str) and raw_tag else None
+        raw_message = payload.get("message")
+        message = raw_message if isinstance(raw_message, str) and raw_message else ""
+        return tag, message
 
     def _json_object(self, response: httpx.Response) -> dict[str, Any]:
         try:
@@ -424,74 +581,9 @@ class OpenCodeServerClient:
             raise OpenCodeUnavailableError("El servidor devolvió un objeto JSON inesperado.")
         return cast(dict[str, Any], raw)
 
-    @staticmethod
-    def _split_model(model: str) -> dict[str, str]:
-        """Split ``provider/model`` at the FIRST slash into the v1 model ref."""
-        provider, separator, model_id = model.partition("/")
-        if not separator or not provider or not model_id:
-            raise ValueError(
-                f"Modelo inválido: {model!r}. Se esperaba el formato 'provider/model'."
-            )
-        return {"providerID": provider, "modelID": model_id}
-
-    @staticmethod
-    def _parse_permission(raw: dict[str, Any]) -> PermissionRequest:
-        request_id = raw.get("id")
-        if not isinstance(request_id, str) or not request_id:
-            raise OpenCodeUnavailableError("Solicitud de permiso sin id.")
-
-        tool = raw.get("tool")
-        tool_data = cast(dict[str, Any], tool) if isinstance(tool, dict) else {}
-        metadata = raw.get("metadata")
-        metadata_data = cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
-
-        return PermissionRequest(
-            id=request_id,
-            session_id=_optional_str(raw.get("sessionID")) or "",
-            permission=_optional_str(raw.get("permission")) or "",
-            patterns=_str_tuple(raw.get("patterns")),
-            metadata=metadata_data,
-            always=_str_tuple(raw.get("always")),
-            message_id=_optional_str(tool_data.get("messageID")),
-            call_id=_optional_str(tool_data.get("callID")),
-        )
-
-    @staticmethod
-    def _dispatch_event(data_lines: list[str]) -> dict[str, Any] | None:
-        if not data_lines:
-            return None
-        payload = "\n".join(data_lines)
-        try:
-            raw: object = json.loads(payload)
-        except json.JSONDecodeError:
-            logger.warning(
-                "Unparseable SSE event dropped",
-                extra={"event": "opencode_sse_parse_error"},
-            )
-            return None
-        if not isinstance(raw, dict):
-            return None
-
-        event = cast(dict[str, Any], raw)
-        event_type = event.get("type")
-        if not isinstance(event_type, str) or not event_type:
-            return None
-        if event_type in _FILTERED_TYPES or event_type.startswith(_FILTERED_PREFIXES):
-            return None
-
-        properties = event.get("properties")
-        return {
-            "id": _optional_str(event.get("id")) or "",
-            "type": event_type,
-            "properties": cast(dict[str, Any], properties) if isinstance(properties, dict) else {},
-        }
-
-
-def _optional_str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None
-
-
-def _str_tuple(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        return ()
-    return tuple(item for item in value if isinstance(item, str))
+    def _data_list(self, response: httpx.Response, endpoint: str) -> list[Any]:
+        payload = self._json_object(response)
+        raw = payload.get("data")
+        if not isinstance(raw, list):
+            raise OpenCodeUnavailableError(f"Respuesta inválida de {endpoint}.")
+        return raw

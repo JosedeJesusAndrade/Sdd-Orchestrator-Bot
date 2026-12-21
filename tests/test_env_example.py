@@ -26,6 +26,7 @@ EXPECTED_KEYS = {
     "OPENCODE_PERMISSION_TIMEOUT",
     "OPENCODE_SERVER_HOST",
     "OPENCODE_SERVER_PORT",
+    "OPENCODE_PASSWORD",
     "OPENCODE_SERVER_PASSWORD",
     "OPENCODE_SERVER_BINARY",
     "OPENCODE_SERVER_ALLOW_REMOTE",
@@ -72,11 +73,16 @@ def test_env_example_contract(content: str) -> None:
     keys = set(_KEY_RE.findall(content))
     assert keys == EXPECTED_KEYS
 
-    # The three secret-bearing variables must use empty placeholders.
-    for key in ("TELEGRAM_BOT_TOKEN", "OPENCODE_SERVER_PASSWORD", "OPENAI_API_KEY"):
+    # The three secret-bearing variables must use empty placeholders. The
+    # preferred v2 password is active; the legacy fallback stays documented
+    # commented with an empty placeholder.
+    for key in ("TELEGRAM_BOT_TOKEN", "OPENCODE_PASSWORD", "OPENAI_API_KEY"):
         assert re.search(rf"^{key}=$", content, re.MULTILINE), (
             f"{key} must have an empty placeholder"
         )
+    assert re.search(r"^# OPENCODE_SERVER_PASSWORD=$", content, re.MULTILINE), (
+        "legacy OPENCODE_SERVER_PASSWORD must stay documented commented"
+    )
     # Cheap guards against pasting a real token by accident.
     assert not re.search(r"\d{8,10}:[A-Za-z0-9_-]{30,}", content)
     assert not re.search(r"\bsk-[A-Za-z0-9]{16,}", content)

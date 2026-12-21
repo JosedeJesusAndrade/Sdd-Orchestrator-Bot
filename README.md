@@ -62,7 +62,7 @@ La referencia completa de comandos está en [DOCUMENTACION.md](DOCUMENTACION.md)
 - **Explorador de directorios.** Navega, crea, renombra, elimina y selecciona directorios de trabajo desde una vista de migas de pan, además de las cinco carpetas más recientes por conversación, con protección mediante un perímetro del directorio home y comprobaciones de escape por symlink.
 - **Modo de edición.** Renombra en línea los títulos de las sesiones vinculadas desde el panel; si algo falla, el modo de edición permanece activo para que puedas reintentar.
 - **Selector de modelo respaldado por el catálogo real.** El selector lee la lista `providers` en vivo del agente y muestra solo los modelos que el agente puede ejecutar, agrupados por proveedor, con el modelo activo de la conversación marcado.
-- **Ciclo de vida del servidor con un supervisor.** El proceso API (`api_main.py`) adopta un `opencode serve` saludable o lanza el suyo propio, espera en `/global/health` y lo supervisa; al apagarse solo detiene las instancias que él mismo inició. El bot ya no arranca ni supervisa el motor.
+- **Ciclo de vida del servidor con un supervisor.** El proceso API (`api_main.py`) adopta un `opencode serve` saludable o lanza el suyo propio, espera en `GET /api/info` (JSON v2, version >= 2) y lo supervisa; al apagarse solo detiene las instancias que él mismo inició. El bot ya no arranca ni supervisa el motor.
 - **Una API, varios clientes.** La API `/v1` es el producto; el APK (principal), el taller Flet dev-only y Telegram (fallback) comparten el mismo contrato `GatewayClient` y el mismo núcleo en `api_main.py`.
 
 ## Arquitectura
@@ -233,7 +233,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 .venv/bin/python -m pip install -e ".[dev,workshop]"
 
-cp .env.example .env          # then fill in OPENCODE_SERVER_PASSWORD, API_BASE_URL, …
+cp .env.example .env          # then fill in OPENCODE_PASSWORD, API_BASE_URL, …
 
 .venv/bin/python api_main.py            # API HTTP/SSE (dueño de core/guard/motor)
 # APK Android (principal): .venv/bin/flet build apk --split-per-abi --python-version 3.13
@@ -253,7 +253,7 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,workshop]"
 
-Copy-Item .env.example .env   # then fill in OPENCODE_SERVER_PASSWORD, API_BASE_URL, …
+Copy-Item .env.example .env   # then fill in OPENCODE_PASSWORD, API_BASE_URL, …
 
 .\.venv\Scripts\python.exe api_main.py           # API HTTP/SSE (dueño de core/guard/motor)
 # APK Android (principal): .\.venv\Scripts\flet.exe build apk --split-per-abi --python-version 3.13
@@ -267,7 +267,7 @@ El extra `dev` incluye `pytest-timeout==2.4.0`; `gui` instala `flet==1.0.3` y
 `workshop` (`flet[cli,desktop,web]==1.0.3`) añade el CLI/desktop/web del taller
 dev-only. Para el job nocturno de cobertura existe el extra `nightly`:
 `pip install -e ".[dev,workshop,nightly]"` añade `pytest-cov==6.0.0`. El modo
-servidor requiere `OPENCODE_SERVER_PASSWORD` (autenticación básica); define
+servidor requiere `OPENCODE_PASSWORD` (autenticación básica; fallback heredado `OPENCODE_SERVER_PASSWORD`); define
 `OPENCODE_BACKEND=cli` para ejecutar sin ella. Todas las variables están
 documentadas en [`.env.example`](.env.example) y en [DOCUMENTACION.md](DOCUMENTACION.md) §3.
 
@@ -287,7 +287,7 @@ Esta guía levanta el proyecto en tu equipo (Windows o POSIX), sin servidor dedi
   ```
 
   Alternativa con las versiones fijadas del repositorio: `pip install -r requirements.txt`. El extra `[workshop]` añade CLI/desktop/web de Flet para el taller dev-only; `[gui]` instala `flet==1.0.3` para la UI compartida/APK.
-- El motor **OpenCode** disponible en `127.0.0.1:4096`. En modo `server` (default) exige `OPENCODE_SERVER_PASSWORD`; usa `OPENCODE_BACKEND=cli` para ejecutar sin Basic auth.
+- El motor **OpenCode** disponible en `127.0.0.1:4096`. En modo `server` (default) exige `OPENCODE_PASSWORD` (fallback heredado `OPENCODE_SERVER_PASSWORD`); usa `OPENCODE_BACKEND=cli` para ejecutar sin Basic auth.
 
 ### 2. Modo local (API-only)
 

@@ -118,8 +118,12 @@ from __future__ import annotations
 # prompt_resilience,wire_client}):
 # unit=1205, component=534, integration=478, architecture=56, static=72, e2e=4
 # (B=2217, G=128, E=4, T=2349).
+# Plus opencode-v2-migration P1 (v2 client contract, manager health/version
+# guard/config/spawn env, pure event/info seams: +36 unit):
+# unit=1241, component=534, integration=478, architecture=56, static=72, e2e=4
+# (B=2253, G=128, E=4, T=2385).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1205,
+    'unit': 1241,
     'component': 534,
     'integration': 478,
     'architecture': 56,
@@ -238,6 +242,9 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_characterization_session_info.py': 'component',
     'tests/test_characterization_session_routing.py': 'component',
     'tests/test_characterization_voice.py': 'component',
+    'tests/test_characterization_v2_client_contract.py': 'unit',
+    'tests/test_characterization_v2_event_normalization.py': 'unit',
+    'tests/test_characterization_v2_manager_health.py': 'unit',
     'tests/test_characterization_wdir.py': 'component',
     'tests/test_characterization_wire_client.py': 'unit',
     'tests/test_chat_shell.py': 'component',

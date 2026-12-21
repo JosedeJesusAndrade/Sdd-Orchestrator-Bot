@@ -15,6 +15,7 @@ Rules for this module:
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 V1_SESSION_ID = "ses_char0000000000000001"
@@ -289,3 +290,182 @@ def v1_permission_event(
         v1_permission_properties(request_id, session_id=session_id),
         event_id,
     )
+
+
+# ── OpenCode v2 (2.6.6) golden wire fixtures ────────────────────────────
+
+V2_VERSION = "2.6.6"
+V2_SESSION_ID = "ses_char0000000000000001"
+V2_OTHER_SESSION_ID = "ses_char0000000000000002"
+V2_WORKDIR = "C:/workspace/demo"
+
+V2_SERVER_INFO: dict[str, Any] = {"version": V2_VERSION}
+
+V2_SESSION_INFO: dict[str, Any] = {
+    "data": {
+        "id": V2_SESSION_ID,
+        "title": "Mi sesión",
+        "location": {"directory": V2_WORKDIR},
+        "model": {
+            "providerID": "deepseek",
+            "id": "deepseek-flash",
+            "variant": "high",
+        },
+        "agent": "build",
+        "time": {"created": 1_700_000_000_000, "updated": 1_700_000_001_000},
+    },
+    "cursor": {"previous": None, "next": None},
+}
+
+# GET /api/session/{id}/message -> {data: Session.Message.Info[], cursor}
+V2_MESSAGE_PAYLOAD: dict[str, Any] = {
+    "data": [
+        {
+            "id": "msg_u1",
+            "type": "user",
+            "time": {"created": 1_700_000_001_000},
+            "text": "Pregunta",
+            "files": [],
+            "agents": [],
+            "skills": [],
+        },
+        {
+            "id": "msg_a1",
+            "type": "assistant",
+            "time": {"created": 1_700_000_002_000},
+            "agent": "build",
+            "model": {"providerID": "deepseek", "id": "deepseek-flash"},
+            "content": [
+                {"type": "reasoning", "text": "cadena de pensamiento privada"},
+                {"type": "tool", "id": "call_1", "name": "bash", "state": {"output": "ruido"}},
+                {"type": "text", "text": "Uno"},
+                {"type": "text", "text": "Dos"},
+            ],
+        },
+        {
+            "id": "msg_a2",
+            "type": "assistant",
+            "time": {"created": 1_700_000_003_000},
+            "content": [{"type": "reasoning", "text": "solo razono"}],
+        },
+        {
+            "id": "msg_a_empty",
+            "type": "assistant",
+            "time": {"created": 1_700_000_004_000},
+            "content": [{"type": "text", "text": "   "}],
+        },
+        {
+            "id": "msg_u2",
+            "type": "user",
+            "time": {"created": 1_700_000_005_000},
+            "text": "Seguimiento",
+        },
+        {
+            "id": "msg_a3",
+            "type": "assistant",
+            "content": [{"type": "text", "text": "Final"}],
+        },
+        {
+            "id": "msg_system",
+            "type": "system",
+            "text": "no visible",
+        },
+        {
+            "id": "msg_idle",
+            "type": "idle",
+            "text": "no visible",
+        },
+        {
+            "id": "msg_synthetic",
+            "type": "synthetic",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "no visible"}],
+        },
+    ],
+    "cursor": {"previous": None, "next": None},
+}
+
+# Permission.Request (v2: action/resources/save/source)
+V2_PERMISSION_REQUEST: dict[str, Any] = {
+    "id": "per_1",
+    "sessionID": V2_SESSION_ID,
+    "action": "bash",
+    "resources": ["rm"],
+    "save": ["rm"],
+    "metadata": {"command": "rm"},
+    "source": {"type": "tool", "messageID": "msg_a1", "id": "call_1"},
+    "message": "¿Permitir?",
+}
+
+
+def v2_permission_request(
+    request_id: str = "per_2",
+    *,
+    session_id: str | None = V2_SESSION_ID,
+    action: str = "edit",
+    resources: list[Any] | None = None,
+    save: list[Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": request_id,
+        "action": action,
+        "resources": resources if resources is not None else ["*.py", 42],
+        "save": save if save is not None else ["*.py"],
+    }
+    if session_id is not None:
+        payload["sessionID"] = session_id
+    return payload
+
+
+# SSE frames (live flat JSON, OpenAPI envelope, string data, noise, heartbeat)
+V2_SSE_DELTA_EVENT: dict[str, Any] = {
+    "id": "evt_text_delta",
+    "created": 1_700_000_002_000,
+    "type": "session.text.delta",
+    "data": {
+        "sessionID": V2_SESSION_ID,
+        "assistantMessageID": "msg_a1",
+        "ordinal": 0,
+        "delta": "Hola",
+    },
+}
+
+
+def v2_event(
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    event_id: str = "",
+    created: int | None = 1_700_000_000_000,
+) -> dict[str, Any]:
+    event: dict[str, Any] = {"id": event_id, "type": event_type, "data": data}
+    if created is not None:
+        event["created"] = created
+    return event
+
+
+def v2_sse_frame(event: dict[str, Any] | str, *, event_name: str | None = None) -> str:
+    payload = event if isinstance(event, str) else json.dumps(event)
+    prefix = f"event: {event_name}\n" if event_name else ""
+    return f"{prefix}data: {payload}\n\n"
+
+
+V2_SSE_FLAT_FRAME = v2_sse_frame(V2_SSE_DELTA_EVENT)
+V2_SSE_ENVELOPE_FRAME = v2_sse_frame(
+    {
+        "id": "evt_env",
+        "event": "session.text.delta",
+        "data": V2_SSE_DELTA_EVENT["data"],
+    }
+)
+V2_SSE_STRING_DATA_FRAME = v2_sse_frame(
+    {
+        "id": "evt_str",
+        "event": "session.text.delta",
+        "data": json.dumps(V2_SSE_DELTA_EVENT["data"]),
+    }
+)
+V2_SSE_SERVER_CONNECTED_FRAME = v2_sse_frame(
+    v2_event("server.connected", {"stream": "evt_stream"}, event_id="evt_conn")
+)
+V2_SSE_HEARTBEAT_FRAME = ": heartbeat\n\n"

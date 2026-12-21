@@ -3,9 +3,11 @@
 The bot must not start answering Telegram updates before its transport is
 usable. In ``server`` mode that means:
 
-  1. ``ensure_running()`` — adopt a healthy server or spawn one and wait for
-     ``/global/health``. A missing ``OPENCODE_SERVER_PASSWORD`` raises
-     ``OpenCodeServerConfigError`` here, BEFORE polling starts (fail fast).
+  1. ``ensure_running()`` — adopt a healthy OpenCode v2 server or spawn one
+     and wait for authenticated ``GET /api/info`` (JSON version >= 2). A
+     missing ``OPENCODE_PASSWORD`` (legacy fallback
+     ``OPENCODE_SERVER_PASSWORD``) raises ``OpenCodeServerConfigError`` here,
+     BEFORE polling starts (fail fast).
   2. Start ``run_forever()`` as a supervisor task.
   3. Only then start polling.
 
@@ -28,6 +30,7 @@ from typing import Protocol
 from services.opencode_server.errors import (
     OpenCodeServerConfigError,
     OpenCodeServerError,
+    OpenCodeUnsupportedVersionError,
 )
 from utils.logging import get_module_logger, log_exception
 
@@ -38,14 +41,22 @@ SUPERVISOR_TASK_NAME = "opencode_server_supervisor"
 #: Fail-fast message for a misconfigured server backend. Logged with
 #: ``logger.critical()`` (always reaches the console handler) before exit.
 SERVER_CONFIG_ERROR_MESSAGE = (
-    "No se puede iniciar el bot en modo servidor: falta OPENCODE_SERVER_PASSWORD. "
+    "No se puede iniciar el bot en modo servidor: falta OPENCODE_PASSWORD "
+    "(o la variable heredada OPENCODE_SERVER_PASSWORD). "
     "El servidor OpenCode exige Basic auth; define la variable en .env "
     "(recomendado: openssl rand -hex 16) o usa OPENCODE_BACKEND=cli."
 )
 SERVER_STARTUP_ERROR_MESSAGE = (
-    "No se pudo iniciar el servidor OpenCode. Revisa el puerto "
-    "(OPENCODE_SERVER_PORT), que no lo ocupe otro proceso con otras "
-    "credenciales, y OPENCODE_SERVER_BINARY."
+    "No se pudo iniciar el servidor OpenCode v2 (GET /api/info con Basic auth). "
+    "Revisa el puerto (OPENCODE_SERVER_PORT), que no lo ocupe otro proceso con "
+    "otras credenciales, OPENCODE_PASSWORD (fallback OPENCODE_SERVER_PASSWORD) "
+    "y OPENCODE_SERVER_BINARY."
+)
+SERVER_UNSUPPORTED_VERSION_MESSAGE = (
+    "El servidor OpenCode no es v2: GET /api/info no reportó un JSON de "
+    "OpenCode v2 (version >= 2). Revisa que el binario sea opencode v2, que "
+    "el puerto (OPENCODE_SERVER_PORT) apunte a ese servidor y las credenciales "
+    "OPENCODE_PASSWORD (fallback OPENCODE_SERVER_PASSWORD)."
 )
 
 
@@ -54,8 +65,9 @@ def log_startup_failure(error: OpenCodeServerError) -> None:
 
     Lives here (not inside ``run_bot``) so the event mapping is unit-testable
     without importing the PTB entry point. A config error keeps its own
-    diagnostic and message; every other server error (spawn/port) is reported
-    as ``opencode_server_startup_failed`` with ``error_type``.
+    diagnostic and message; an unsupported-version guard gets its own stable
+    event; every other server error (spawn/port) is reported as
+    ``opencode_server_startup_failed`` with ``error_type``.
     """
     if isinstance(error, OpenCodeServerConfigError):
         logger.critical(
@@ -63,6 +75,20 @@ def log_startup_failure(error: OpenCodeServerError) -> None:
             extra={
                 "event": "opencode_server_config_error",
                 "error_type": type(error).__name__,
+            },
+            exc_info=True,
+        )
+        return
+    if isinstance(error, OpenCodeUnsupportedVersionError):
+        message = SERVER_UNSUPPORTED_VERSION_MESSAGE
+        if error.version:
+            message = f"{message} Versión reportada: {error.version}."
+        logger.critical(
+            message,
+            extra={
+                "event": "opencode_server_unsupported_version",
+                "error_type": type(error).__name__,
+                "reported_version": error.version,
             },
             exc_info=True,
         )

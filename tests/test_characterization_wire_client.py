@@ -1,9 +1,9 @@
-"""Characterization: OpenCodeServerClient v1 wire parsing edge cases.
+"""Characterization: OpenCodeServerClient v2 wire parsing edge cases.
 
 Complements ``test_opencode_server_client.py`` with malformed/optional wire
-shapes that the v2 transport rewrite must keep mapping to the same semantic
-contract: permission defaults/filtering + missing-id error, non-object response
-validation, reply acceptance rule, status-entry parsing, invalid model guard,
+shapes that the v2 transport must keep mapping to the same semantic contract:
+permission defaults/filtering + missing-id error, non-object response
+validation, reply acceptance rule, active-map parsing, invalid model guard,
 and tolerant SSE frame dropping.
 
 MockTransport only; no live server or network.
@@ -46,19 +46,22 @@ async def make_client() -> AsyncIterator[Callable[..., OpenCodeServerClient]]:
 async def test_permission_parse_optional_defaults_and_non_string_filtering(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
-    raw = [
-        "noise",
-        {"id": "per_min"},
-        {
-            "id": "per_mixed",
-            "sessionID": "ses_1",
-            "permission": "edit",
-            "patterns": ["*.py", 42, None],
-            "always": "not-a-list",
-            "metadata": "not-a-dict",
-            "tool": "not-a-dict",
-        },
-    ]
+    raw = {
+        "location": {"directory": "C:/project/demo"},
+        "data": [
+            "noise",
+            {"id": "per_min"},
+            {
+                "id": "per_mixed",
+                "sessionID": "ses_1",
+                "action": "edit",
+                "resources": ["*.py", 42, None],
+                "save": "not-a-list",
+                "metadata": "not-a-dict",
+                "source": "not-a-dict",
+            },
+        ],
+    }
     client = make_client(lambda _request: httpx.Response(200, json=raw))
 
     requests = await client.list_permissions()
@@ -73,6 +76,7 @@ async def test_permission_parse_optional_defaults_and_non_string_filtering(
             always=(),
             message_id=None,
             call_id=None,
+            message=None,
         ),
         PermissionRequest(
             id="per_mixed",
@@ -83,6 +87,7 @@ async def test_permission_parse_optional_defaults_and_non_string_filtering(
             always=(),
             message_id=None,
             call_id=None,
+            message=None,
         ),
     ]
 
@@ -90,7 +95,9 @@ async def test_permission_parse_optional_defaults_and_non_string_filtering(
 async def test_permission_missing_id_raises_unavailable(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
-    client = make_client(lambda _request: httpx.Response(200, json=[{"sessionID": "ses_1"}]))
+    client = make_client(
+        lambda _request: httpx.Response(200, json={"data": [{"sessionID": "ses_1"}]})
+    )
 
     with pytest.raises(OpenCodeUnavailableError, match="sin id"):
         await client.list_permissions()
@@ -99,11 +106,13 @@ async def test_permission_missing_id_raises_unavailable(
 async def test_get_messages_rejects_non_list_and_non_object_items(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
-    object_payload = make_client(lambda _request: httpx.Response(200, json={"data": []}))
+    non_list = make_client(lambda _request: httpx.Response(200, json={"data": {}}))
     with pytest.raises(OpenCodeUnavailableError):
-        await object_payload.get_messages("ses_1")
+        await non_list.get_messages("ses_1")
 
-    scalar_item = make_client(lambda _request: httpx.Response(200, json=["not-an-object"]))
+    scalar_item = make_client(
+        lambda _request: httpx.Response(200, json={"data": ["not-an-object"]})
+    )
     with pytest.raises(OpenCodeUnavailableError):
         await scalar_item.get_messages("ses_1")
 
@@ -111,7 +120,13 @@ async def test_get_messages_rejects_non_list_and_non_object_items(
 async def test_create_session_and_list_providers_reject_invalid_payloads(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
-    for payload in ({}, {"id": ""}, {"id": 123}):
+    payloads: tuple[object, ...] = (
+        {},
+        {"data": {}},
+        {"data": {"id": ""}},
+        {"data": {"id": 123}},
+    )
+    for payload in payloads:
         client = make_client(lambda _request, body=payload: httpx.Response(200, json=body))
         with pytest.raises(OpenCodeUnavailableError):
             await client.create_session("x")
@@ -128,29 +143,36 @@ async def test_reply_permission_acceptance_rule_and_omitted_message(
 
     def handler(request: httpx.Request) -> httpx.Response:
         captured.append(json.loads(request.content))
-        return httpx.Response(200, json=True)
+        return httpx.Response(204)
 
     client = make_client(handler)
 
-    assert await client.reply_permission("per_1", "once") is True
-    assert captured[-1] == {"reply": "once"}
+    assert await client.reply_permission("per_1", "once", session_id="ses_1") is True
+    assert captured[-1] == {"decision": "once"}
 
     non_bool = make_client(lambda _request: httpx.Response(200, json={"ok": True}))
-    assert await non_bool.reply_permission("per_1", "once") is False
+    assert await non_bool.reply_permission("per_1", "once", session_id="ses_1") is False
+
+    accepted_json = make_client(lambda _request: httpx.Response(200, json=True))
+    assert await accepted_json.reply_permission("per_1", "once", session_id="ses_1") is True
 
 
 async def test_get_session_status_entry_parsing_variants(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
     status_map = {
-        "ses_retry": {"type": "retry"},
-        "ses_empty": {"type": ""},
-        "ses_scalar": "busy",
-        "ses_nonstring": {"type": 5},
+        "data": {
+            "ses_running": {"type": "running"},
+            "ses_retry": {"type": "retry"},
+            "ses_empty": {"type": ""},
+            "ses_scalar": "busy",
+            "ses_nonstring": {"type": 5},
+        }
     }
     client = make_client(lambda _request: httpx.Response(200, json=status_map))
 
-    assert await client.get_session_status("ses_retry") == "retry"
+    assert await client.get_session_status("ses_running") == "busy"
+    assert await client.get_session_status("ses_retry") is None
     assert await client.get_session_status("ses_empty") is None
     assert await client.get_session_status("ses_scalar") is None
     assert await client.get_session_status("ses_nonstring") is None
@@ -175,8 +197,9 @@ async def test_stream_events_drops_malformed_and_typeless_frames(
     body = (
         "data: not-json\n\n"
         "data: [1, 2]\n\n"
-        'data: {"id":"e1","properties":{}}\n\n'
-        'data: {"id":"e2","type":"session.idle","properties":"bad"}\n\n'
+        'data: {"id":"e1","data":{}}\n\n'
+        'data: {"id":"e3","type":"server.connected","data":{}}\n\n'
+        'data: {"id":"e2","type":"session.idle","data":{"sessionID":"ses_1"}}\n\n'
     )
     client = make_client(
         lambda _request: httpx.Response(
@@ -188,4 +211,11 @@ async def test_stream_events_drops_malformed_and_typeless_frames(
 
     events = [event async for event in client.stream_events()]
 
-    assert events == [{"id": "e2", "type": "session.idle", "properties": {}}]
+    assert events == [
+        {
+            "id": "e2",
+            "type": "session.idle",
+            "session_id": "ses_1",
+            "data": {"sessionID": "ses_1"},
+        }
+    ]

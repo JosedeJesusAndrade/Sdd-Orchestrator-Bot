@@ -194,7 +194,7 @@ async def test_start_passes_password_env_and_workdir(monkeypatch: pytest.MonkeyP
     assert isinstance(kwargs, dict)
     env = kwargs["env"]
     assert isinstance(env, dict)
-    assert env["OPENCODE_SERVER_PASSWORD"] == "super-secret"
+    assert env["OPENCODE_PASSWORD"] == "super-secret"
     assert kwargs["cwd"] == str(Path("C:/project"))
     assert manager.is_owned is True
 

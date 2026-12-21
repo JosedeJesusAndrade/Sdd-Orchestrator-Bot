@@ -199,23 +199,17 @@ async def test_http_happy_path_filters_groups_and_marks_default() -> None:
         ],
         "default": {"deepseek": "deepseek-flash"},
     }
-    paths: list[str] = []
+    # P1 wire rewrite: the real v2 client now speaks /api/provider + /api/model
+    # (combined payload); catalog parsing moves to v2 in P3. Keep the domain
+    # assertions here through the providers-client port fake.
+    client = FakeProvidersClient(payload)
+    catalog = OpenCodeModelCatalog(
+        [HttpProvidersSource(client)],
+        FakeStore(model="deepseek/deepseek-flash"),
+    )
+    snapshot = await catalog.list(conv(1))
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        paths.append(request.url.path)
-        return httpx.Response(200, json=payload)
-
-    client = _client(handler)
-    try:
-        catalog = OpenCodeModelCatalog(
-            [HttpProvidersSource(client)],
-            FakeStore(model="deepseek/deepseek-flash"),
-        )
-        snapshot = await catalog.list(conv(1))
-    finally:
-        await client.close()
-
-    assert paths == ["/config/providers"]
+    assert client.calls == 1
     assert snapshot.source == "http"
     assert snapshot.degraded is False
     assert [option.id for option in snapshot.options] == [

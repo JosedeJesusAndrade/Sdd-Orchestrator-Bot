@@ -243,12 +243,32 @@ def resolve_opencode_cmd() -> str:
 
 OPENCODE_CMD = os.getenv("OPENCODE_CMD") or resolve_opencode_cmd()
 
-# ─── OpenCode server (v1 HTTP API) ───
+# ─── OpenCode server (v2 HTTP API) ───
 # No import-time fail-fast here: library imports must stay side-effect free.
 # OpenCodeServerManager.ensure_running() raises OpenCodeServerConfigError when
 # the password is empty, so both entry points fail before serving.
 OPENCODE_SERVER_HOST = os.getenv("OPENCODE_SERVER_HOST", "127.0.0.1")
 OPENCODE_SERVER_PORT = int(os.getenv("OPENCODE_SERVER_PORT", "4096"))
+
+
+def resolve_opencode_password(env: Mapping[str, str] | None = None) -> str:
+    """Resolve the server Basic-auth password: preferred wins, legacy falls back.
+
+    ``OPENCODE_PASSWORD`` (v2) is preferred when non-empty; an absent/empty
+    value falls back to the legacy ``OPENCODE_SERVER_PASSWORD``. Pass ``env``
+    to evaluate a snapshot without touching the process environment.
+    """
+    source = os.environ if env is None else env
+    preferred = source.get("OPENCODE_PASSWORD", "")
+    if isinstance(preferred, str) and preferred:
+        return preferred
+    legacy = source.get("OPENCODE_SERVER_PASSWORD", "")
+    return legacy if isinstance(legacy, str) else ""
+
+
+#: Resolved Basic-auth password (preferred ``OPENCODE_PASSWORD``, legacy fallback).
+OPENCODE_PASSWORD = resolve_opencode_password()
+#: Legacy symbol kept exported for compatibility; raw env value.
 OPENCODE_SERVER_PASSWORD = os.getenv("OPENCODE_SERVER_PASSWORD", "")
 OPENCODE_SERVER_BINARY = os.getenv("OPENCODE_SERVER_BINARY") or OPENCODE_CMD
 # Opt-in escape hatch for the loopback guard. The bot is the only client of the
