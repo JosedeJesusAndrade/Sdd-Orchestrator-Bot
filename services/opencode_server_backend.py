@@ -1,38 +1,40 @@
-"""AIBackend implementation backed by the long-lived OpenCode HTTP server.
+"""AIBackend implementation backed by the long-lived OpenCode v2 HTTP server.
 
 Why this exists: ``opencode run`` is a one-shot subprocess. It cannot answer
 ``permission.asked``, it blocks per prompt, and the session id only leaks out
-through ``--format json``. This backend talks to ``opencode serve`` instead:
+through ``--format json``. This backend talks to ``opencode serve`` (v2
+``/api/*``) instead:
 
-  1. The session id is explicit (created via ``POST /session``).
-  2. The SSE stream is opened **before** the prompt is sent — a verified race:
-     the server can emit ``permission.asked`` between ``prompt_async`` and the
-     stream connect, and the request would be lost.
-  3. Text arrives incrementally (``message.part.delta`` / ``...updated``) and
-     is forwarded to ``on_progress`` (throttled, tail-only).
-  4. ``permission.asked`` is delegated to an optional handler. Without one the
-     backend FAILS CLOSED (replies ``reject``) so the agent never hangs while
-     the real PermissionRouter (Phase 3) does not exist yet.
-  5. The timeout is an **idle** deadline (reset by every event), not a
-     wall-clock limit; waiting for a human must not consume the prompt budget.
-     Setup steps (session create, SSE connect, prompt send) and the wait for
-     the FIRST post-prompt event are bounded, so a silent stream fails fast
-     with a typed error instead of hanging until the idle deadline.
+  1. The session id is explicit (created via ``POST /api/session``; explicit
+     sessions skip creation and switch model/agent only when they differ).
+  2. The SSE stream (``GET /api/event``) is opened **before** the prompt is
+     sent — a verified race: the server can emit ``permission.asked`` right
+     after the prompt, and the request would be lost.
+  3. Visible assistant text arrives as ``session.text.started/delta/ended``
+     keyed by ``(assistantMessageID, ordinal)``; deltas are forwarded to
+     ``on_delta`` and throttled progress. ``text.ended`` is authoritative and
+     reasoning/tool/step/shell events are ignored.
+  4. ``permission.asked`` (``action/resources/save/source``) is mapped to the
+     internal ``PermissionRequest`` and delegated to an optional handler.
+     Without one the backend FAILS CLOSED (replies ``reject``).
+  5. Terminals are ``session.execution.succeeded/failed/interrupted`` and
+     ``session.idle`` after reconciling ``/api/session/active``; ``failed``
+     surfaces ``error.message``. The timeout is an **idle** deadline (reset by
+     every event of this session), not a wall-clock limit; setup steps and the
+     first post-prompt event are bounded so a silent stream fails fast.
+  6. Every call is scoped to the CONVERSATION's ``workdir`` and the SSE stream
+     is filtered by event session id so other sessions never leak in.
 
-  6. Every call is scoped to the CONVERSATION's ``workdir`` (``?directory=``).
-     The server publishes sessions, events, and permissions per directory; a
-     stream opened against another directory connects but never delivers, so
-     the workdir is threaded through the whole execution — it is NOT ignored.
-
-The SSE reconnect/backoff + event-id dedup live here (not in the HTTP client)
-because only this layer knows which session it is waiting for and when it is
-safe to stop.
+The SSE reconnect/backoff, per-session permission/active/message reconciliation
+and event-id dedup live here (not in the HTTP client) because only this layer
+knows which session it is waiting for and when it is safe to stop.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections import deque
@@ -49,6 +51,7 @@ from services.opencode_server.errors import (
     OpenCodeUnavailableError,
 )
 from services.opencode_server.manager import OpenCodeServerManager
+from services.opencode_v2.permissions import permission_from_v2
 from services.permissions import (
     PERMISSION_BUDGET_EXPIRED_REASON,
     PERMISSION_TURN_ENDED_REASON,
@@ -69,9 +72,6 @@ FIRST_EVENT_TIMEOUT = 30.0
 DEDUP_LIMIT = 512
 DEFAULT_PROGRESS_INTERVAL = 0.5
 DEFAULT_PROGRESS_TAIL = 600
-#: Upper bound (chars) for deltas buffered while a part's type is unknown.
-#: Excess is dropped from the incremental stream only; ``turn.text`` is intact.
-PENDING_DELTA_MAX_CHARS = 16384
 DEFAULT_RECONNECT_INITIAL = 0.5
 DEFAULT_RECONNECT_MAX = 5.0
 DEFAULT_PERMISSION_TIMEOUT = 300.0
@@ -81,12 +81,6 @@ PERMISSION_GRACE = 1.0
 PHASE3_REJECT_MESSAGE = "Las aprobaciones se habilitan en la Fase 3."
 #: Delay before the single safe reply retry (connect-phase failures only).
 REPLY_RETRY_DELAY = 0.5
-
-#: ``info.finish`` values that mean the assistant turn is over. ``tool-calls``
-#: is explicitly NOT final: the model will continue after the tool result.
-_FINAL_FINISHES = frozenset(
-    {"stop", "length", "content-filter", "content_filter", "end_turn", "end-turn"}
-)
 
 _STREAM_END = object()
 _PERMISSION_SETTLED = object()
@@ -105,6 +99,13 @@ class _StreamFailure:
     """A stream failure; the pump reconnects after reporting it."""
 
     error: Exception
+
+
+@dataclass(frozen=True)
+class _Reconcile:
+    """Reconnect probe result: reconcile the local turn with the active map."""
+
+    status: str | None
 
 
 class _ProgressEmitter:
@@ -138,138 +139,72 @@ class _ProgressEmitter:
             )
 
 
+_BlockKey = tuple[str, int]
+
+
 @dataclass
 class _TurnState:
-    """Per-turn accumulation split by part kind and message role.
+    """Per-turn accumulation of visible assistant text blocks.
 
-    Evidence from a live 1.19.1 SSE capture: ``message.part.delta`` events carry
-    ``field="text"`` for REASONING parts too, and the user's own prompt is
-    emitted as a ``text`` part. Accumulating every ``text`` part therefore
-    produced a final answer that started with the prompt and the whole chain of
-    thought (the reported "frozen" wrong response). Only assistant ``text``
-    parts are user-visible; reasoning is kept apart for live progress.
+    OpenCode v2 keys visible text by ``(assistantMessageID, ordinal)``. Only
+    ``session.text.delta/ended`` feed these blocks; reasoning, tool, step and
+    shell events never reach this state. ``session.text.ended`` is
+    authoritative and never emits a delta; duplicate/late deltas for an ended
+    block are ignored.
     """
 
-    text_parts: dict[str, str] = field(default_factory=dict)
-    text_order: list[str] = field(default_factory=list)
-    reasoning_parts: dict[str, str] = field(default_factory=dict)
-    reasoning_order: list[str] = field(default_factory=list)
-    part_types: dict[str, str] = field(default_factory=dict)
-    part_messages: dict[str, str] = field(default_factory=dict)
-    message_roles: dict[str, str] = field(default_factory=dict)
-    #: Deltas held until the part is CONFIRMED as assistant-visible text.
-    #: Bounded per part by ``PENDING_DELTA_MAX_CHARS``.
-    pending_text_deltas: dict[str, list[str]] = field(default_factory=dict)
-    pending_delta_chars: dict[str, int] = field(default_factory=dict)
+    blocks: dict[_BlockKey, str] = field(default_factory=dict)
+    block_order: list[_BlockKey] = field(default_factory=list)
+    ended: set[_BlockKey] = field(default_factory=set)
 
     @property
     def text(self) -> str:
-        """The final user-visible response (assistant text parts only)."""
-        return "".join(self.text_parts.get(part_id, "") for part_id in self.text_order)
-
-    @property
-    def reasoning(self) -> str:
-        return "".join(self.reasoning_parts.get(part_id, "") for part_id in self.reasoning_order)
+        """The final user-visible response (assistant text blocks concatenated)."""
+        return "".join(self.blocks.get(key, "") for key in self.block_order)
 
     @property
     def progress(self) -> str:
-        """Live placeholder: visible text once it exists, reasoning before it."""
-        return self.text or self.reasoning
+        """Live placeholder: visible text only (never reasoning/tool/step)."""
+        return self.text
 
-    def set_part_type(self, part_id: str, part_type: str) -> None:
-        self.part_types[part_id] = part_type
+    def ensure_block(self, key: _BlockKey) -> None:
+        if key not in self.blocks:
+            self.blocks[key] = ""
+            self.block_order.append(key)
 
-    def set_part_message(self, part_id: str, message_id: str) -> None:
-        self.part_messages[part_id] = message_id
+    def is_ended(self, key: _BlockKey) -> bool:
+        return key in self.ended
 
-    def is_user_part(self, part_id: str) -> bool:
-        message_id = self.part_messages.get(part_id)
-        return message_id is not None and self.message_roles.get(message_id) == "user"
+    def append_text(self, key: _BlockKey, delta: str) -> bool:
+        """Append a delta to a visible block; ignored once the block ended."""
+        if key in self.ended:
+            return False
+        self.ensure_block(key)
+        self.blocks[key] += delta
+        return True
 
-    def set_text(self, part_id: str, text: str) -> None:
-        if part_id not in self.text_parts:
-            self.text_order.append(part_id)
-        self.text_parts[part_id] = text
+    def end_block(self, key: _BlockKey, text: str | None) -> bool:
+        """Mark a block ended; first ``ended`` wins and text is authoritative."""
+        if key in self.ended:
+            return False
+        self.ensure_block(key)
+        if text is not None:
+            self.blocks[key] = text
+        self.ended.add(key)
+        return True
 
-    def append_text(self, part_id: str, delta: str) -> None:
-        if part_id not in self.text_parts:
-            self.text_order.append(part_id)
-        self.text_parts[part_id] = self.text_parts.get(part_id, "") + delta
+    def needs_recovery(self) -> bool:
+        """True when the turn is empty or has a block that never ended."""
+        return not self.text or any(key not in self.ended for key in self.block_order)
 
-    def set_reasoning(self, part_id: str, text: str) -> None:
-        if part_id not in self.reasoning_parts:
-            self.reasoning_order.append(part_id)
-        self.reasoning_parts[part_id] = text
-
-    def append_reasoning(self, part_id: str, delta: str) -> None:
-        if part_id not in self.reasoning_parts:
-            self.reasoning_order.append(part_id)
-        self.reasoning_parts[part_id] = self.reasoning_parts.get(part_id, "") + delta
-
-    def add_pending_delta(self, part_id: str, delta: str) -> None:
-        """Buffer a delta until its part is confirmed as visible text.
-
-        Bounded per part: once ``PENDING_DELTA_MAX_CHARS`` is reached the
-        remaining characters are discarded from the incremental stream only
-        (the authoritative ``turn.text`` accumulation is never truncated).
-        """
-        used = self.pending_delta_chars.get(part_id, 0)
-        remaining = PENDING_DELTA_MAX_CHARS - used
-        if remaining <= 0:
-            return
-        chunk = delta[:remaining]
-        if not chunk:
-            return
-        self.pending_text_deltas.setdefault(part_id, []).append(chunk)
-        self.pending_delta_chars[part_id] = used + len(chunk)
-
-    def take_pending_deltas(self, part_id: str) -> list[str]:
-        """Remove and return the buffered deltas for ``part_id`` in order."""
-        self.pending_delta_chars.pop(part_id, None)
-        return self.pending_text_deltas.pop(part_id, [])
-
-    def drop_pending_deltas(self, part_id: str) -> None:
-        """Discard the buffered deltas for ``part_id`` (never streamed)."""
-        self.pending_delta_chars.pop(part_id, None)
-        self.pending_text_deltas.pop(part_id, None)
-
-    def drop_all_pending_deltas(self) -> None:
-        """Discard every unconfirmed delta at end of turn."""
-        self.pending_text_deltas.clear()
-        self.pending_delta_chars.clear()
-
-    def drop_text(self, part_id: str) -> str | None:
-        """Remove a part from the visible-text bucket and return what it held."""
-        self.drop_pending_deltas(part_id)
-        text = self.text_parts.pop(part_id, None)
-        if part_id in self.text_order:
-            self.text_order.remove(part_id)
-        return text
-
-    def reclassify_as_reasoning(self, part_id: str) -> None:
-        """Move a delta-first part from text into reasoning.
-
-        A ``message.part.delta`` can arrive before its ``message.part.updated``
-        metadata. Until then the part type is unknown, so the delta was
-        buffered as visible text (the only safe default). When the metadata
-        reveals ``reasoning``, the buffered text MUST move buckets: otherwise
-        the chain of thought would leak into the final answer.
-        """
-        moved = self.drop_text(part_id)
-        if moved:
-            self.append_reasoning(part_id, moved)
-
-    def drop_message_text(self, message_id: str) -> None:
-        """Drop every buffered text part belonging to ``message_id``.
-
-        The user's prompt is a ``text`` part too. A delta can arrive before its
-        message role is known; once the role is ``user`` the buffered prompt
-        must be removed (a sent message cannot be "unsent").
-        """
-        for part_id in [
-            part_id for part_id, owner in self.part_messages.items() if owner == message_id
-        ]:
-            self.drop_text(part_id)
+    def recover(self, text: str) -> bool:
+        """Install recovered final text (no deltas); authoritative when incomplete."""
+        if not text or not self.needs_recovery():
+            return False
+        self.blocks = {("__recovered__", 0): text}
+        self.block_order = [("__recovered__", 0)]
+        self.ended = {("__recovered__", 0)}
+        return True
 
 
 class _PermissionBudget:
@@ -432,9 +367,15 @@ class OpenCodeServerBackend:
                 await self._manager.ensure_running(directory=directory)
                 self._manager_ready = True
 
+            is_new = session_id is None
             sid = session_id
             if sid is None:
-                sid = await self._create_session(prompt, directory)
+                sid = await self._create_session(
+                    prompt,
+                    directory,
+                    model=model,
+                    agent=agent,
+                )
                 # Persist BEFORE streaming: a cancelled/abandoned turn must not
                 # lose the id it just created.
                 await self._notify_session_created(sid)
@@ -450,6 +391,7 @@ class OpenCodeServerBackend:
                 agent=agent,
                 effective_timeout=effective_timeout,
                 directory=directory,
+                is_new=is_new,
             )
         except OpenCodeUnavailableError:
             # The server may have died: let the next prompt re-probe.
@@ -468,11 +410,23 @@ class OpenCodeServerBackend:
             self._active_directory = None
             self._session_id_sink = None
 
-    async def _create_session(self, prompt: str, directory: str | None) -> str:
-        """Create the session with a bounded wait (never hang silently)."""
+    async def _create_session(
+        self,
+        prompt: str,
+        directory: str | None,
+        *,
+        model: str,
+        agent: str | None,
+    ) -> str:
+        """Create the session with initial model/agent and a bounded wait."""
         try:
             sid = await self._wait_for(
-                self._client.create_session(title=prompt[:60], directory=directory),
+                self._client.create_session(
+                    title=prompt[:60],
+                    directory=directory,
+                    agent=agent,
+                    model=model,
+                ),
                 timeout=self._request_timeout,
             )
         except TimeoutError as exc:
@@ -541,6 +495,7 @@ class OpenCodeServerBackend:
         agent: str | None,
         effective_timeout: float,
         directory: str | None,
+        is_new: bool,
     ) -> AIBackendResult:
         queue: asyncio.Queue[object] = asyncio.Queue()
         connected = asyncio.Event()
@@ -555,6 +510,7 @@ class OpenCodeServerBackend:
         seen_order: deque[str] = deque()
         handled_permissions: set[str] = set()
         pending_permissions: set[asyncio.Task[None]] = set()
+        pending_by_id: dict[str, asyncio.Task[None]] = {}
         last_error: Exception | None = None
         timed_out = False
         terminal_event: str | None = None
@@ -586,6 +542,17 @@ class OpenCodeServerBackend:
                     "directory": directory or self._client.directory,
                 },
             )
+
+            if not is_new:
+                # Existing sessions are switched only when model/agent differ;
+                # v2 applies them on the session before the prompt. A failure
+                # here is fatal and NEVER sends the prompt.
+                await self._configure_existing_session(
+                    session_id,
+                    model=model,
+                    agent=agent,
+                    directory=directory,
+                )
 
             try:
                 await self._wait_for(
@@ -628,88 +595,119 @@ class OpenCodeServerBackend:
             waited_for_permission = False
             permission_budget = _PermissionBudget(self._permission_timeout)
             permission_expired = False
-            while not self._cancelled:
-                if pending_permissions:
-                    # A human is deciding: SUSPEND the prompt idle deadline
-                    # entirely. The turn is bounded only by the permission
-                    # budget (0 = wait indefinitely for the human), never by
-                    # OPENCODE_TIMEOUT. The budget is absolute for the whole
-                    # spell, so settling one of several dialogs does not
-                    # restart it.
-                    waited_for_permission = True
-                    wait_timeout = permission_budget.remaining(self._clock())
-                    if wait_timeout is not None and wait_timeout <= 0:
-                        timed_out = True
-                        permission_expired = True
-                        break
-                else:
-                    if waited_for_permission:
-                        # The dialog closed: restart the idle deadline so the
-                        # human wait does not consume the prompt budget.
-                        deadline = self._clock() + effective_timeout
-                        waited_for_permission = False
-                    permission_budget.clear()
-                    remaining = deadline - self._clock()
-                    if not saw_event:
-                        # A healthy stream emits session/message events
-                        # immediately. No event at all means the stream is
-                        # scoped wrong or dead: fail fast instead of waiting
-                        # out the (possibly 20 min) idle deadline in silence.
-                        remaining = min(remaining, first_deadline - self._clock())
-                    if remaining <= 0:
+            try:
+                while not self._cancelled:
+                    if pending_permissions:
+                        # A human is deciding: SUSPEND the prompt idle deadline
+                        # entirely. The turn is bounded only by the permission
+                        # budget (0 = wait indefinitely for the human), never by
+                        # OPENCODE_TIMEOUT. The budget is absolute for the whole
+                        # spell, so settling one of several dialogs does not
+                        # restart it.
+                        waited_for_permission = True
+                        wait_timeout = permission_budget.remaining(self._clock())
+                        if wait_timeout is not None and wait_timeout <= 0:
+                            timed_out = True
+                            permission_expired = True
+                            break
+                    else:
+                        if waited_for_permission:
+                            # The dialog closed: restart the idle deadline so the
+                            # human wait does not consume the prompt budget.
+                            deadline = self._clock() + effective_timeout
+                            waited_for_permission = False
+                        permission_budget.clear()
+                        remaining = deadline - self._clock()
+                        if not saw_event:
+                            # A healthy stream emits session events immediately.
+                            # No event at all means the stream is scoped wrong
+                            # or dead: fail fast instead of waiting out the
+                            # (possibly 20 min) idle deadline in silence.
+                            remaining = min(remaining, first_deadline - self._clock())
+                        if remaining <= 0:
+                            if not saw_event:
+                                self._raise_no_events(session_id, directory)
+                            timed_out = True
+                            break
+                        wait_timeout = remaining
+                    try:
+                        if pending_permissions:
+                            item = await self._wait_with_permission(
+                                queue, pending_permissions, wait_timeout
+                            )
+                            if item is _PERMISSION_SETTLED:
+                                continue
+                        else:
+                            item = await self._wait_for_item(queue, wait_timeout)
+                    except TimeoutError:
                         if not saw_event:
                             self._raise_no_events(session_id, directory)
+                        if pending_permissions:
+                            permission_expired = True
                         timed_out = True
                         break
-                    wait_timeout = remaining
-                try:
-                    if pending_permissions:
-                        item = await self._wait_with_permission(
-                            queue, pending_permissions, wait_timeout
-                        )
-                        if item is _PERMISSION_SETTLED:
-                            continue
-                    else:
-                        item = await self._wait_for_item(queue, wait_timeout)
-                except TimeoutError:
-                    if not saw_event:
-                        self._raise_no_events(session_id, directory)
-                    if pending_permissions:
-                        permission_expired = True
-                    timed_out = True
-                    break
 
-                if item is _STREAM_END:
-                    break
-                if isinstance(item, _StreamFailure):
-                    last_error = item.error
-                    continue
-                if isinstance(item, _PermissionEvent):
-                    saw_event = True
-                    request = item.request
-                    if request.id in handled_permissions:
+                    if item is _STREAM_END:
+                        break
+                    if isinstance(item, _StreamFailure):
+                        last_error = item.error
                         continue
-                    handled_permissions.add(request.id)
-                    await self._dispatch_permission(request, pending_permissions)
-                    continue
+                    if isinstance(item, _Reconcile):
+                        reconciled = await self._handle_reconcile(
+                            item,
+                            session_id=session_id,
+                            directory=directory,
+                            turn=turn,
+                            pending_permissions=pending_permissions,
+                        )
+                        if reconciled is not None:
+                            terminal_event = reconciled
+                            break
+                        continue
+                    if isinstance(item, _PermissionEvent):
+                        saw_event = True
+                        request = item.request
+                        if request.session_id and request.session_id != session_id:
+                            continue
+                        if request.id in handled_permissions:
+                            continue
+                        handled_permissions.add(request.id)
+                        await self._dispatch_permission(
+                            request,
+                            pending_permissions,
+                            pending_by_id,
+                        )
+                        continue
 
-                event = cast(dict[str, Any], item)
-                event_id = _optional_str(event.get("id"))
-                if _is_duplicate(event_id, seen_ids, seen_order):
-                    continue
+                    event = cast(dict[str, Any], item)
+                    event_id = _optional_str(event.get("id"))
+                    if _is_duplicate(event_id, seen_ids, seen_order):
+                        continue
+                    if not _event_belongs_to_session(event, session_id):
+                        continue
 
-                saw_event = True
-                deadline = self._clock() + effective_timeout
-                terminal = await self._process_event(
-                    event,
-                    session_id=session_id,
-                    turn=turn,
-                    handled_permissions=handled_permissions,
-                    pending_permissions=pending_permissions,
+                    saw_event = True
+                    deadline = self._clock() + effective_timeout
+                    terminal = await self._process_event(
+                        event,
+                        session_id=session_id,
+                        directory=directory,
+                        turn=turn,
+                        handled_permissions=handled_permissions,
+                        pending_permissions=pending_permissions,
+                        pending_by_id=pending_by_id,
+                    )
+                    if terminal is not None:
+                        terminal_event = terminal
+                        break
+            except BaseException:
+                await self._finish_permissions(
+                    pending_permissions,
+                    cancelled=False,
+                    turn_ended=True,
                 )
-                if terminal is not None:
-                    terminal_event = terminal
-                    break
+                pending_by_id.clear()
+                raise
 
             # Give an in-flight reply a chance to leave before we return. Any
             # end that is not a cancellation/timeout means the turn is over:
@@ -722,6 +720,7 @@ class OpenCodeServerBackend:
                 expired=permission_expired,
                 turn_ended=not (self._cancelled or timed_out),
             )
+            pending_by_id.clear()
 
             if self._cancelled:
                 return AIBackendResult(
@@ -748,7 +747,7 @@ class OpenCodeServerBackend:
                         "timeout_s": timeout_s,
                         "reason": ("permission_budget_expired" if permission_expired else "idle"),
                         "text_length": len(turn.text),
-                        "reasoning_length": len(turn.reasoning),
+                        "reasoning_length": 0,
                     },
                 )
                 if permission_expired:
@@ -763,6 +762,21 @@ class OpenCodeServerBackend:
                     directory=directory,
                 )
 
+            if terminal_event == "session.execution.interrupted":
+                logger.info(
+                    "OpenCode stream interrupted by the server",
+                    extra={
+                        "event": "opencode_stream_interrupted",
+                        "session_id": session_id,
+                        "terminal_event": terminal_event,
+                    },
+                )
+                return AIBackendResult(
+                    session_id=session_id,
+                    cancelled=True,
+                    permission_reply_not_accepted=self._reply_not_accepted > 0,
+                )
+
             logger.info(
                 "OpenCode stream completed",
                 extra={
@@ -770,7 +784,7 @@ class OpenCodeServerBackend:
                     "session_id": session_id,
                     "terminal_event": terminal_event,
                     "text_length": len(turn.text),
-                    "reasoning_length": len(turn.reasoning),
+                    "reasoning_length": 0,
                 },
             )
 
@@ -792,13 +806,70 @@ class OpenCodeServerBackend:
                 permission_reply_not_accepted=self._reply_not_accepted > 0,
             )
         finally:
-            turn.drop_all_pending_deltas()
             self._queue = None
             self._pump_task = None
             stop.set()
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await pump
+
+    async def _configure_existing_session(
+        self,
+        session_id: str,
+        *,
+        model: str,
+        agent: str | None,
+        directory: str | None,
+    ) -> None:
+        """Switch model/agent on an existing session before the prompt."""
+        try:
+            await self._wait_for(
+                self._client.configure_session(
+                    session_id,
+                    model=model,
+                    agent=agent,
+                    directory=directory,
+                ),
+                timeout=self._request_timeout,
+            )
+        except TimeoutError as exc:
+            logger.error(
+                "OpenCode session configuration timed out",
+                extra={
+                    "event": "opencode_session_configure_timeout",
+                    "session_id": session_id,
+                    "directory": directory or self._client.directory,
+                    "timeout_s": self._request_timeout,
+                },
+            )
+            raise OpenCodeUnavailableError(
+                f"El servidor OpenCode no configuró la sesión en "
+                f"{self._request_timeout:g}s (session={session_id})."
+            ) from exc
+
+    async def _handle_reconcile(
+        self,
+        item: _Reconcile,
+        *,
+        session_id: str,
+        directory: str | None,
+        turn: _TurnState,
+        pending_permissions: set[asyncio.Task[None]],
+    ) -> str | None:
+        """Reconcile a gap: recover only when the session is confirmed idle."""
+        if pending_permissions or item.status != "idle":
+            return None
+        recovered = await self._recover_final_text(session_id, directory, turn)
+        logger.info(
+            "OpenCode turn reconciled after a stream gap",
+            extra={
+                "event": "opencode_stream_reconciled",
+                "session_id": session_id,
+                "status": item.status,
+                "recovered_length": len(recovered),
+            },
+        )
+        return "reconnect.idle"
 
     async def _wait_for(self, awaitable: Awaitable[_T], *, timeout: float) -> _T:
         """Race ``awaitable`` against a timeout (production: ``asyncio.wait_for``).
@@ -948,128 +1019,107 @@ class OpenCodeServerBackend:
         event: dict[str, Any],
         *,
         session_id: str,
+        directory: str | None,
         turn: _TurnState,
         handled_permissions: set[str],
         pending_permissions: set[asyncio.Task[None]],
+        pending_by_id: dict[str, asyncio.Task[None]],
     ) -> str | None:
-        """Apply one SSE event. Returns a terminal reason when the turn ends."""
+        """Apply one normalized v2 event. Returns a terminal reason at end."""
         event_type = event.get("type")
-        properties = event.get("properties")
-        props = cast(dict[str, Any], properties) if isinstance(properties, dict) else {}
+        if not isinstance(event_type, str) or not event_type:
+            return None
+        raw_data = event.get("data")
+        data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
 
-        if not _belongs_to_session(props, session_id):
+        if event_type == "session.text.started":
+            key = _text_block_key(data)
+            if key is not None:
+                turn.ensure_block(key)
             return None
 
-        if event_type == "message.updated":
-            return await self._process_message_updated(props, turn)
-
-        if event_type == "message.part.delta":
-            await self._process_delta(props, turn)
+        if event_type == "session.text.delta":
+            key = _text_block_key(data)
+            delta = data.get("delta")
+            if key is None or not isinstance(delta, str) or not delta:
+                return None
+            if turn.append_text(key, delta):
+                await self._emit_delta(delta)
+                await self._emit_progress(turn)
             return None
 
-        if event_type == "message.part.updated":
-            await self._process_part_updated(props, session_id, turn)
+        if event_type == "session.text.ended":
+            key = _text_block_key(data)
+            if key is None:
+                return None
+            raw_text = data.get("text")
+            authoritative = raw_text if isinstance(raw_text, str) else None
+            turn.end_block(key, authoritative)
             return None
 
         if event_type == "permission.asked":
-            request = _parse_permission_event(props, session_id)
-            if not request.id or request.id in handled_permissions:
+            request = permission_from_v2(data, session_id_fallback=session_id)
+            if request is None or not request.id:
+                return None
+            if request.session_id and request.session_id != session_id:
+                return None
+            if request.id in handled_permissions:
                 return None
             handled_permissions.add(request.id)
-            await self._dispatch_permission(request, pending_permissions)
+            await self._dispatch_permission(request, pending_permissions, pending_by_id)
             return None
 
-        if event_type == "session.status":
-            status = props.get("status")
-            if isinstance(status, dict):
-                status_type = status.get("type")
-                if status_type == "idle":
-                    return "session.status.idle"
-                if status_type == "error":
-                    raise OpenCodeStreamError(
-                        f"OpenCode reportó un error en la sesión ({_error_message(status)}).",
-                        directory=self._active_directory,
-                    )
+        if event_type == "permission.replied":
+            request_id = data.get("requestID")
+            if isinstance(request_id, str) and request_id:
+                task = pending_by_id.pop(request_id, None)
+                if task is not None:
+                    pending_permissions.discard(task)
+                    task.cancel(PERMISSION_TURN_ENDED_REASON)
             return None
 
-        if event_type == "session.error":
+        if event_type == "session.execution.succeeded":
+            return "session.execution.succeeded"
+
+        if event_type == "session.execution.failed":
             raise OpenCodeStreamError(
-                f"OpenCode reportó un error en la sesión ({_error_message(props)}).",
-                directory=self._active_directory,
+                f"OpenCode reportó un error en la sesión ({_execution_error_message(data)}).",
+                directory=directory,
             )
+
+        if event_type == "session.execution.interrupted":
+            return "session.execution.interrupted"
 
         if event_type == "session.idle":
+            if pending_permissions:
+                return None
+            status = await self._probe_session_status(session_id, directory)
+            if status in ("busy", "retry"):
+                return None
             return "session.idle"
+
+        # session.execution.started, reasoning.*, tool.*, step.*, shell.*,
+        # inbox.*, compaction.* and unknown events: stream alive only.
         return None
 
-    async def _process_message_updated(
-        self, props: dict[str, Any], turn: _TurnState
+    async def _probe_session_status(
+        self,
+        session_id: str,
+        directory: str | None,
     ) -> str | None:
-        """Track message roles and use a completed final message as terminal.
-
-        ``session.idle`` was missing in the reported freeze (a ``task`` tool
-        subagent never started, so the parent stayed ``busy`` forever). A
-        completed assistant message whose ``finish`` reason is final is a
-        deterministic equivalent: OpenCode only emits it when the step has no
-        more tool calls to run.
-
-        It also resolves pending deltas that were held while the message role
-        was unknown: ``assistant`` confirms and flushes them, ``user`` drops
-        them so the prompt never leaks into the incremental stream.
-        """
-        info = props.get("info")
-        if not isinstance(info, dict):
-            return None
-        info_data = cast(dict[str, Any], info)
-        message_id = _optional_str(info_data.get("id"))
-        role = _optional_str(info_data.get("role"))
-        if message_id and role:
-            turn.message_roles[message_id] = role
-            if role == "user":
-                # The prompt may already be buffered as text/pending if its
-                # delta beat the role metadata. It must never reach the answer
-                # OR the incremental stream.
-                turn.drop_message_text(message_id)
-            elif role == "assistant":
-                for part_id in list(turn.part_messages):
-                    if turn.part_messages.get(part_id) != message_id:
-                        continue
-                    if turn.part_types.get(part_id) == "text":
-                        await self._flush_pending_deltas(part_id, turn)
-
-        if info_data.get("error") is not None and info_data.get("error") != {}:
-            raise OpenCodeStreamError(
-                f"OpenCode reportó un error en el mensaje ({_error_message(info_data)}).",
-                directory=self._active_directory,
+        try:
+            return await self._client.get_session_status(session_id, directory=directory)
+        except Exception:
+            log_exception(
+                "opencode_stream_status_probe_failed",
+                module=__name__,
+                level=logging.WARNING,
+                session_id=session_id,
             )
-
-        if role != "assistant" or not _is_final_assistant_message(info_data):
             return None
-        return "message.updated.completed"
-
-    @staticmethod
-    def _text_confirmed(turn: _TurnState, part_id: str) -> bool:
-        """Whether a delta for ``part_id`` is confirmed assistant-visible text.
-
-        Requires a known ``text`` part that is not a user part. When the part is
-        tied to a message whose role is still unknown, it stays pending until
-        ``message.updated`` resolves the role (assistant flushes, user drops).
-        """
-        if turn.part_types.get(part_id) != "text":
-            return False
-        if turn.is_user_part(part_id):
-            return False
-        message_id = turn.part_messages.get(part_id)
-        if message_id is None:
-            return True
-        return turn.message_roles.get(message_id) == "assistant"
-
-    async def _flush_pending_deltas(self, part_id: str, turn: _TurnState) -> None:
-        for chunk in turn.take_pending_deltas(part_id):
-            await self._emit_delta(chunk)
 
     async def _emit_delta(self, delta: str) -> None:
-        """Forward a confirmed, visible text delta (no throttle, no tail)."""
+        """Forward a visible text delta (no throttle, no tail)."""
         callback = self._on_delta
         if callback is None or not delta:
             return
@@ -1082,88 +1132,6 @@ class OpenCodeServerBackend:
                 level=logging.DEBUG,
             )
 
-    async def _process_delta(self, props: dict[str, Any], turn: _TurnState) -> None:
-        """Append a text/reasoning delta; never mix them in the final text."""
-        field = props.get("field")
-        if isinstance(field, str) and field != "text":
-            return
-        delta = props.get("delta")
-        if not isinstance(delta, str) or not delta:
-            return
-        part_id = _optional_str(props.get("partID")) or _optional_str(props.get("partId"))
-        if not part_id:
-            return
-        part_type = turn.part_types.get(part_id)
-        if part_type == "reasoning":
-            turn.append_reasoning(part_id, delta)
-        elif part_type is None:
-            if turn.is_user_part(part_id):
-                return
-            # ``None`` keeps compatibility with streams that omit the prior
-            # ``message.part.updated``; the delta is buffered as pending until
-            # the part is CONFIRMED as visible text.
-            turn.append_text(part_id, delta)
-            turn.add_pending_delta(part_id, delta)
-        elif part_type == "text":
-            if turn.is_user_part(part_id):
-                return
-            turn.append_text(part_id, delta)
-            if self._text_confirmed(turn, part_id):
-                await self._emit_delta(delta)
-            else:
-                turn.add_pending_delta(part_id, delta)
-        else:
-            return
-        await self._emit_progress(turn)
-
-    async def _process_part_updated(
-        self,
-        props: dict[str, Any],
-        session_id: str,
-        turn: _TurnState,
-    ) -> None:
-        part = props.get("part")
-        if not isinstance(part, dict):
-            return
-        part_data = cast(dict[str, Any], part)
-        part_session = part_data.get("sessionID")
-        if isinstance(part_session, str) and part_session and part_session != session_id:
-            return
-        part_id = _optional_str(part_data.get("id"))
-        part_type = _optional_str(part_data.get("type"))
-        if not part_id or not part_type:
-            return
-        turn.set_part_type(part_id, part_type)
-        message_id = _optional_str(part_data.get("messageID"))
-        if message_id:
-            turn.set_part_message(part_id, message_id)
-
-        text = part_data.get("text")
-        authoritative = text if isinstance(text, str) and text else None
-
-        if part_type == "text":
-            if turn.is_user_part(part_id):
-                # A delta may have been buffered before the role was known.
-                turn.drop_text(part_id)
-                return
-            if self._text_confirmed(turn, part_id):
-                await self._flush_pending_deltas(part_id, turn)
-            if authoritative is None:
-                return
-            turn.set_text(part_id, authoritative)
-        elif part_type == "reasoning":
-            # The delta may have arrived BEFORE this metadata: its text was
-            # wrongfully buffered as visible. Move it now; the full text (when
-            # present) is authoritative and replaces the accumulated deltas.
-            turn.reclassify_as_reasoning(part_id)
-            if authoritative is not None:
-                turn.set_reasoning(part_id, authoritative)
-            elif part_id not in turn.reasoning_parts:
-                return
-        else:
-            return
-        await self._emit_progress(turn)
-
     async def _emit_progress(self, turn: _TurnState) -> None:
         if self._progress is not None:
             await self._progress.emit(turn.progress)
@@ -1172,6 +1140,7 @@ class OpenCodeServerBackend:
         self,
         request: PermissionRequest,
         pending: set[asyncio.Task[None]],
+        pending_by_id: dict[str, asyncio.Task[None]],
     ) -> None:
         """Reply now (fail closed) or delegate to the Phase 3 handler."""
         if self._permission_handler is None:
@@ -1191,7 +1160,14 @@ class OpenCodeServerBackend:
 
         task = asyncio.create_task(self._resolve_permission(request))
         pending.add(task)
-        task.add_done_callback(pending.discard)
+        pending_by_id[request.id] = task
+
+        def _settled(done: asyncio.Task[None], request_id: str = request.id) -> None:
+            pending.discard(done)
+            if pending_by_id.get(request_id) is done:
+                pending_by_id.pop(request_id, None)
+
+        task.add_done_callback(_settled)
 
     async def _resolve_permission(self, request: PermissionRequest) -> None:
         handler = self._permission_handler
@@ -1223,19 +1199,14 @@ class OpenCodeServerBackend:
         cannot duplicate a side effect. A read timeout or a 5xx is ambiguous
         (the server may already have applied it), so it is never retried.
 
-        Returns ``True`` when the server accepted the reply. On failure it
-        returns ``False`` AND records the explicit "not accepted" state exposed
-        by ``AIBackendResult``: a silent success would tell the user their
-        decision was applied when it was not.
+        Returns ``True`` when the server accepted the reply. On failure
+        (``False`` from the wire seam, 404/409/400, transport error) it returns
+        ``False`` AND records the explicit "not accepted" state exposed by
+        ``AIBackendResult``: a silent success would tell the user their decision
+        was applied when it was not.
         """
         try:
-            await self._client.reply_permission(
-                request.id,
-                decision.reply,
-                decision.message,
-                directory=self._active_directory,
-            )
-            return True
+            accepted = await self._send_permission_reply(request, decision)
         except OpenCodeUnavailableError as exc:
             if not exc.retryable:
                 self._record_reply_not_accepted(request, decision, exc, retried=False)
@@ -1254,17 +1225,20 @@ class OpenCodeServerBackend:
             # ambiguous, so never retry it.
             self._record_reply_not_accepted(request, decision, exc, retried=False)
             return False
+        else:
+            if accepted:
+                return True
+            self._record_reply_not_accepted(request, decision, None, retried=False)
+            return False
 
         await asyncio.sleep(self._reply_retry_delay)
         try:
-            await self._client.reply_permission(
-                request.id,
-                decision.reply,
-                decision.message,
-                directory=self._active_directory,
-            )
+            accepted = await self._send_permission_reply(request, decision)
         except Exception as exc:
             self._record_reply_not_accepted(request, decision, exc, retried=True)
+            return False
+        if not accepted:
+            self._record_reply_not_accepted(request, decision, None, retried=True)
             return False
 
         logger.info(
@@ -1277,11 +1251,27 @@ class OpenCodeServerBackend:
         )
         return True
 
+    async def _send_permission_reply(
+        self,
+        request: PermissionRequest,
+        decision: PermissionDecision,
+    ) -> bool:
+        session_id = request.session_id or self._active_session_id or ""
+        return bool(
+            await self._client.reply_permission(
+                request.id,
+                decision.reply,
+                decision.message,
+                session_id=session_id,
+                directory=self._active_directory,
+            )
+        )
+
     def _record_reply_not_accepted(
         self,
         request: PermissionRequest,
         decision: PermissionDecision,
-        exc: Exception,
+        exc: Exception | None,
         *,
         retried: bool,
     ) -> None:
@@ -1299,8 +1289,10 @@ class OpenCodeServerBackend:
                 "session_id": request.session_id,
                 "reply": decision.reply,
                 "retried": retried,
-                "error_type": type(exc).__name__,
-                "error": str(exc)[:200],
+                "error_type": type(exc).__name__ if exc is not None else "ReplyNotAccepted",
+                "error": str(exc)[:200]
+                if exc is not None
+                else "El servidor no aceptó la respuesta",
             },
         )
 
@@ -1346,9 +1338,11 @@ class OpenCodeServerBackend:
         attempt = 0
         while not stop.is_set():
             if attempt:
-                # We may have missed a permission while disconnected.
+                # We may have missed a permission or the terminal while
+                # disconnected: reconcile per-session permissions + active map.
                 for request in await self._pending_permissions(session_id, directory):
                     await queue.put(_PermissionEvent(request))
+                await queue.put(_Reconcile(await self._probe_session_status(session_id, directory)))
                 delay = min(
                     self._reconnect_initial * (2 ** (attempt - 1)),
                     self._reconnect_max,
@@ -1397,7 +1391,10 @@ class OpenCodeServerBackend:
         directory: str | None,
     ) -> list[PermissionRequest]:
         try:
-            pending = await self._client.list_permissions(directory=directory)
+            pending = await self._client.list_permissions(
+                session_id=session_id,
+                directory=directory,
+            )
         except Exception:
             log_exception(
                 "opencode_permission_reconcile_failed",
@@ -1411,7 +1408,7 @@ class OpenCodeServerBackend:
             if not request.session_id or request.session_id == session_id
         ]
 
-    # ── Fallback ───────────────────────────────────────────────────────────
+    # ── Fallback / recovery ────────────────────────────────────────────────
 
     async def _fallback_text(self, session_id: str, directory: str | None) -> str:
         """Last-resort final text: the last assistant message from the server."""
@@ -1426,13 +1423,49 @@ class OpenCodeServerBackend:
             return ""
         return _assistant_text(messages)
 
+    async def _recover_final_text(
+        self,
+        session_id: str,
+        directory: str | None,
+        turn: _TurnState,
+    ) -> str:
+        """Recover missing final text after a gap; never emits deltas."""
+        try:
+            messages = await self._client.get_messages(
+                session_id,
+                limit=50,
+                directory=directory,
+            )
+        except Exception:
+            log_exception(
+                "opencode_stream_reconcile_messages_failed",
+                module=__name__,
+                level=logging.WARNING,
+                session_id=session_id,
+            )
+            return ""
+        recovered = _assistant_text(messages)
+        if recovered:
+            turn.recover(recovered)
+        return recovered
+
 
 # ── Event parsing helpers ──────────────────────────────────────────────────
 
 
-def _belongs_to_session(props: dict[str, Any], session_id: str) -> bool:
-    event_session = props.get("sessionID")
+def _event_belongs_to_session(event: dict[str, Any], session_id: str) -> bool:
+    event_session = event.get("session_id")
     return not isinstance(event_session, str) or not event_session or event_session == session_id
+
+
+def _text_block_key(data: dict[str, Any]) -> _BlockKey | None:
+    message_id = data.get("assistantMessageID")
+    ordinal = data.get("ordinal")
+    if not isinstance(message_id, str) or not message_id:
+        return None
+    if isinstance(ordinal, bool) or not isinstance(ordinal, int):
+        return None
+    return (message_id, ordinal)
 
 
 def _is_duplicate(
@@ -1451,36 +1484,28 @@ def _is_duplicate(
     return False
 
 
-def _parse_permission_event(props: dict[str, Any], session_id: str) -> PermissionRequest:
-    tool = props.get("tool")
-    tool_data = cast(dict[str, Any], tool) if isinstance(tool, dict) else {}
-    metadata = props.get("metadata")
-    metadata_data = cast(dict[str, Any], metadata) if isinstance(metadata, dict) else {}
-    return PermissionRequest(
-        id=_optional_str(props.get("id")) or "",
-        session_id=_optional_str(props.get("sessionID")) or session_id,
-        permission=_optional_str(props.get("permission")) or "",
-        patterns=_str_tuple(props.get("patterns")),
-        metadata=metadata_data,
-        always=_str_tuple(props.get("always")),
-        message_id=_optional_str(tool_data.get("messageID")),
-        call_id=_optional_str(tool_data.get("callID")),
-    )
-
-
-def _is_final_assistant_message(info: dict[str, Any]) -> bool:
-    """True when an assistant message is completed AND the turn is over."""
-    if info.get("role") != "assistant":
-        return False
-    time_data = info.get("time")
-    if not isinstance(time_data, dict) or time_data.get("completed") is None:
-        return False
-    finish = info.get("finish")
-    return isinstance(finish, str) and finish in _FINAL_FINISHES
+def _execution_error_message(data: dict[str, Any]) -> str:
+    """Extract ``session.execution.failed`` human text (``error.message`` first)."""
+    error = data.get("error")
+    if isinstance(error, dict):
+        error_data = cast(dict[str, Any], error)
+        message = error_data.get("message")
+        if isinstance(message, str) and message:
+            return message
+        fallback = _error_message({"error": error_data})
+        if fallback != "error desconocido":
+            return fallback
+        if error_data:
+            try:
+                summary = json.dumps(error_data, ensure_ascii=False, sort_keys=True)
+            except (TypeError, ValueError):
+                summary = str(error_data)
+            return summary[:200]
+    return _error_message(data)
 
 
 def _error_message(payload: dict[str, Any]) -> str:
-    """Best-effort human-readable message from ``session.error``/``info.error``."""
+    """Best-effort human-readable message from ``error`` payloads."""
     error = payload.get("error", payload)
     if isinstance(error, dict):
         data = error.get("data")
@@ -1519,9 +1544,3 @@ def _assistant_text(messages: list[dict[str, Any]]) -> str:
 
 def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
-
-
-def _str_tuple(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        return ()
-    return tuple(item for item in value if isinstance(item, str))

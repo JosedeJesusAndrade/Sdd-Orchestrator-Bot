@@ -14,6 +14,7 @@ from services.opencode_v2.events import (
     event_session_id,
     normalize_event,
 )
+from services.opencode_v2.permissions import permission_from_v2
 from services.opencode_v2.server_info import (
     parse_version,
     probe_payload,
@@ -21,12 +22,15 @@ from services.opencode_v2.server_info import (
     probe_text,
 )
 from tests.characterization_fixtures import (
+    V2_PERMISSION_REQUEST,
+    V2_SESSION_ID,
     V2_SSE_DELTA_EVENT,
     V2_SSE_ENVELOPE_FRAME,
     V2_SSE_FLAT_FRAME,
     V2_SSE_HEARTBEAT_FRAME,
     V2_SSE_SERVER_CONNECTED_FRAME,
     V2_SSE_STRING_DATA_FRAME,
+    v2_event,
 )
 
 
@@ -229,3 +233,157 @@ def test_sse_parser_joins_multiline_data_and_flushes_on_eof() -> None:
     assert last is not None
     assert normalize_event(last.data) is not None
     assert trailing.finish() is None
+
+
+def test_text_event_family_normalizes_from_flat_golden_frames() -> None:
+    raw_events = [
+        v2_event(
+            "session.text.started",
+            {"sessionID": V2_SESSION_ID, "assistantMessageID": "msg_a1", "ordinal": 0},
+            event_id="evt_started",
+        ),
+        v2_event(
+            "session.text.delta",
+            {
+                "sessionID": V2_SESSION_ID,
+                "assistantMessageID": "msg_a1",
+                "ordinal": 0,
+                "delta": "Hola",
+            },
+            event_id="evt_delta",
+        ),
+        v2_event(
+            "session.text.ended",
+            {
+                "sessionID": V2_SESSION_ID,
+                "assistantMessageID": "msg_a1",
+                "ordinal": 0,
+                "text": "Hola mundo",
+            },
+            event_id="evt_ended",
+        ),
+    ]
+
+    normalized = [normalize_event(json.dumps(raw)) for raw in raw_events]
+
+    assert [event["type"] for event in normalized if event is not None] == [
+        "session.text.started",
+        "session.text.delta",
+        "session.text.ended",
+    ]
+    assert [event["id"] for event in normalized if event is not None] == [
+        "evt_started",
+        "evt_delta",
+        "evt_ended",
+    ]
+    assert all(event["session_id"] == V2_SESSION_ID for event in normalized if event is not None)
+    assert normalized[1] is not None
+    assert normalized[1]["data"]["assistantMessageID"] == "msg_a1"
+    assert normalized[1]["data"]["ordinal"] == 0
+    assert normalized[1]["data"]["delta"] == "Hola"
+    assert normalized[2] is not None
+    assert normalized[2]["data"]["text"] == "Hola mundo"
+
+
+def test_non_visible_families_normalize_without_becoming_text() -> None:
+    for event_type in (
+        "session.reasoning.started",
+        "session.reasoning.delta",
+        "session.reasoning.ended",
+        "session.tool.called",
+        "session.tool.succeeded",
+        "session.step.started",
+        "session.step.ended",
+        "session.shell.started",
+        "session.inbox.delivered",
+        "session.compaction.started",
+    ):
+        raw = v2_event(
+            event_type,
+            {"sessionID": V2_SESSION_ID, "assistantMessageID": "msg_a1", "ordinal": 0},
+            event_id=f"evt_{event_type}",
+        )
+        event = normalize_event(raw)
+        assert event is not None
+        assert event["type"] == event_type
+        assert "delta" not in event["data"]
+
+
+def test_permission_events_normalize_and_map_to_internal_fields() -> None:
+    asked_raw = v2_event("permission.asked", V2_PERMISSION_REQUEST, event_id="evt_per_asked")
+    asked = normalize_event(json.dumps(asked_raw))
+    assert asked == {
+        "id": "evt_per_asked",
+        "type": "permission.asked",
+        "session_id": V2_SESSION_ID,
+        "data": V2_PERMISSION_REQUEST,
+    }
+    mapped = permission_from_v2(asked["data"])
+    assert mapped is not None
+    assert mapped.id == "per_1"
+    assert mapped.permission == "bash"
+    assert mapped.patterns == ("rm",)
+    assert mapped.always == ("rm",)
+    assert mapped.message_id == "msg_a1"
+    assert mapped.call_id == "call_1"
+    assert mapped.message == "¿Permitir?"
+
+    replied = normalize_event(
+        v2_event(
+            "permission.replied",
+            {"sessionID": V2_SESSION_ID, "requestID": "per_1", "reply": "once"},
+            event_id="evt_per_replied",
+        )
+    )
+    assert replied is not None
+    assert replied["type"] == "permission.replied"
+    assert replied["session_id"] == V2_SESSION_ID
+    assert replied["data"]["requestID"] == "per_1"
+    assert replied["data"]["reply"] == "once"
+
+
+def test_execution_and_idle_events_normalize_terminal_and_error_data() -> None:
+    for event_type in (
+        "session.execution.started",
+        "session.execution.succeeded",
+        "session.execution.interrupted",
+        "session.idle",
+    ):
+        event = normalize_event(
+            v2_event(event_type, {"sessionID": V2_SESSION_ID}, event_id=f"evt_{event_type}")
+        )
+        assert event is not None
+        assert event["type"] == event_type
+        assert event["session_id"] == V2_SESSION_ID
+
+    failed = normalize_event(
+        v2_event(
+            "session.execution.failed",
+            {
+                "sessionID": V2_SESSION_ID,
+                "error": {"type": "QuotaExceeded", "message": "quota exceeded"},
+            },
+            event_id="evt_failed",
+        )
+    )
+    assert failed is not None
+    assert failed["type"] == "session.execution.failed"
+    assert failed["data"]["error"]["message"] == "quota exceeded"
+
+
+def test_other_session_event_normalization_preserves_session_id() -> None:
+    event = normalize_event(
+        v2_event(
+            "session.text.delta",
+            {
+                "sessionID": "ses_char0000000000000002",
+                "assistantMessageID": "msg_a1",
+                "ordinal": 0,
+                "delta": "ajeno",
+            },
+            event_id="evt_other",
+        )
+    )
+    assert event is not None
+    assert event["session_id"] == "ses_char0000000000000002"
+    assert event["session_id"] != V2_SESSION_ID

@@ -123,7 +123,9 @@ from __future__ import annotations
 # unit=1241, component=534, integration=478, architecture=56, static=72, e2e=4
 # (B=2253, G=128, E=4, T=2385).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1241,
+    # P2: +36 unit (v2 event normalization +5, history mapping +5,
+    # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
+    'unit': 1277,
     'component': 534,
     'integration': 478,
     'architecture': 56,
@@ -242,8 +244,11 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_characterization_session_info.py': 'component',
     'tests/test_characterization_session_routing.py': 'component',
     'tests/test_characterization_voice.py': 'component',
+    'tests/test_characterization_v2_api_flow.py': 'unit',
+    'tests/test_characterization_v2_backend_behavior.py': 'unit',
     'tests/test_characterization_v2_client_contract.py': 'unit',
     'tests/test_characterization_v2_event_normalization.py': 'unit',
+    'tests/test_characterization_v2_history_mapping.py': 'unit',
     'tests/test_characterization_v2_manager_health.py': 'unit',
     'tests/test_characterization_wdir.py': 'component',
     'tests/test_characterization_wire_client.py': 'unit',

@@ -1,10 +1,12 @@
 """Tests for ``OpenCodeServerBackend`` — no live server.
 
-A fake client plays a scripted SSE sequence so every edge of the streaming
-contract is deterministic: stream-before-prompt ordering, text accumulation,
-progress throttling, idle termination, the ``get_messages`` fallback, the
-idle-reset timeout, cancellation, the fail-closed permission stub, event-id
-deduplication, and reconnection with permission reconciliation.
+A fake client plays a scripted v2 SSE sequence (normalized events) so every
+edge of the streaming contract is deterministic: stream-before-prompt ordering,
+model/agent configure on explicit sessions, visible text blocks keyed by
+``(assistantMessageID, ordinal)``, authoritative ``text.ended``, reasoning/tool
+exclusion, idle reconciliation, ``execution.*`` terminals, the
+``get_messages`` fallback, cancellation, fail-closed permissions, event-id
+deduplication, and reconnection with reconciliation.
 """
 
 from __future__ import annotations
@@ -19,7 +21,6 @@ import pytest
 
 from services.opencode_server.errors import OpenCodeStreamError, OpenCodeUnavailableError
 from services.opencode_server_backend import (
-    PENDING_DELTA_MAX_CHARS,
     PERMISSION_GRACE,
     PHASE3_REJECT_MESSAGE,
     OpenCodeServerBackend,
@@ -28,101 +29,130 @@ from services.opencode_server_backend import (
 )
 from services.permission_router import TIMEOUT_MESSAGE, TURN_ENDED_MESSAGE, PermissionRouter
 from services.permissions import PermissionDecision, PermissionRequest
+from tests.characterization_fixtures import (
+    v2_execution,
+    v2_execution_failed,
+    v2_idle,
+    v2_permission_asked,
+    v2_reasoning_delta,
+    v2_reasoning_ended,
+    v2_server_event,
+    v2_text_delta,
+    v2_text_ended,
+    v2_text_started,
+    v2_tool_event,
+)
 
 SID = "ses_backend_test"
 OTHER_SID = "ses_other"
 
 
-def _event(event_type: str, properties: dict[str, Any], event_id: str = "") -> dict[str, Any]:
-    return {"id": event_id, "type": event_type, "properties": properties}
-
-
-def _delta(text: str, *, event_id: str = "", part_id: str = "p1") -> dict[str, Any]:
-    return _event(
-        "message.part.delta",
-        {"sessionID": SID, "partID": part_id, "field": "text", "delta": text},
-        event_id,
+def _delta(
+    text: str,
+    *,
+    event_id: str = "",
+    message_id: str = "m1",
+    ordinal: int = 0,
+    session_id: str = SID,
+) -> dict[str, Any]:
+    return v2_text_delta(
+        text,
+        message_id=message_id,
+        ordinal=ordinal,
+        session_id=session_id,
+        event_id=event_id,
     )
 
 
-def _updated(text: str, *, event_id: str = "", part_id: str = "p1") -> dict[str, Any]:
-    return _event(
-        "message.part.updated",
-        {"sessionID": SID, "part": {"id": part_id, "type": "text", "text": text}},
-        event_id,
+def _ended(
+    text: str,
+    *,
+    event_id: str = "",
+    message_id: str = "m1",
+    ordinal: int = 0,
+    session_id: str = SID,
+) -> dict[str, Any]:
+    return v2_text_ended(
+        text,
+        message_id=message_id,
+        ordinal=ordinal,
+        session_id=session_id,
+        event_id=event_id,
     )
 
 
-def _idle(event_id: str = "") -> dict[str, Any]:
-    return _event("session.idle", {"sessionID": SID}, event_id)
-
-
-def _status(status_type: str) -> dict[str, Any]:
-    return _event("session.status", {"sessionID": SID, "status": {"type": status_type}})
-
-
-def _message_updated(
-    message_id: str,
-    role: str,
+def _started(
     *,
-    completed: bool = False,
-    finish: str | None = None,
+    message_id: str = "m1",
+    ordinal: int = 0,
+    session_id: str = SID,
     event_id: str = "",
 ) -> dict[str, Any]:
-    info: dict[str, Any] = {"id": message_id, "role": role, "sessionID": SID}
-    if completed:
-        info["time"] = {"created": 1, "completed": 2}
-    if finish is not None:
-        info["finish"] = finish
-    return _event("message.updated", {"sessionID": SID, "info": info}, event_id)
+    return v2_text_started(
+        message_id=message_id,
+        ordinal=ordinal,
+        session_id=session_id,
+        event_id=event_id,
+    )
 
 
-def _part(
-    part_id: str,
-    part_type: str,
-    text: str = "",
+def _idle(event_id: str = "", *, session_id: str = SID) -> dict[str, Any]:
+    return v2_idle(session_id=session_id, event_id=event_id)
+
+
+def _succeeded(*, session_id: str = SID, event_id: str = "") -> dict[str, Any]:
+    return v2_execution("session.execution.succeeded", session_id=session_id, event_id=event_id)
+
+
+def _interrupted(*, session_id: str = SID) -> dict[str, Any]:
+    return v2_execution("session.execution.interrupted", session_id=session_id)
+
+
+def _failed(message: str, *, error_type: str = "ProviderError") -> dict[str, Any]:
+    return v2_execution_failed(message, error_type=error_type, session_id=SID)
+
+
+def _reasoning_delta(
+    text: str,
     *,
-    message_id: str | None = None,
+    message_id: str = "m1",
+    ordinal: int = 0,
     event_id: str = "",
 ) -> dict[str, Any]:
-    part: dict[str, Any] = {
-        "id": part_id,
-        "type": part_type,
-        "text": text,
-        "sessionID": SID,
-    }
-    if message_id is not None:
-        part["messageID"] = message_id
-    return _event("message.part.updated", {"sessionID": SID, "part": part}, event_id)
+    return v2_reasoning_delta(
+        text,
+        message_id=message_id,
+        ordinal=ordinal,
+        session_id=SID,
+        event_id=event_id,
+    )
 
 
-def _reasoning_delta(text: str, *, part_id: str = "p_r", event_id: str = "") -> dict[str, Any]:
-    """Live 1.19.1 sends ``field="text"`` for reasoning deltas too."""
-    return _event(
-        "message.part.delta",
-        {"sessionID": SID, "partID": part_id, "field": "text", "delta": text},
-        event_id,
+def _reasoning_ended(
+    text: str,
+    *,
+    message_id: str = "m1",
+    ordinal: int = 0,
+) -> dict[str, Any]:
+    return v2_reasoning_ended(
+        text,
+        message_id=message_id,
+        ordinal=ordinal,
+        session_id=SID,
     )
 
 
 def _permission(
     request_id: str = "per_1",
     *,
-    session_id: str = SID,
+    session_id: str | None = SID,
     event_id: str = "",
 ) -> dict[str, Any]:
-    return _event(
-        "permission.asked",
-        {
-            "id": request_id,
-            "sessionID": session_id,
-            "permission": "bash",
-            "patterns": ["git commit *"],
-            "metadata": {"command": "git commit -m x"},
-            "always": ["git commit *"],
-            "tool": {"messageID": "msg_1", "callID": "call_1"},
-        },
-        event_id,
+    return v2_permission_asked(
+        request_id,
+        session_id=session_id,
+        message="¿Permitir?",
+        event_id=event_id,
     )
 
 
@@ -131,7 +161,7 @@ class _Hang:
 
 
 class FakeClient:
-    """Minimal scripted ``OpenCodeServerClient`` double."""
+    """Minimal scripted v2 ``OpenCodeServerClient`` double."""
 
     def __init__(
         self,
@@ -140,28 +170,43 @@ class FakeClient:
         streams: list[Any] | None = None,
         messages: list[dict[str, Any]] | None = None,
         permissions: list[PermissionRequest] | None = None,
+        status: str | None = None,
+        reply_results: list[Any] | None = None,
+        configure_error: Exception | None = None,
     ) -> None:
         self.session_id = session_id
         self.streams = list(streams or [])
         self.messages = messages or []
         self.permissions = permissions or []
+        self.status = status
+        self.reply_results = list(reply_results or [])
+        self.configure_error = configure_error
         self.order: list[str] = []
         self.created_titles: list[str] = []
+        self.created: list[dict[str, Any]] = []
+        self.configured: list[dict[str, Any]] = []
         self.prompts: list[tuple[str, str, str | None]] = []
         self.replies: list[tuple[str, str, str | None]] = []
+        self.reply_calls: list[tuple[str, str, str | None]] = []
+        self.reply_sessions: list[str] = []
         self.message_requests: list[str] = []
+        self.message_limits: list[int] = []
         self.permission_list_calls = 0
+        self.permission_list_sessions: list[str | None] = []
+        self.status_calls: list[str] = []
         self.aborted: list[str] = []
         self.stream_count = 0
         self.directory = "C:/fake"
         self.directories: dict[str, list[str | None]] = {
             "create": [],
+            "configure": [],
             "stream": [],
             "prompt": [],
             "messages": [],
             "permissions": [],
             "reply": [],
             "abort": [],
+            "status": [],
         }
         self._release = asyncio.Event()
         self.stream_started = asyncio.Event()
@@ -170,11 +215,49 @@ class FakeClient:
     def release(self) -> None:
         self._release.set()
 
-    async def create_session(self, title: str, *, directory: str | None = None) -> str:
+    async def create_session(
+        self,
+        title: str,
+        *,
+        directory: str | None = None,
+        agent: str | None = None,
+        model: str | None = None,
+        session_id: str | None = None,
+    ) -> str:
         self.order.append("create")
         self.created_titles.append(title)
+        self.created.append(
+            {
+                "title": title,
+                "directory": directory,
+                "agent": agent,
+                "model": model,
+                "session_id": session_id,
+            }
+        )
         self.directories["create"].append(directory)
         return self.session_id
+
+    async def configure_session(
+        self,
+        session_id: str,
+        *,
+        model: str,
+        agent: str | None = None,
+        directory: str | None = None,
+    ) -> None:
+        self.order.append("configure")
+        self.configured.append(
+            {
+                "session_id": session_id,
+                "model": model,
+                "agent": agent,
+                "directory": directory,
+            }
+        )
+        self.directories["configure"].append(directory)
+        if self.configure_error is not None:
+            raise self.configure_error
 
     def stream_events(
         self,
@@ -223,15 +306,28 @@ class FakeClient:
         directory: str | None = None,
     ) -> list[dict[str, Any]]:
         self.message_requests.append(session_id)
+        self.message_limits.append(limit)
         self.directories["messages"].append(directory)
         return self.messages
+
+    async def get_session_status(
+        self,
+        session_id: str,
+        *,
+        directory: str | None = None,
+    ) -> str | None:
+        self.status_calls.append(session_id)
+        self.directories["status"].append(directory)
+        return self.status
 
     async def list_permissions(
         self,
         *,
+        session_id: str | None = None,
         directory: str | None = None,
     ) -> list[PermissionRequest]:
         self.permission_list_calls += 1
+        self.permission_list_sessions.append(session_id)
         self.directories["permissions"].append(directory)
         return self.permissions
 
@@ -241,11 +337,20 @@ class FakeClient:
         reply: str,
         message: str | None = None,
         *,
+        session_id: str = "",
         directory: str | None = None,
     ) -> bool:
-        self.replies.append((request_id, reply, message))
+        self.reply_calls.append((request_id, reply, message))
+        self.reply_sessions.append(session_id)
         self.directories["reply"].append(directory)
         self.reply_event.set()
+        if self.reply_results:
+            outcome = self.reply_results.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            if not outcome:
+                return False
+        self.replies.append((request_id, reply, message))
         return True
 
     async def abort(self, session_id: str, *, directory: str | None = None) -> bool:
@@ -263,7 +368,6 @@ class _FailingReplyClient(FakeClient):
     def __init__(self, failures: list[Exception], **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._failures = list(failures)
-        self.reply_calls: list[str] = []
 
     async def reply_permission(
         self,
@@ -271,19 +375,17 @@ class _FailingReplyClient(FakeClient):
         reply: str,
         message: str | None = None,
         *,
+        session_id: str = "",
         directory: str | None = None,
     ) -> bool:
-        self.reply_calls.append(request_id)
+        self.reply_calls.append((request_id, reply, message))
+        self.reply_sessions.append(session_id)
         self.directories["reply"].append(directory)
         self.reply_event.set()
         if self._failures:
             raise self._failures.pop(0)
-        return await super().reply_permission(
-            request_id,
-            reply,
-            message,
-            directory=directory,
-        )
+        self.replies.append((request_id, reply, message))
+        return True
 
 
 def _backend(client: FakeClient, **kwargs: Any) -> OpenCodeServerBackend:
@@ -303,6 +405,8 @@ async def test_stream_is_opened_before_the_prompt() -> None:
     assert result.stdout == "Hola"
     assert result.session_id == SID
     assert client.created_titles == ["hola"]
+    assert client.created[0]["model"] == "openai/gpt"
+    assert client.created[0]["agent"] is None
 
 
 async def test_explicit_session_id_is_used_without_creating_one() -> None:
@@ -312,9 +416,20 @@ async def test_explicit_session_id_is_used_without_creating_one() -> None:
         prompt="hola",
         model="openai/gpt",
         session_id=SID,
+        agent="build",
+        workdir="C:/conv/project",
     )
 
     assert "create" not in client.order
+    assert client.order[:3] == ["stream", "configure", "prompt"]
+    assert client.configured == [
+        {
+            "session_id": SID,
+            "model": "openai/gpt",
+            "agent": "build",
+            "directory": "C:/conv/project",
+        }
+    ]
     assert result.session_id == SID
     assert client.prompts[0][0] == SID
 
@@ -346,13 +461,14 @@ async def test_manager_ensure_running_is_lazy_and_runs_once() -> None:
 # ── Text accumulation + progress ──────────────────────────────────────────
 
 
-async def test_deltas_append_and_updates_replace_by_part() -> None:
+async def test_deltas_append_and_ended_replaces_block_authoritatively() -> None:
     client = FakeClient(
         streams=[
             [
+                _started(),
                 _delta("Hola "),
                 _delta("mun"),
-                _updated("Hola mundo!"),
+                _ended("Hola mundo!"),
                 _idle(),
             ]
         ]
@@ -392,24 +508,19 @@ async def test_idle_stops_consuming_the_stream() -> None:
 
 
 async def test_prompt_and_reasoning_are_excluded_from_the_final_text() -> None:
-    """Regression: the user prompt and chain of thought leaked into stdout.
-
-    Live evidence: ``message.part.delta`` uses ``field="text"`` for reasoning
-    parts, and the user's prompt is a ``text`` part too. Only assistant text
-    parts may reach ``AIBackendResult.stdout``.
-    """
+    """Only assistant visible text family feeds stdout/progress/deltas."""
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_u", "user"),
-                _part("p_u", "text", "haz un commit", message_id="msg_u"),
-                _message_updated("msg_a", "assistant"),
-                _part("p_r", "reasoning", ""),
-                _reasoning_delta("pensando paso a paso...", part_id="p_r"),
-                _part("p_r", "reasoning", "pensando paso a paso..."),
-                _part("p_t", "text", ""),
-                _delta("Listo", part_id="p_t"),
-                _part("p_t", "text", "Listo", message_id="msg_a"),
+                _reasoning_delta("pensando paso a paso..."),
+                _reasoning_ended("pensando paso a paso..."),
+                v2_tool_event("session.tool.called", session_id=SID),
+                v2_tool_event("session.tool.succeeded", session_id=SID),
+                v2_server_event("session.step.started", {}, session_id=SID),
+                _started(),
+                _delta("Listo"),
+                _ended("Listo"),
+                v2_server_event("session.step.ended", {}, session_id=SID),
                 _idle(),
             ]
         ]
@@ -420,7 +531,7 @@ async def test_prompt_and_reasoning_are_excluded_from_the_final_text() -> None:
     assert result.stdout == "Listo"
 
 
-async def test_progress_uses_reasoning_then_text_but_final_is_text_only() -> None:
+async def test_progress_uses_visible_text_only_and_never_reasoning() -> None:
     seen: list[str] = []
 
     async def progress(text: str) -> None:
@@ -429,12 +540,10 @@ async def test_progress_uses_reasoning_then_text_but_final_is_text_only() -> Non
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _part("p_r", "reasoning", ""),
-                _reasoning_delta("pensando", part_id="p_r"),
-                _part("p_t", "text", ""),
-                _delta("Respuesta", part_id="p_t"),
-                _part("p_t", "text", "Respuesta", message_id="msg_a"),
+                _reasoning_delta("pensando"),
+                _started(),
+                _delta("Respuesta"),
+                _ended("Respuesta"),
                 _idle(),
             ]
         ]
@@ -447,28 +556,20 @@ async def test_progress_uses_reasoning_then_text_but_final_is_text_only() -> Non
         on_progress=progress,
     )
 
-    assert seen[0] == "pensando"
-    assert seen[-1] == "Respuesta"
+    assert seen == ["Respuesta"]
+    assert all("pensando" not in text for text in seen)
     assert result.stdout == "Respuesta"
-    assert "pensando" not in result.stdout
 
 
-async def test_late_reasoning_metadata_reclassifies_an_early_delta() -> None:
-    """#8: a reasoning delta that beats its metadata must leave the text.
-
-    When ``message.part.delta`` arrives before ``message.part.updated``, the
-    part type is unknown and the delta is buffered as visible text. The late
-    metadata must MOVE it to the reasoning bucket so it never reaches stdout.
-    """
+async def test_reasoning_clock_before_text_never_enters_turn() -> None:
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _reasoning_delta("pensando paso a paso", part_id="p_r"),
-                _part("p_r", "reasoning", "pensando paso a paso", message_id="msg_a"),
-                _part("p_t", "text", ""),
-                _delta("Listo", part_id="p_t"),
-                _part("p_t", "text", "Listo", message_id="msg_a"),
+                _reasoning_delta("pensando paso a paso"),
+                _reasoning_ended("pensando paso a paso"),
+                _started(),
+                _delta("Listo"),
+                _ended("Listo"),
                 _idle(),
             ]
         ]
@@ -480,16 +581,15 @@ async def test_late_reasoning_metadata_reclassifies_an_early_delta() -> None:
     assert "pensando" not in result.stdout
 
 
-async def test_late_reasoning_metadata_without_full_text_still_moves_the_delta() -> None:
-    """The metadata may arrive with an empty ``text``; the delta still moves."""
+async def test_reasoning_between_text_deltas_never_alters_text() -> None:
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _reasoning_delta("cadena de pensamiento", part_id="p_r"),
-                _part("p_r", "reasoning", "", message_id="msg_a"),
-                _delta("Respuesta", part_id="p_t"),
-                _part("p_t", "text", "Respuesta", message_id="msg_a"),
+                _started(),
+                _delta("Res"),
+                _reasoning_delta("cadena de pensamiento"),
+                _delta("puesta"),
+                _reasoning_ended("cadena de pensamiento"),
                 _idle(),
             ]
         ]
@@ -502,23 +602,16 @@ async def test_late_reasoning_metadata_without_full_text_still_moves_the_delta()
 
 
 async def test_final_text_is_disjoint_from_reasoning_in_a_mixed_sequence() -> None:
-    """#8 dedicated proof: the final delivered text contains ZERO reasoning.
-
-    The sequence mixes a prompt part, a reasoning part whose delta arrives
-    FIRST, and the assistant answer whose delta also arrives first. Only the
-    answer may survive.
-    """
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_u", "user"),
-                _part("p_u", "text", "haz un commit", message_id="msg_u"),
-                _delta("haz un commit", part_id="p_u"),
-                _message_updated("msg_a", "assistant"),
-                _reasoning_delta("CHAIN-OF-THOUGHT", part_id="p_r"),
-                _part("p_r", "reasoning", "CHAIN-OF-THOUGHT", message_id="msg_a"),
-                _delta("FINAL-ANSWER", part_id="p_t"),
-                _part("p_t", "text", "FINAL-ANSWER", message_id="msg_a"),
+                v2_tool_event("session.tool.called", session_id=SID),
+                _reasoning_delta("CHAIN-OF-THOUGHT"),
+                _reasoning_ended("CHAIN-OF-THOUGHT"),
+                v2_server_event("session.step.started", {}, session_id=SID),
+                _started(),
+                _delta("FINAL-ANSWER"),
+                _ended("FINAL-ANSWER"),
                 _idle(),
             ]
         ]
@@ -528,21 +621,30 @@ async def test_final_text_is_disjoint_from_reasoning_in_a_mixed_sequence() -> No
 
     assert result.stdout == "FINAL-ANSWER"
     assert "CHAIN-OF-THOUGHT" not in result.stdout
-    assert "haz un commit" not in result.stdout
 
 
-async def test_user_delta_before_the_role_is_dropped() -> None:
-    """#8: the user's prompt text can also arrive before ``role=user``."""
+async def test_other_session_and_malformed_text_events_are_ignored() -> None:
     client = FakeClient(
         streams=[
             [
-                _delta("haz un commit", part_id="p_u"),
-                _part("p_u", "text", "haz un commit", message_id="msg_u"),
-                _message_updated("msg_u", "user"),
-                _part("p_t", "text", ""),
-                _delta("Listo", part_id="p_t"),
-                _part("p_t", "text", "Listo", message_id="msg_a"),
-                _message_updated("msg_a", "assistant"),
+                _delta("OTRA-SESION", session_id=OTHER_SID),
+                v2_server_event(
+                    "session.text.delta",
+                    {"assistantMessageID": "", "ordinal": 0, "delta": "sin-mensaje"},
+                    session_id=SID,
+                ),
+                v2_server_event(
+                    "session.text.delta",
+                    {"assistantMessageID": "m1", "ordinal": True, "delta": "ordinal-bool"},
+                    session_id=SID,
+                ),
+                v2_server_event(
+                    "session.text.delta",
+                    {"assistantMessageID": "m1", "ordinal": 0, "delta": ""},
+                    session_id=SID,
+                ),
+                _started(),
+                _delta("Listo"),
                 _idle(),
             ]
         ]
@@ -551,57 +653,68 @@ async def test_user_delta_before_the_role_is_dropped() -> None:
     result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
 
     assert result.stdout == "Listo"
-    assert "haz un commit" not in result.stdout
+    assert "OTRA-SESION" not in result.stdout
 
 
-def test_reclassification_keeps_the_two_buckets_disjoint() -> None:
-    """Vice versa: the reasoning bucket never contains the visible answer."""
+def test_turn_state_blocks_ended_and_recovery_are_disjoint() -> None:
     turn = _TurnState()
-    turn.append_text("p_r", "CHAIN-OF-THOUGHT")
-    turn.reclassify_as_reasoning("p_r")
-    turn.set_text("p_t", "FINAL-ANSWER")
+    assert turn.append_text(("m1", 0), "A")
+    assert turn.append_text(("m2", 0), "B")
+    assert turn.text == "AB"
+    assert turn.end_block(("m1", 0), "AA")
+    assert not turn.end_block(("m1", 0), "ZZ")
+    assert not turn.append_text(("m1", 0), "late")
+    assert turn.text == "AAB"
+    assert turn.needs_recovery()
+    assert turn.recover("Recovered")
+    assert turn.text == "Recovered"
+    assert not turn.needs_recovery()
+    assert not turn.recover("Other")
 
-    assert turn.text == "FINAL-ANSWER"
-    assert turn.reasoning == "CHAIN-OF-THOUGHT"
-    assert "FINAL-ANSWER" not in turn.reasoning
 
-
-async def test_session_status_idle_terminates_without_session_idle() -> None:
-    client = FakeClient(streams=[[_delta("Hola"), _status("idle")]])
+async def test_execution_succeeded_terminates_and_ignores_late_events() -> None:
+    client = FakeClient(streams=[[_delta("Hola"), _succeeded(), _delta("tarde"), _idle()]])
 
     result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
 
     assert result.stdout == "Hola"
 
 
-async def test_completed_assistant_message_terminates_without_session_idle() -> None:
-    """Missing ``session.idle`` must not hang: a final completed message ends it."""
+async def test_idle_reconciles_active_map_and_ignores_busy_then_succeeds() -> None:
     client = FakeClient(
-        streams=[
-            [
-                _message_updated("msg_a", "assistant"),
-                _delta("Hola", part_id="p1"),
-                _part("p1", "text", "Hola", message_id="msg_a"),
-                _message_updated("msg_a", "assistant", completed=True, finish="stop"),
-            ]
-        ]
+        streams=[[_delta("Hola"), _idle(), _delta(" mundo"), _succeeded()]],
+        status="busy",
     )
 
     result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
 
+    assert result.stdout == "Hola mundo"
+    assert client.status_calls
+    assert client.status_calls[0] == SID
+
+
+async def test_idle_with_idle_active_status_terminates() -> None:
+    client = FakeClient(streams=[[_delta("Hola"), _idle()]], status="idle")
+
+    result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
+
     assert result.stdout == "Hola"
+    assert client.status_calls
+    assert client.status_calls[0] == SID
 
 
-async def test_tool_calls_finish_is_not_terminal() -> None:
+async def test_non_visible_families_and_execution_started_are_not_terminal() -> None:
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _delta("Paso 1", part_id="p1"),
-                _message_updated("msg_a", "assistant", completed=True, finish="tool-calls"),
-                _delta(" y 2", part_id="p2"),
-                _part("p2", "text", " y 2", message_id="msg_a"),
-                _idle(),
+                v2_execution("session.execution.started", session_id=SID),
+                v2_tool_event("session.tool.called", session_id=SID),
+                v2_tool_event("session.tool.succeeded", session_id=SID),
+                v2_server_event("session.step.started", {}, session_id=SID),
+                _delta("Paso 1", message_id="p1", ordinal=0),
+                v2_server_event("session.step.ended", {}, session_id=SID),
+                _delta(" y 2", message_id="p2", ordinal=0),
+                _succeeded(),
             ]
         ]
     )
@@ -611,21 +724,38 @@ async def test_tool_calls_finish_is_not_terminal() -> None:
     assert result.stdout == "Paso 1 y 2"
 
 
-async def test_session_error_raises_a_typed_error() -> None:
-    client = FakeClient(
-        streams=[
-            [
-                _message_updated("msg_a", "assistant"),
-                _event(
-                    "session.error",
-                    {"sessionID": SID, "error": {"message": "proveedor caído"}},
-                ),
-            ]
-        ]
-    )
+async def test_execution_failed_raises_a_typed_error_with_message() -> None:
+    client = FakeClient(streams=[[_failed("proveedor caído")]])
 
     with pytest.raises(OpenCodeStreamError, match="proveedor caído"):
         await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
+
+    quota = FakeClient(streams=[[_failed("quota exceeded", error_type="QuotaExceeded")]])
+    with pytest.raises(OpenCodeStreamError, match="quota exceeded"):
+        await _backend(quota).execute(prompt="x", model="openai/gpt", session_id=None)
+
+    typed = FakeClient(
+        streams=[
+            [
+                v2_server_event(
+                    "session.execution.failed",
+                    {"error": {"type": "ProviderDown"}},
+                    session_id=SID,
+                )
+            ]
+        ]
+    )
+    with pytest.raises(OpenCodeStreamError, match="ProviderDown"):
+        await _backend(typed).execute(prompt="x", model="openai/gpt", session_id=None)
+
+
+async def test_execution_interrupted_returns_cancelled_without_interrupt() -> None:
+    client = FakeClient(streams=[[_delta("parcial"), _interrupted()]])
+
+    result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
+
+    assert result.cancelled is True
+    assert client.aborted == []
 
 
 # ── Fallback ──────────────────────────────────────────────────────────────
@@ -775,6 +905,7 @@ async def test_permission_without_handler_fails_closed(caplog: pytest.LogCapture
 
     assert result.stdout == ""
     assert client.replies == [("per_1", "reject", PHASE3_REJECT_MESSAGE)]
+    assert client.reply_sessions == [SID]
     assert any(
         getattr(record, "event", "") == "permission_fail_closed" for record in caplog.records
     )
@@ -787,7 +918,8 @@ async def test_permission_handler_receives_request_and_replies() -> None:
         requests.append(request)
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), _idle()]])
+    client = FakeClient(streams=[[_permission()]])
+    client.streams[0].extend([client.reply_event, _succeeded()])
 
     result = await _backend(client, permission_handler=handler).execute(
         prompt="x",
@@ -798,7 +930,9 @@ async def test_permission_handler_receives_request_and_replies() -> None:
     assert len(requests) == 1
     assert requests[0].permission == "bash"
     assert requests[0].patterns == ("git commit *",)
+    assert requests[0].message == "¿Permitir?"
     assert client.replies == [("per_1", "once", None)]
+    assert client.reply_sessions == [SID]
     assert result.permission_reply_not_accepted is False
 
 
@@ -816,10 +950,9 @@ async def test_connect_failure_retries_the_permission_reply_once_then_succeeds()
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
-    gate = asyncio.Event()
     client = _FailingReplyClient(
         [OpenCodeUnavailableError("sin conexión", retryable=True)],
-        streams=[[_permission(), gate, _idle()]],
+        streams=[[_permission(), _Hang(), _succeeded()]],
     )
     backend = _backend(
         client,
@@ -830,12 +963,15 @@ async def test_connect_failure_retries_the_permission_reply_once_then_succeeds()
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
     try:
         await _wait_for_replies(client, lambda: client.replies == [("per_1", "once", None)])
-        gate.set()
+        client.release()
         result = await asyncio.wait_for(task, timeout=1.0)
     finally:
         await _cancel_task(backend, task)
 
-    assert client.reply_calls == ["per_1", "per_1"]
+    assert client.reply_calls == [
+        ("per_1", "once", None),
+        ("per_1", "once", None),
+    ]
     assert client.replies == [("per_1", "once", None)]
     assert result.permission_reply_not_accepted is False
 
@@ -848,13 +984,12 @@ async def test_connect_failure_twice_reports_the_explicit_not_accepted_state(
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
-    gate = asyncio.Event()
     client = _FailingReplyClient(
         [
             OpenCodeUnavailableError("sin conexión", retryable=True),
             OpenCodeUnavailableError("sigue sin conexión", retryable=True),
         ],
-        streams=[[_permission(), gate, _idle()]],
+        streams=[[_permission(), _Hang(), _succeeded()]],
     )
     backend = _backend(
         client,
@@ -866,12 +1001,12 @@ async def test_connect_failure_twice_reports_the_explicit_not_accepted_state(
     try:
         with caplog.at_level(logging.ERROR):
             await _wait_for_replies(client, lambda: len(client.reply_calls) == 2)
-            gate.set()
+            client.release()
             result = await asyncio.wait_for(task, timeout=1.0)
     finally:
         await _cancel_task(backend, task)
 
-    assert client.reply_calls == ["per_1", "per_1"]
+    assert len(client.reply_calls) == 2
     assert client.replies == []
     assert result.permission_reply_not_accepted is True
     not_accepted = [
@@ -889,10 +1024,9 @@ async def test_read_timeout_is_never_retried_and_reports_not_accepted() -> None:
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
-    gate = asyncio.Event()
     client = _FailingReplyClient(
         [OpenCodeUnavailableError("read timeout", retryable=False)],
-        streams=[[_permission(), gate, _idle()]],
+        streams=[[_permission(), _Hang(), _succeeded()]],
     )
     backend = _backend(
         client,
@@ -903,23 +1037,18 @@ async def test_read_timeout_is_never_retried_and_reports_not_accepted() -> None:
     task = asyncio.create_task(backend.execute(prompt="x", model="openai/gpt", session_id=None))
     try:
         await _wait_for_replies(client, lambda: len(client.reply_calls) == 1)
-        gate.set()
+        client.release()
         result = await asyncio.wait_for(task, timeout=1.0)
     finally:
         await _cancel_task(backend, task)
 
-    assert client.reply_calls == ["per_1"]
+    assert len(client.reply_calls) == 1
     assert client.replies == []
     assert result.permission_reply_not_accepted is True
 
 
 async def test_permission_pauses_the_prompt_deadline() -> None:
-    """A human wait must not consume ``OPENCODE_TIMEOUT`` (#2).
-
-    While the handler waits, the fake clock advances past the prompt timeout
-    (0.15s); the deadline is suspended while the permission is pending and is
-    restarted (fresh 0.15s) once the human answers.
-    """
+    """A human wait must not consume ``OPENCODE_TIMEOUT`` (#2)."""
     clock = _FakeClock()
     asked = asyncio.Event()
     answer = asyncio.Event()
@@ -930,7 +1059,7 @@ async def test_permission_pauses_the_prompt_deadline() -> None:
         await answer.wait()
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    client = FakeClient(streams=[[_permission(), stream_gate, _succeeded()]])
     backend = _backend(
         client,
         permission_handler=handler,
@@ -972,7 +1101,7 @@ async def test_zero_permission_timeout_never_auto_rejects() -> None:
         await answer.wait()
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    client = FakeClient(streams=[[_permission(), stream_gate, _succeeded()]])
     backend = _backend(
         client,
         permission_handler=handler,
@@ -1025,7 +1154,7 @@ async def test_permission_timeout_expiry_rejects_and_notifies_presenters() -> No
         timeout=0.1,
         sleep=expire_immediately,
     )
-    client = FakeClient(streams=[[_permission(), stream_gate, _idle()]])
+    client = FakeClient(streams=[[_permission(), stream_gate, _succeeded()]])
     backend = _backend(
         client,
         permission_handler=router.request_permission,
@@ -1118,7 +1247,7 @@ async def test_terminal_event_with_one_pending_permission_ends_the_turn() -> Non
     """N4: a terminal event must end the turn, not wait for an answer forever."""
     presenter = _RecordingPresenter()
     router = PermissionRouter(presenters=[presenter], timeout=0)
-    client = FakeClient(streams=[[_permission("per_1"), _Hang(), _idle()]])
+    client = FakeClient(streams=[[_permission("per_1"), _Hang(), _succeeded()]])
     backend = _backend(
         client,
         permission_handler=router.request_permission,
@@ -1164,7 +1293,7 @@ async def test_terminal_event_with_four_pending_permissions_ends_the_turn() -> N
             [
                 *(_permission(request_id) for request_id in request_ids),
                 _Hang(),
-                _idle(),
+                _succeeded(),
             ]
         ]
     )
@@ -1204,14 +1333,7 @@ async def test_terminal_event_with_four_pending_permissions_ends_the_turn() -> N
 
 
 async def test_four_concurrent_permissions_are_all_resolved() -> None:
-    """The real scenario: four dialogs open at once, answered out of order.
-
-    Drives the backend's real dispatch through the real ``PermissionRouter``
-    with fake presenters. The answers arrive mixed — one alone, then two in the
-    same tick, then the last — so it also exercises the multi-settle branch.
-    Every request gets its own reply, the router ends empty, and the turn
-    completes without an abort or a hang.
-    """
+    """The real scenario: four dialogs open at once, answered out of order."""
     presenter = _RecordingPresenter()
     router = PermissionRouter(presenters=[presenter], timeout=0)
     request_ids = ["per_1", "per_2", "per_3", "per_4"]
@@ -1220,7 +1342,7 @@ async def test_four_concurrent_permissions_are_all_resolved() -> None:
             [
                 *(_permission(request_id) for request_id in request_ids),
                 _Hang(),
-                _idle(),
+                _succeeded(),
             ]
         ]
     )
@@ -1286,12 +1408,7 @@ async def test_four_concurrent_permissions_are_all_resolved() -> None:
 
 
 async def test_same_tick_sse_item_is_returned_instead_of_lost() -> None:
-    """N3: an SSE item that lands the same tick a permission settles survives.
-
-    ``_wait_with_permission`` cancels the ``queue.get`` getter; if the item
-    already arrived, the getter completed before cancellation and its result
-    must be returned instead of ``_PERMISSION_SETTLED``.
-    """
+    """N3: an SSE item that lands the same tick a permission settles survives."""
     backend = _backend(FakeClient())
     queue: asyncio.Queue[object] = asyncio.Queue()
     item = _idle()
@@ -1307,12 +1424,7 @@ async def test_same_tick_sse_item_is_returned_instead_of_lost() -> None:
 
 
 async def test_backend_cancel_notifies_the_router_presenters() -> None:
-    """End-to-end: backend ``_finish_permissions(cancelled=True)`` → UI notice.
-
-    The original bug was the backend cancelling the handler task and nobody
-    telling the presenters. This drives the real chain (backend -> router ->
-    ``_resolve_all``) with only a fake client, no live server.
-    """
+    """End-to-end: backend ``_finish_permissions(cancelled=True)`` → UI notice."""
     presenter = _RecordingPresenter()
     router = PermissionRouter(presenters=[presenter], timeout=0)
     client = FakeClient(streams=[[_permission(), _Hang()]])
@@ -1440,13 +1552,12 @@ async def test_reconnect_backoff_reconciles_pending_permissions() -> None:
         call_id=None,
     )
     client = FakeClient(
-        streams=[
-            OpenCodeUnavailableError("stream dropped"),
-            [_delta("recuperado"), _idle()],
-        ],
+        streams=[OpenCodeUnavailableError("stream dropped")],
         permissions=[pending],
     )
-
+    # Wait for the handler's reply before the terminal so the assertion is
+    # deterministic (the reply sets ``reply_event``).
+    client.streams.append([_delta("recuperado"), client.reply_event, _succeeded()])
     reconnect_delays = 0
 
     async def backoff_sleep(seconds: float) -> None:
@@ -1468,6 +1579,8 @@ async def test_reconnect_backoff_reconciles_pending_permissions() -> None:
     assert result.stdout == "recuperado"
     assert client.stream_count == 2
     assert client.permission_list_calls >= 1
+    assert client.permission_list_sessions
+    assert all(session == SID for session in client.permission_list_sessions)
     assert [request.id for request in requests] == ["per_reconciled"]
     assert client.replies == [("per_reconciled", "once", None)]
 
@@ -1497,7 +1610,8 @@ async def test_fallback_and_permission_reply_use_the_same_workdir() -> None:
     async def handler(request: PermissionRequest) -> PermissionDecision:
         return PermissionDecision(reply="once")
 
-    client = FakeClient(streams=[[_permission(), _idle()]], messages=[])
+    client = FakeClient(streams=[[_permission()]], messages=[])
+    client.streams[0].extend([client.reply_event, _succeeded()])
 
     result = await _backend(client, permission_handler=handler).execute(
         prompt="x",
@@ -1567,7 +1681,15 @@ async def test_sse_connect_timeout_raises_instead_of_hanging() -> None:
 
 
 class _HangingCreateClient(FakeClient):
-    async def create_session(self, title: str, *, directory: str | None = None) -> str:
+    async def create_session(
+        self,
+        title: str,
+        *,
+        directory: str | None = None,
+        agent: str | None = None,
+        model: str | None = None,
+        session_id: str | None = None,
+    ) -> str:
         await asyncio.Event().wait()
         return SID  # pragma: no cover
 
@@ -1633,7 +1755,7 @@ async def test_no_event_after_prompt_raises_stream_error() -> None:
     assert client.directories["prompt"] == [WORKDIR]
 
 
-# ── F4: on_delta streams confirmed visible text only ──────────────────────
+# ── F4: on_delta streams visible text only ────────────────────────────────
 
 
 def _collect_deltas() -> tuple[list[str], Any]:
@@ -1651,10 +1773,9 @@ async def test_on_delta_streams_confirmed_text_without_tail_truncation() -> None
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _part("p_t", "text", "", message_id="msg_a"),
-                _delta(large, part_id="p_t"),
-                _delta("tail", part_id="p_t"),
+                _started(),
+                _delta(large),
+                _delta("tail"),
                 _idle(),
             ]
         ]
@@ -1674,13 +1795,11 @@ async def test_on_delta_never_emits_reasoning_text() -> None:
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _part("p_r", "reasoning", ""),
-                _reasoning_delta("SECRET-THOUGHT", part_id="p_r"),
-                _part("p_r", "reasoning", "SECRET-THOUGHT", message_id="msg_a"),
-                _part("p_t", "text", "", message_id="msg_a"),
-                _delta("VISIBLE", part_id="p_t"),
-                _part("p_t", "text", "VISIBLE", message_id="msg_a"),
+                _reasoning_delta("SECRET-THOUGHT"),
+                _reasoning_ended("SECRET-THOUGHT"),
+                _started(),
+                _delta("VISIBLE"),
+                _ended("VISIBLE"),
                 _idle(),
             ]
         ]
@@ -1695,17 +1814,18 @@ async def test_on_delta_never_emits_reasoning_text() -> None:
     assert result.stdout == "VISIBLE"
 
 
-async def test_late_reasoning_metadata_discards_pending_deltas() -> None:
+async def test_reasoning_tool_and_step_events_emit_no_deltas() -> None:
     seen, on_delta = _collect_deltas()
     client = FakeClient(
         streams=[
             [
-                _message_updated("msg_a", "assistant"),
-                _reasoning_delta("CHAIN-OF-THOUGHT", part_id="p_r"),
-                _part("p_r", "reasoning", "", message_id="msg_a"),
-                _part("p_t", "text", "", message_id="msg_a"),
-                _delta("ANSWER", part_id="p_t"),
-                _part("p_t", "text", "ANSWER", message_id="msg_a"),
+                _reasoning_delta("CHAIN-OF-THOUGHT"),
+                _reasoning_ended("CHAIN-OF-THOUGHT"),
+                v2_tool_event("session.tool.called", session_id=SID),
+                v2_server_event("session.step.started", {}, session_id=SID),
+                _started(),
+                _delta("ANSWER"),
+                _ended("ANSWER"),
                 _idle(),
             ]
         ]
@@ -1720,20 +1840,14 @@ async def test_late_reasoning_metadata_discards_pending_deltas() -> None:
     assert result.stdout == "ANSWER"
 
 
-async def test_user_prompt_delta_is_never_streamed_even_before_role() -> None:
+async def test_other_session_delta_is_never_streamed() -> None:
     seen, on_delta = _collect_deltas()
     client = FakeClient(
         streams=[
             [
-                _delta("PROMPT", part_id="p_u"),
-                _part("p_u", "text", "PROMPT", message_id="msg_u"),
-                _message_updated("msg_u", "user"),
-                _part("p_u2", "text", "PROMPT2", message_id="msg_u"),
-                _delta("PROMPT2", part_id="p_u2"),
-                _message_updated("msg_a", "assistant"),
-                _part("p_t", "text", "", message_id="msg_a"),
-                _delta("ANSWER", part_id="p_t"),
-                _part("p_t", "text", "ANSWER", message_id="msg_a"),
+                _delta("OTHER", session_id=OTHER_SID),
+                _started(),
+                _delta("ANSWER"),
                 _idle(),
             ]
         ]
@@ -1744,22 +1858,13 @@ async def test_user_prompt_delta_is_never_streamed_even_before_role() -> None:
     )
 
     assert seen == ["ANSWER"]
-    assert "PROMPT" not in "".join(seen)
+    assert "OTHER" not in "".join(seen)
     assert result.stdout == "ANSWER"
 
 
-async def test_pending_deltas_flush_in_order_once_part_confirmed_text() -> None:
+async def test_deltas_emit_immediately_in_arrival_order() -> None:
     seen, on_delta = _collect_deltas()
-    client = FakeClient(
-        streams=[
-            [
-                _delta("uno ", part_id="p_t"),
-                _delta("dos", part_id="p_t"),
-                _part("p_t", "text", ""),
-                _idle(),
-            ]
-        ]
-    )
+    client = FakeClient(streams=[[_delta("uno "), _delta("dos"), _idle()]])
 
     result = await _backend(client).execute(
         prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
@@ -1769,14 +1874,26 @@ async def test_pending_deltas_flush_in_order_once_part_confirmed_text() -> None:
     assert result.stdout == "uno dos"
 
 
-async def test_pending_flush_waits_for_assistant_role_when_message_is_known() -> None:
+async def test_text_events_without_message_id_or_ordinal_are_ignored() -> None:
     seen, on_delta = _collect_deltas()
     client = FakeClient(
         streams=[
             [
-                _delta("Hola", part_id="p_t"),
-                _part("p_t", "text", "Hola", message_id="msg_a"),
-                _message_updated("msg_a", "assistant"),
+                v2_server_event(
+                    "session.text.delta",
+                    {"assistantMessageID": "m1", "delta": "x"},
+                    session_id=SID,
+                ),
+                v2_server_event(
+                    "session.text.delta",
+                    {"ordinal": 0, "delta": "y"},
+                    session_id=SID,
+                ),
+                v2_server_event(
+                    "session.text.ended",
+                    {"assistantMessageID": "m1", "text": "z"},
+                    session_id=SID,
+                ),
                 _idle(),
             ]
         ]
@@ -1786,20 +1903,20 @@ async def test_pending_flush_waits_for_assistant_role_when_message_is_known() ->
         prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
     )
 
-    assert seen == ["Hola"]
-    assert result.stdout == "Hola"
+    assert seen == []
+    assert result.stdout == ""
 
 
-async def test_pending_delta_buffer_is_bounded_but_final_text_is_intact() -> None:
+async def test_text_ended_authoritative_suppresses_late_and_duplicate_events() -> None:
     seen, on_delta = _collect_deltas()
-    big_a = "a" * 10000
-    big_b = "b" * 10000
     client = FakeClient(
         streams=[
             [
-                _delta(big_a, part_id="p_t"),
-                _delta(big_b, part_id="p_t"),
-                _part("p_t", "text", ""),
+                _started(),
+                _delta("Hel"),
+                _ended("Hello world"),
+                _delta("!!"),
+                _ended("OTRO"),
                 _idle(),
             ]
         ]
@@ -1809,20 +1926,18 @@ async def test_pending_delta_buffer_is_bounded_but_final_text_is_intact() -> Non
         prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
     )
 
-    streamed = "".join(seen)
-    assert len(streamed) == PENDING_DELTA_MAX_CHARS
-    assert streamed == (big_a + big_b)[:PENDING_DELTA_MAX_CHARS]
-    assert result.stdout == big_a + big_b
+    assert seen == ["Hel"]
+    assert result.stdout == "Hello world"
 
 
-async def test_authoritative_part_updated_does_not_emit_an_extra_delta() -> None:
+async def test_authoritative_text_ended_does_not_emit_an_extra_delta() -> None:
     seen, on_delta = _collect_deltas()
     client = FakeClient(
         streams=[
             [
-                _part("p_t", "text", ""),
-                _delta("Hel", part_id="p_t"),
-                _part("p_t", "text", "Hello world"),
+                _started(),
+                _delta("Hel"),
+                _ended("Hello world"),
                 _idle(),
             ]
         ]
@@ -1842,7 +1957,7 @@ async def test_without_on_delta_text_and_progress_are_unchanged() -> None:
     async def progress(text: str) -> None:
         seen_progress.append(text)
 
-    client = FakeClient(streams=[[_part("p_t", "text", ""), _delta("Hola"), _idle()]])
+    client = FakeClient(streams=[[_started(), _delta("Hola"), _idle()]])
 
     result = await _backend(client).execute(
         prompt="x", model="openai/gpt", session_id=None, on_progress=progress

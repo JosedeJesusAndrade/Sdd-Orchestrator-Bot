@@ -469,3 +469,188 @@ V2_SSE_SERVER_CONNECTED_FRAME = v2_sse_frame(
     v2_event("server.connected", {"stream": "evt_stream"}, event_id="evt_conn")
 )
 V2_SSE_HEARTBEAT_FRAME = ": heartbeat\n\n"
+
+# Normalized v2 events (shape yielded by the client): {"id","type","session_id","data"}
+V2_ASSISTANT_MESSAGE_ID = "msg_a1"
+
+
+def v2_server_event(
+    event_type: str,
+    data: dict[str, Any],
+    *,
+    event_id: str = "",
+    session_id: str | None = V2_SESSION_ID,
+) -> dict[str, Any]:
+    """Build one normalized event as the backend consumes it."""
+    payload = dict(data)
+    if session_id is not None:
+        payload.setdefault("sessionID", session_id)
+    raw_session = payload.get("sessionID")
+    normalized_session = raw_session if isinstance(raw_session, str) and raw_session else None
+    return {
+        "id": event_id,
+        "type": event_type,
+        "session_id": normalized_session,
+        "data": payload,
+    }
+
+
+def v2_text_started(
+    *,
+    message_id: str = V2_ASSISTANT_MESSAGE_ID,
+    ordinal: int = 0,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.text.started",
+        {"assistantMessageID": message_id, "ordinal": ordinal},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_text_delta(
+    delta: str,
+    *,
+    message_id: str = V2_ASSISTANT_MESSAGE_ID,
+    ordinal: int = 0,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.text.delta",
+        {"assistantMessageID": message_id, "ordinal": ordinal, "delta": delta},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_text_ended(
+    text: str,
+    *,
+    message_id: str = V2_ASSISTANT_MESSAGE_ID,
+    ordinal: int = 0,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.text.ended",
+        {"assistantMessageID": message_id, "ordinal": ordinal, "text": text},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_reasoning_delta(
+    delta: str,
+    *,
+    message_id: str = V2_ASSISTANT_MESSAGE_ID,
+    ordinal: int = 0,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.reasoning.delta",
+        {"assistantMessageID": message_id, "ordinal": ordinal, "delta": delta},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_reasoning_ended(
+    text: str,
+    *,
+    message_id: str = V2_ASSISTANT_MESSAGE_ID,
+    ordinal: int = 0,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.reasoning.ended",
+        {"assistantMessageID": message_id, "ordinal": ordinal, "text": text},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_tool_event(
+    event_type: str = "session.tool.called",
+    *,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        event_type,
+        {"tool": "bash", "state": {"output": "ruido interno"}},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_execution(
+    event_type: str = "session.execution.succeeded",
+    *,
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(event_type, {}, event_id=event_id, session_id=session_id)
+
+
+def v2_execution_failed(
+    message: str,
+    *,
+    error_type: str = "QuotaExceeded",
+    session_id: str = V2_SESSION_ID,
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "session.execution.failed",
+        {"error": {"type": error_type, "message": message}},
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_idle(*, session_id: str = V2_SESSION_ID, event_id: str = "") -> dict[str, Any]:
+    return v2_server_event("session.idle", {}, event_id=event_id, session_id=session_id)
+
+
+def v2_permission_asked(
+    request_id: str = "per_1",
+    *,
+    session_id: str | None = V2_SESSION_ID,
+    message: str | None = "¿Permitir?",
+    event_id: str = "",
+) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": request_id,
+        "action": "bash",
+        "resources": ["git commit *"],
+        "save": ["git commit *"],
+        "metadata": {"command": "git commit -m x"},
+        "source": {"type": "tool", "messageID": "msg_1", "id": "call_1"},
+    }
+    if message is not None:
+        data["message"] = message
+    return v2_server_event(
+        "permission.asked",
+        data,
+        event_id=event_id,
+        session_id=session_id,
+    )
+
+
+def v2_permission_replied(
+    request_id: str = "per_1",
+    *,
+    session_id: str = V2_SESSION_ID,
+    reply: str = "once",
+    event_id: str = "",
+) -> dict[str, Any]:
+    return v2_server_event(
+        "permission.replied",
+        {"requestID": request_id, "reply": reply},
+        event_id=event_id,
+        session_id=session_id,
+    )
