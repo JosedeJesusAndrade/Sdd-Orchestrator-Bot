@@ -5,15 +5,15 @@ agent run, grouped by provider, and which one is active?* It never raises and
 never merges sources: the first source that yields a non-empty list wins.
 
 Sources, in order (MD-02):
-  1. :class:`HttpProvidersSource` — ``GET /config/providers`` (fast, complete,
-     provider- and model-filtered). Only providers the agent can actually
-     execute are kept (env-derived API-key entries and credential-less ghosts
-     are dropped); within them, models need ``status == "active"`` AND
-     ``capabilities.output.text``.
-  2. :class:`CliModelsSource` — ``opencode models --verbose`` off the event
-     loop via ``asyncio.to_thread``. The strict filter is best-effort here: it
-     is applied only when the metadata parses (Flag #7 — the CLI has no
-     per-provider ``status`` guarantee).
+  1. :class:`HttpProvidersSource` — v2 ``GET /api/provider`` +
+     ``GET /api/model?types=chat`` (fast, complete, provider- and
+     model-filtered). Strict filter via :func:`select_models`: provider
+     ``activation != "disabled"``, model ``enabled is True``,
+     ``status == "active"``, ``type == "chat"`` and ``capabilities.output``
+     (list) containing ``"text"``. Server order is preserved (no client sort);
+     beta/alpha/deprecated models are intentionally excluded.
+  2. :class:`CliModelsSource` — ``opencode models`` (plain ``provider/model``
+     lines, no ``--verbose``) off the event loop via ``asyncio.to_thread``.
   3. :class:`AliasModelsSource` — the canonical ids of ``MODEL_ALIASES``. Alias
      keys are never exposed as options (MD-03).
   4. Empty snapshot.
@@ -30,15 +30,15 @@ This module is core: it is frontend-free and imports nothing from
 from __future__ import annotations
 
 import asyncio
-import json
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core_config import DEFAULT_MODEL, MODEL_ALIASES, OPENCODE_CMD, resolve_model
+from services.opencode_v2.models import select_models
 from utils.logging import get_module_logger, log_exception
 
 if TYPE_CHECKING:
@@ -95,11 +95,12 @@ class ModelCatalogSnapshot:
 
 
 class ProvidersClient(Protocol):
-    """The transport the HTTP source needs: the raw provider catalog payload.
+    """The transport the HTTP source needs: the combined v2 catalog payload.
 
-    ``OpenCodeServerClient`` conforms structurally, so :class:`HttpProvidersSource`
-    never couples to the concrete HTTP client. The selector's public contract
-    lives in ``flet_app/data/model_selector`` (``list``), not here.
+    ``OpenCodeServerClient`` conforms structurally (``{"providers": [...],
+    "models": [...]}``), so :class:`HttpProvidersSource` never couples to the
+    concrete HTTP client. The selector's public contract lives in
+    ``flet_app/data/model_selector`` (``list``), not here.
     """
 
     async def list_providers(self) -> dict[str, Any]: ...
@@ -123,7 +124,7 @@ class ModelPreferenceStore(Protocol):
 
 
 class HttpProvidersSource:
-    """Primary source: ``GET /config/providers`` (strict filter)."""
+    """Primary source: v2 ``/api/provider`` + ``/api/model`` (strict filter)."""
 
     name = SOURCE_HTTP
 
@@ -136,7 +137,7 @@ class HttpProvidersSource:
 
 
 class CliModelsSource:
-    """Fallback: ``opencode models --verbose`` run off the event loop."""
+    """Fallback: ``opencode models`` plain lines run off the event loop."""
 
     name = SOURCE_CLI
 
@@ -146,11 +147,11 @@ class CliModelsSource:
 
     async def fetch(self) -> list[ModelOption]:
         stdout = await asyncio.to_thread(self._run)
-        return _options_from_cli(stdout)
+        return _options_from_cli_lines(stdout)
 
     def _run(self) -> str:
         result = subprocess.run(
-            [self._command, "models", "--verbose"],
+            [self._command, "models"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -326,148 +327,13 @@ class OpenCodeModelCatalog:
 
 
 def _options_from_providers(payload: Mapping[str, Any]) -> list[ModelOption]:
-    providers = payload.get("providers")
-    if not isinstance(providers, list):
+    if not isinstance(payload, Mapping):
         return []
-
-    options: list[ModelOption] = []
-    seen: set[str] = set()
-    for provider in providers:
-        if not isinstance(provider, dict):
-            continue
-        provider_data = cast(dict[str, Any], provider)
-        if not _provider_agent_executable(provider_data):
-            continue
-        options.extend(_options_from_provider(provider_data, seen))
-    return options
-
-
-def _provider_agent_executable(provider: Mapping[str, Any]) -> bool:
-    """Whether the agent can actually route prompts to this provider.
-
-    ``/config/providers`` lists more than what the agent can execute: it adds
-    env-derived providers (``source == "env"``) merely because an API-key env
-    var exists — often a placeholder such as ``your_openai_key_here`` — and it
-    keeps configured providers with no usable credential. Showing those models
-    is a lie the selector must not tell.
-
-    A provider is excluded when it is env-derived, or when it declares an
-    explicitly empty ``options.apiKey`` and carries no ``key``. Absent
-    credential metadata is treated as executable (fail-open) so a minimal
-    catalog payload is never over-filtered.
-    """
-    if provider.get("source") == "env":
-        return False
-    key = provider.get("key")
-    has_key = isinstance(key, str) and bool(key)
-    options = provider.get("options")
-    if isinstance(options, dict):
-        api_key = options.get("apiKey")
-        if isinstance(api_key, str) and not api_key and not has_key:
-            return False
-    return True
-
-
-def _options_from_provider(provider: Mapping[str, Any], seen: set[str]) -> list[ModelOption]:
-    provider_id = _non_empty_str(provider.get("id"))
-    models = provider.get("models")
-    if provider_id is None or not isinstance(models, dict):
-        return []
-
-    display = _non_empty_str(provider.get("name")) or provider_id
-    options: list[ModelOption] = []
-    for model_key, model in models.items():
-        if not isinstance(model_key, str) or not model_key or not isinstance(model, dict):
-            continue
-        model_data = cast(dict[str, Any], model)
-        if not _http_model_selectable(model_data):
-            continue
-        model_id = _non_empty_str(model_data.get("id")) or model_key
-        model_provider = _non_empty_str(model_data.get("providerID")) or provider_id
-        full_id = f"{model_provider}/{model_id}"
-        if full_id in seen:
-            continue
-        seen.add(full_id)
-        label = _non_empty_str(model_data.get("name")) or model_id
-        options.append(ModelOption(id=full_id, provider=display, label=label))
-    return options
-
-
-def _http_model_selectable(model: Mapping[str, Any]) -> bool:
-    """Strict HTTP filter: active AND text output (MD-03)."""
-    if model.get("status") != "active":
-        return False
-    capabilities = model.get("capabilities")
-    if not isinstance(capabilities, dict):
-        return False
-    output = capabilities.get("output")
-    if not isinstance(output, dict):
-        return False
-    return output.get("text") is True
-
-
-def _options_from_cli(stdout: str) -> list[ModelOption]:
-    records = _decode_json_records(stdout)
-    if records:
-        return _options_from_cli_records(records)
-    return _options_from_cli_lines(stdout)
-
-
-def _decode_json_records(stdout: str) -> list[dict[str, Any]]:
-    """Pull every top-level JSON object out of ``--verbose`` output."""
-    decoder = json.JSONDecoder()
-    records: list[dict[str, Any]] = []
-    index = 0
-    length = len(stdout)
-    while index < length:
-        if stdout[index] != "{":
-            index += 1
-            continue
-        try:
-            raw, end = decoder.raw_decode(stdout, index)
-        except json.JSONDecodeError:
-            index += 1
-            continue
-        if isinstance(raw, dict):
-            records.append(cast(dict[str, Any], raw))
-        index = end
-    return records
-
-
-def _options_from_cli_records(records: Sequence[Mapping[str, Any]]) -> list[ModelOption]:
-    options: list[ModelOption] = []
-    seen: set[str] = set()
-    for record in records:
-        model_id = _non_empty_str(record.get("id"))
-        provider_id = _non_empty_str(record.get("providerID")) or _non_empty_str(
-            record.get("providerId")
-        )
-        if model_id is None or provider_id is None or not _cli_model_selectable(record):
-            continue
-        full_id = f"{provider_id}/{model_id}"
-        if full_id in seen:
-            continue
-        seen.add(full_id)
-        label = _non_empty_str(record.get("name")) or model_id
-        options.append(ModelOption(id=full_id, provider=provider_id, label=label))
-    return options
-
-
-def _cli_model_selectable(record: Mapping[str, Any]) -> bool:
-    """Best-effort filter: only exclude when metadata explicitly says no.
-
-    The CLI does not guarantee ``status``; when it is absent the model stays
-    selectable. ``capabilities.output.text is False`` is a definitive "no".
-    """
-    status = record.get("status")
-    if isinstance(status, str) and status != "active":
-        return False
-    capabilities = record.get("capabilities")
-    if isinstance(capabilities, dict):
-        output = capabilities.get("output")
-        if isinstance(output, dict) and output.get("text") is False:
-            return False
-    return True
+    records = select_models(payload.get("providers"), payload.get("models"))
+    return [
+        ModelOption(id=record.id, provider=record.provider, label=record.label)
+        for record in records
+    ]
 
 
 def _options_from_cli_lines(stdout: str) -> list[ModelOption]:
@@ -510,7 +376,3 @@ def _group(options: Sequence[ModelOption]) -> tuple[ModelGroup, ...]:
     return tuple(
         ModelGroup(provider=name, label=name, options=tuple(buckets[name])) for name in order
     )
-
-
-def _non_empty_str(value: object) -> str | None:
-    return value if isinstance(value, str) and value else None

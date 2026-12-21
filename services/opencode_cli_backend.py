@@ -10,118 +10,27 @@ Phase 2 logging: every subprocess execution emits structured events:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
-import re
 import subprocess
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 from services.ai_backend import AIBackendResult
+from services.opencode_v2.cli import extract_session_id, parse_run_output
 from utils.logging import get_module_logger, log_exception
 
 logger = get_module_logger(__name__)
 
-#: Fallback session id for the CLI rollback path. ``--format json`` drift makes
-#: the parser return no id; the CLI still prints/echoes the ``ses_...`` id in
-#: the raw output. Without this, a rollback loses session continuity for that
-#: prompt (every prompt would start cold).
-_SESSION_ID_RE = re.compile(r"\bses_[A-Za-z0-9]{8,}\b")
-
 
 def _extract_session_id(raw_stdout: str) -> str | None:
     """Best-effort ``ses_...`` id from arbitrary CLI output (drift fallback)."""
-    match = _SESSION_ID_RE.search(raw_stdout)
-    return match.group(0) if match else None
-
-
-def _part_error_message(part: dict[str, Any]) -> str | None:
-    """Best-effort extraction of an ``error`` event's human message."""
-    error = part.get("error")
-    if isinstance(error, str):
-        return error
-    if isinstance(error, dict):
-        data = error.get("data")
-        if isinstance(data, dict):
-            data_message = data.get("message")
-            if isinstance(data_message, str):
-                return data_message
-        error_message = error.get("message")
-        if isinstance(error_message, str):
-            return error_message
-    message = part.get("message")
-    return message if isinstance(message, str) else None
+    return extract_session_id(raw_stdout)
 
 
 def _parse_json_output(raw_stdout: str) -> tuple[str, str | None]:
-    """Extract assistant text + sessionID from ``opencode run --format json``.
-
-    The CLI emits NDJSON: one JSON event per line. Each event carries the
-    top-level ``sessionID``; assistant text lives in ``part.text`` of
-    ``type == "text"`` events. The default (non-JSON) format prints each text
-    part followed by a newline, so the reconstruction joins parts with ``\\n``
-    and keeps one trailing newline.
-
-    Robustness: if the output is not valid NDJSON (CLI version drift), the
-    raw stdout is returned as the response text with the session id recovered
-    by the ``ses_...`` regex when present. A prompt that echoes an id could be
-    adopted, but this path only runs when JSON parsing failed.
-    """
-    if not raw_stdout.strip():
-        return "", None
-
-    texts: list[str] = []
-    error_texts: list[str] = []
-    session_id: str | None = None
-
-    try:
-        for line in raw_stdout.splitlines():
-            stripped = line.strip()
-            if not stripped:
-                continue
-            event = json.loads(stripped)
-            if not isinstance(event, dict):
-                raise ValueError("event is not a JSON object")
-
-            event_session = event.get("sessionID")
-            if not session_id and isinstance(event_session, str) and event_session:
-                session_id = event_session
-
-            part = event.get("part")
-            if not isinstance(part, dict):
-                continue
-
-            part_session = part.get("sessionID")
-            if not session_id and isinstance(part_session, str) and part_session:
-                session_id = part_session
-
-            event_type = event.get("type")
-            if event_type == "text":
-                text = part.get("text")
-                if isinstance(text, str):
-                    texts.append(text)
-            elif event_type == "error":
-                message = _part_error_message(part)
-                if message:
-                    error_texts.append(message)
-    except (json.JSONDecodeError, ValueError, TypeError):
-        logger.warning(
-            "Could not parse JSON output; falling back to raw stdout",
-            extra={"event": "json_output_parse_failed", "cmd": "opencode"},
-        )
-        return raw_stdout, _extract_session_id(raw_stdout)
-
-    # Parsing succeeded but the event shape may have changed with no id: keep
-    # the continuity with the same regex instead of starting cold.
-    if not session_id:
-        session_id = _extract_session_id(raw_stdout)
-    if texts:
-        return "\n".join(texts) + "\n", session_id
-    if error_texts:
-        return "\n".join(error_texts) + "\n", session_id
-    return "", session_id
+    """Delegate to the pure v2 NDJSON parser (name kept for callers/tests)."""
+    return parse_run_output(raw_stdout)
 
 
 class OpenCodeCLIBackend:

@@ -1,11 +1,11 @@
-"""Characterization: OpenCode CLI rollback backend (v1 NDJSON + argv).
+"""Characterization: OpenCode CLI rollback backend (v2 NDJSON + argv).
 
 Pins behavior not already covered by ``test_session_capture``: ignored event
 types (reasoning/tool/step), error-event message extraction variants, non-dict
 JSON lines falling back to raw stdout, session-id source precedence, full argv
 ordering/prompt sanitization, and timeout/sink semantics.
 
-Golden fixtures live in ``tests/characterization_fixtures.py`` (``V1_CLI_*``).
+Golden fixtures live in ``tests/characterization_fixtures.py`` (``V2_CLI_*``).
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ from services.opencode_cli_backend import (
     _parse_json_output,
 )
 from tests.characterization_fixtures import (
-    V1_CLI_RUN_NDJSON,
-    V1_SESSION_ID,
-    v1_cli_event,
+    V2_CLI_RUN_NDJSON,
+    V2_SESSION_ID,
+    v2_cli_event,
 )
 
-SID = V1_SESSION_ID
+SID = V2_SESSION_ID
 
 
 class _FakeProc:
@@ -45,8 +45,8 @@ class _FakeProc:
         return (self._stdout, self._stderr)
 
 
-def test_v1_run_ndjson_ignores_reasoning_tool_and_step_and_joins_text_blocks() -> None:
-    text, session_id = _parse_json_output(V1_CLI_RUN_NDJSON)
+def test_v2_run_ndjson_ignores_reasoning_tool_and_step_and_joins_text_blocks() -> None:
+    text, session_id = _parse_json_output(V2_CLI_RUN_NDJSON)
 
     assert text == "Primer bloque\nSegundo bloque\n"
     assert session_id == SID
@@ -62,17 +62,17 @@ def test_v1_run_ndjson_ignores_reasoning_tool_and_step_and_joins_text_blocks() -
     ],
 )
 def test_error_event_maps_human_message_without_text(part: dict[str, Any]) -> None:
-    raw = v1_cli_event("error", part=part) + "\n"
+    raw = v2_cli_event("error", part=part) + "\n"
 
     assert _parse_json_output(raw) == ("boom\n", SID)
 
 
-def test_mixed_text_and_error_prefers_text_and_skips_error_event_without_part() -> None:
+def test_mixed_text_and_error_prefers_text_and_handles_top_level_error() -> None:
     raw = "\n".join(
         [
-            v1_cli_event("error", part={"error": "boom"}),
-            v1_cli_event("error", error={"message": "top-level ignore"}),
-            v1_cli_event("text", part={"type": "text", "text": "Visible"}),
+            v2_cli_event("error", part={"error": "boom"}),
+            v2_cli_event("error", error={"message": "top-level also collected"}),
+            v2_cli_event("text", part={"type": "text", "text": "Visible"}),
         ]
     )
 
@@ -89,11 +89,11 @@ def test_non_object_json_line_falls_back_to_raw_stdout_with_regex_id() -> None:
 
 
 def test_session_id_prefers_first_top_level_then_part_fallback() -> None:
-    first = v1_cli_event("text", session_id="ses_first0001", part={"text": "A"})
-    second = v1_cli_event("text", session_id="ses_second002", part={"text": "B"})
+    first = v2_cli_event("text", session_id="ses_first0001", part={"text": "A"})
+    second = v2_cli_event("text", session_id="ses_second002", part={"text": "B"})
     assert _parse_json_output(first + "\n" + second + "\n") == ("A\nB\n", "ses_first0001")
 
-    part_only = v1_cli_event(
+    part_only = v2_cli_event(
         "text",
         session_id=None,
         part={"type": "text", "sessionID": "ses_part00001", "text": "Hola"},
@@ -152,7 +152,7 @@ async def test_execute_full_argv_order_env_workdir_and_ignored_delta(
 async def test_execute_nonzero_exit_still_parses_output_and_notifies_sink(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stdout = v1_cli_event("text", part={"type": "text", "text": "Hola"}) + "\n"
+    stdout = v2_cli_event("text", part={"type": "text", "text": "Hola"}) + "\n"
 
     async def fake_exec(*args: str, **kwargs: Any) -> _FakeProc:
         return _FakeProc(stdout=stdout.encode(), stderr=b"warning", returncode=2)
@@ -202,7 +202,7 @@ async def test_execute_timeout_returns_timed_out_result_and_cancels(
 
 
 async def test_execute_sink_failure_is_tolerated(monkeypatch: pytest.MonkeyPatch) -> None:
-    stdout = v1_cli_event("text", part={"type": "text", "text": "Hola"}) + "\n"
+    stdout = v2_cli_event("text", part={"type": "text", "text": "Hola"}) + "\n"
 
     async def fake_exec(*args: str, **kwargs: Any) -> _FakeProc:
         return _FakeProc(stdout=stdout.encode())

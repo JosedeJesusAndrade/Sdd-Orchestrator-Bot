@@ -676,6 +676,7 @@ class OpenCodeServerBackend:
                             request,
                             pending_permissions,
                             pending_by_id,
+                            handled_permissions,
                         )
                         continue
 
@@ -1066,7 +1067,12 @@ class OpenCodeServerBackend:
             if request.id in handled_permissions:
                 return None
             handled_permissions.add(request.id)
-            await self._dispatch_permission(request, pending_permissions, pending_by_id)
+            await self._dispatch_permission(
+                request,
+                pending_permissions,
+                pending_by_id,
+                handled_permissions,
+            )
             return None
 
         if event_type == "permission.replied":
@@ -1141,6 +1147,7 @@ class OpenCodeServerBackend:
         request: PermissionRequest,
         pending: set[asyncio.Task[None]],
         pending_by_id: dict[str, asyncio.Task[None]],
+        handled_permissions: set[str],
     ) -> None:
         """Reply now (fail closed) or delegate to the Phase 3 handler."""
         if self._permission_handler is None:
@@ -1152,13 +1159,15 @@ class OpenCodeServerBackend:
                     "session_id": request.session_id,
                 },
             )
-            await self._reply_permission(
+            accepted = await self._reply_permission(
                 request,
                 PermissionDecision(reply="reject", message=PHASE3_REJECT_MESSAGE),
             )
+            if not accepted and request.id:
+                handled_permissions.discard(request.id)
             return
 
-        task = asyncio.create_task(self._resolve_permission(request))
+        task = asyncio.create_task(self._resolve_permission(request, handled_permissions))
         pending.add(task)
         pending_by_id[request.id] = task
 
@@ -1169,7 +1178,11 @@ class OpenCodeServerBackend:
 
         task.add_done_callback(_settled)
 
-    async def _resolve_permission(self, request: PermissionRequest) -> None:
+    async def _resolve_permission(
+        self,
+        request: PermissionRequest,
+        handled_permissions: set[str],
+    ) -> None:
         handler = self._permission_handler
         if handler is None:  # defensive: the handler can never disappear here
             return
@@ -1185,7 +1198,13 @@ class OpenCodeServerBackend:
                 reply="reject",
                 message="Error interno al solicitar la aprobación.",
             )
-        await self._reply_permission(request, decision)
+        accepted = await self._reply_permission(request, decision)
+        if not accepted and request.id:
+            # A definitive non-accepted reply (wire False/404/409/400/malformed)
+            # leaves the request pending on the server. Drop the dedupe mark so
+            # a later reconcile can surface it again instead of swallowing it;
+            # fail-closed behavior is unchanged (nothing is auto-approved).
+            handled_permissions.discard(request.id)
 
     async def _reply_permission(
         self,

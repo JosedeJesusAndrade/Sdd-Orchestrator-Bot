@@ -122,10 +122,16 @@ from __future__ import annotations
 # guard/config/spawn env, pure event/info seams: +36 unit):
 # unit=1241, component=534, integration=478, architecture=56, static=72, e2e=4
 # (B=2253, G=128, E=4, T=2385).
+# Plus opencode-v2-migration P3 (v2 model catalog + CLI NDJSON characterization
+# and follow-up edge tests; +27 unit):
+# unit=1304, component=534, integration=478, architecture=56, static=72, e2e=4
+# (B=2276, G=128, E=4, T=2448).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
-    'unit': 1277,
+    # P3: +27 unit (v2 model catalog file +12, v2 CLI parsing file +13,
+    # v2 backend permission re-dispatch +1, client list_providers envelope +1).
+    'unit': 1304,
     'component': 534,
     'integration': 478,
     'architecture': 56,
@@ -246,10 +252,12 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_characterization_voice.py': 'component',
     'tests/test_characterization_v2_api_flow.py': 'unit',
     'tests/test_characterization_v2_backend_behavior.py': 'unit',
+    'tests/test_characterization_v2_cli_parsing.py': 'unit',
     'tests/test_characterization_v2_client_contract.py': 'unit',
     'tests/test_characterization_v2_event_normalization.py': 'unit',
     'tests/test_characterization_v2_history_mapping.py': 'unit',
     'tests/test_characterization_v2_manager_health.py': 'unit',
+    'tests/test_characterization_v2_model_catalog.py': 'unit',
     'tests/test_characterization_wdir.py': 'component',
     'tests/test_characterization_wire_client.py': 'unit',
     'tests/test_chat_shell.py': 'component',

@@ -10,7 +10,6 @@ CLI.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import subprocess
 from typing import Any
@@ -96,18 +95,6 @@ class FakeSource:
         return list(self._options)
 
 
-class FakeProvidersClient:
-    """Providers transport double: implements the ``ProvidersClient`` port."""
-
-    def __init__(self, payload: dict[str, Any]) -> None:
-        self._payload = payload
-        self.calls = 0
-
-    async def list_providers(self) -> dict[str, Any]:
-        self.calls += 1
-        return self._payload
-
-
 class FakeClock:
     """Monotonic clock double for the TTL test."""
 
@@ -126,6 +113,19 @@ def _opt(full_id: str, *, provider: str | None = None, label: str | None = None)
     return ModelOption(id=full_id, provider=provider or provider_id, label=label or model_id)
 
 
+def _provider(
+    provider_id: str,
+    *,
+    name: str | None = None,
+    activation: str = "enabled",
+) -> dict[str, Any]:
+    return {
+        "id": provider_id,
+        "name": name or provider_id,
+        "activation": activation,
+    }
+
+
 def _model(
     model_id: str,
     provider_id: str,
@@ -133,13 +133,18 @@ def _model(
     name: str | None = None,
     status: str = "active",
     text: bool = True,
+    enabled: bool = True,
+    model_type: str = "chat",
 ) -> dict[str, Any]:
     return {
         "id": model_id,
+        "modelID": model_id,
         "providerID": provider_id,
         "name": name or model_id,
         "status": status,
-        "capabilities": {"output": {"text": text}},
+        "type": model_type,
+        "enabled": enabled,
+        "capabilities": {"output": ["text"] if text else ["image"]},
     }
 
 
@@ -152,6 +157,30 @@ def _client(handler: Any) -> OpenCodeServerClient:
     )
 
 
+def _catalog_client(
+    providers: list[dict[str, Any]],
+    models: list[dict[str, Any]],
+) -> tuple[OpenCodeServerClient, list[httpx.Request]]:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/provider":
+            return httpx.Response(
+                200,
+                json={"location": {"directory": "C:/project/demo"}, "data": providers},
+            )
+        if request.url.path == "/api/model":
+            assert request.url.params.get("types") == "chat"
+            return httpx.Response(
+                200,
+                json={"location": {"directory": "C:/project/demo"}, "data": models},
+            )
+        raise AssertionError(f"unexpected path {request.url.path}")
+
+    return _client(handler), requests
+
+
 def _default_ids(snapshot: ModelCatalogSnapshot) -> set[str]:
     return {option.id for option in snapshot.options if option.is_default}
 
@@ -160,7 +189,7 @@ def _completed(
     *, returncode: int, stdout: str, stderr: str = ""
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(
-        args=["opencode", "models", "--verbose"],
+        args=["opencode", "models"],
         returncode=returncode,
         stdout=stdout,
         stderr=stderr,
@@ -171,45 +200,34 @@ def _completed(
 
 
 async def test_http_happy_path_filters_groups_and_marks_default() -> None:
-    payload = {
-        "providers": [
-            {
-                "id": "deepseek",
-                "name": "DeepSeek",
-                "models": {
-                    "deepseek-flash": _model("deepseek-flash", "deepseek", name="DeepSeek Flash"),
-                    "legacy": _model("legacy", "deepseek", status="deprecated"),
-                    "vision": _model("vision", "deepseek", text=False),
-                },
-            },
-            {
-                "id": "minimax",
-                "name": "MiniMax",
-                "models": {"MiniMax-M3": _model("MiniMax-M3", "minimax")},
-            },
-            {
-                "id": "nameless",
-                "models": {"model-a": _model("model-a", "nameless")},
-            },
-            {
-                "id": "all-dropped",
-                "name": "Dropped",
-                "models": {"gone": _model("gone", "all-dropped", status="disabled")},
-            },
-        ],
-        "default": {"deepseek": "deepseek-flash"},
-    }
-    # P1 wire rewrite: the real v2 client now speaks /api/provider + /api/model
-    # (combined payload); catalog parsing moves to v2 in P3. Keep the domain
-    # assertions here through the providers-client port fake.
-    client = FakeProvidersClient(payload)
+    providers = [
+        _provider("deepseek", name="DeepSeek"),
+        _provider("minimax", name="MiniMax"),
+        _provider("nameless"),
+        _provider("all-dropped", name="Dropped"),
+    ]
+    models = [
+        _model("deepseek-flash", "deepseek", name="DeepSeek Flash"),
+        _model("legacy", "deepseek", status="deprecated"),
+        _model("vision", "deepseek", text=False),
+        _model("MiniMax-M3", "minimax"),
+        _model("model-a", "nameless"),
+        _model("gone", "all-dropped", status="deprecated"),
+    ]
+    client, requests = _catalog_client(providers, models)
     catalog = OpenCodeModelCatalog(
         [HttpProvidersSource(client)],
         FakeStore(model="deepseek/deepseek-flash"),
     )
-    snapshot = await catalog.list(conv(1))
+    try:
+        snapshot = await catalog.list(conv(1))
+    finally:
+        await client.close()
 
-    assert client.calls == 1
+    assert [request.url.path for request in requests] == ["/api/provider", "/api/model"]
+    assert all(
+        request.url.params.get("location[directory]") == "C:/project/demo" for request in requests
+    )
     assert snapshot.source == "http"
     assert snapshot.degraded is False
     assert [option.id for option in snapshot.options] == [
@@ -237,25 +255,24 @@ async def test_http_happy_path_filters_groups_and_marks_default() -> None:
 
 
 async def test_http_source_depends_only_on_the_providers_client_port() -> None:
-    payload = {
-        "providers": [
-            {
-                "id": "deepseek",
-                "name": "DeepSeek",
-                "models": {"deepseek-flash": _model("deepseek-flash", "deepseek")},
-            }
-        ]
-    }
-    fake = FakeProvidersClient(payload)
+    client, requests = _catalog_client(
+        [_provider("deepseek", name="DeepSeek")],
+        [_model("deepseek-flash", "deepseek")],
+    )
+    try:
+        port: ProvidersClient = client
+        options = await HttpProvidersSource(port).fetch()
+    finally:
+        await client.close()
 
-    options = await HttpProvidersSource(fake).fetch()
-
-    assert fake.calls == 1
+    assert [request.url.path for request in requests] == ["/api/provider", "/api/model"]
     assert [option.id for option in options] == ["deepseek/deepseek-flash"]
 
 
 async def test_real_client_conforms_to_the_providers_client_port() -> None:
-    client = _client(lambda _request: httpx.Response(200, json={"providers": []}))
+    client = _client(
+        lambda _request: httpx.Response(200, json={"location": {"directory": "x"}, "data": []})
+    )
     try:
         port: ProvidersClient = client
         assert callable(port.list_providers)
@@ -263,78 +280,46 @@ async def test_real_client_conforms_to_the_providers_client_port() -> None:
         await client.close()
 
 
-async def test_http_keeps_only_agent_executable_providers() -> None:
-    """The catalog mirrors what the agent can run, not the whole env catalog.
+async def test_http_strict_v2_filter_excludes_disabled_and_non_text_models() -> None:
+    """The catalog mirrors the v2 strict filter (R-OC2-MODEL-02).
 
-    Shape mirrors a live ``GET /config/providers``: ``openai`` is env-derived
-    (placeholder key), ``github-copilot`` is a credential-less ghost, while
-    ``deepseek`` (config key), ``minimax`` (api key) and ``opencode``
-    (``apiKey: "public"``) are the real, executable providers.
+    ``openai`` is a disabled provider; ``beta-model`` is an enabled beta model
+    that the strict filter hides; ``legacy`` is deprecated; ``vision`` does not
+    advertise text output; the remaining chat/text models of enabled/auto
+    providers are kept in server order.
     """
-    payload = {
-        "providers": [
-            {
-                "id": "openai",
-                "name": "OpenAI",
-                "source": "env",
-                "env": ["OPENAI_API_KEY"],
-                "key": "your_openai_key_here",
-                "models": {
-                    "gpt-5.6-sol": _model("gpt-5.6-sol", "openai", name="GPT-5.6 Sol"),
-                    "text-embedding-3-large": _model("text-embedding-3-large", "openai"),
-                    "gpt-image-1": _model("gpt-image-1", "openai"),
-                },
-            },
-            {
-                "id": "deepseek",
-                "name": "DeepSeek",
-                "source": "config",
-                "key": "sk-real-deepseek",
-                "models": {"deepseek-flash": _model("deepseek-flash", "deepseek")},
-            },
-            {
-                "id": "minimax",
-                "name": "MiniMax",
-                "source": "api",
-                "key": "sk-real-minimax",
-                "models": {"MiniMax-M3": _model("MiniMax-M3", "minimax")},
-            },
-            {
-                "id": "github-copilot",
-                "name": "GitHub Copilot",
-                "source": "custom",
-                "options": {"apiKey": ""},
-                "models": {"claude-opus-5.5": _model("claude-opus-5.5", "github-copilot")},
-            },
-            {
-                "id": "opencode",
-                "name": "OpenCode",
-                "source": "custom",
-                "options": {"apiKey": "public"},
-                "models": {
-                    "big-pickle": _model("big-pickle", "opencode", name="Big Pickle"),
-                    "mimo-v2.6-flash-free": _model("mimo-v2.6-flash-free", "opencode"),
-                },
-            },
-        ]
-    }
-    fake = FakeProvidersClient(payload)
+    providers = [
+        _provider("openai", name="OpenAI", activation="disabled"),
+        _provider("deepseek", name="DeepSeek", activation="enabled"),
+        _provider("minimax", name="MiniMax", activation="auto"),
+        _provider("opencode", name="OpenCode"),
+        _provider("github-copilot", name="GitHub Copilot", activation="enabled"),
+    ]
+    models = [
+        _model("gpt-5.6-sol", "openai", name="GPT-5.6 Sol"),
+        _model("deepseek-flash", "deepseek"),
+        _model("legacy", "deepseek", status="deprecated"),
+        _model("beta-model", "deepseek", status="beta"),
+        _model("MiniMax-M3", "minimax"),
+        _model("big-pickle", "opencode", name="Big Pickle"),
+        _model("mimo-v2.6-flash-free", "opencode"),
+        _model("claude-opus-5.5", "github-copilot", enabled=False),
+    ]
+    client, _requests = _catalog_client(providers, models)
+    try:
+        options = await HttpProvidersSource(client).fetch()
+    finally:
+        await client.close()
 
-    options = await HttpProvidersSource(fake).fetch()
-    ids = {option.id for option in options}
-
-    # The agent's real providers stay — including every OpenCode model.
-    assert ids == {
+    assert [option.id for option in options] == [
         "deepseek/deepseek-flash",
         "minimax/MiniMax-M3",
         "opencode/big-pickle",
         "opencode/mimo-v2.6-flash-free",
-    }
-    assert "opencode/big-pickle" in ids
-    # No OpenAI (env-only, placeholder key) — not even its chat models.
-    assert not any(model_id.startswith("openai/") for model_id in ids)
-    # No credential-less ghost provider.
-    assert not any(model_id.startswith("github-copilot/") for model_id in ids)
+    ]
+    assert "opencode/big-pickle" in {option.id for option in options}
+    assert not any(option.id.startswith("openai/") for option in options)
+    assert not any(option.id.startswith("github-copilot/") for option in options)
 
 
 # ── Fallback chain ─────────────────────────────────────────────────────
@@ -520,29 +505,16 @@ async def test_is_default_is_per_key_on_one_cached_fetch() -> None:
 # ── CLI source ─────────────────────────────────────────────────────────
 
 
-async def test_cli_source_parses_verbose_records_and_applies_best_effort_filter(
+async def test_cli_source_parses_plain_lines_without_verbose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stdout = "\n".join(
         [
             "deepseek/deepseek-flash",
-            json.dumps(
-                {
-                    "id": "deepseek-flash",
-                    "providerID": "deepseek",
-                    "name": "DeepSeek Flash",
-                    "capabilities": {"output": {"text": True}},
-                }
-            ),
-            json.dumps({"id": "legacy", "providerID": "deepseek", "status": "deprecated"}),
-            json.dumps(
-                {
-                    "id": "vision",
-                    "providerID": "deepseek",
-                    "capabilities": {"output": {"text": False}},
-                }
-            ),
-            json.dumps({"id": "MiniMax-M3", "providerID": "minimax", "name": "MiniMax M3"}),
+            "minimax/MiniMax-M3",
+            "deepseek/deepseek-flash",
+            "not-a-model",
+            "openrouter/vendor/model",
         ]
     )
     captured: dict[str, Any] = {}
@@ -556,13 +528,19 @@ async def test_cli_source_parses_verbose_records_and_applies_best_effort_filter(
 
     options = await CliModelsSource("opencode").fetch()
 
-    assert captured["args"] == ["opencode", "models", "--verbose"]
+    assert captured["args"] == ["opencode", "models"]
+    assert "--verbose" not in captured["args"]
     assert captured["kwargs"]["check"] is False
     assert [option.id for option in options] == [
         "deepseek/deepseek-flash",
         "minimax/MiniMax-M3",
+        "openrouter/vendor/model",
     ]
-    assert [option.label for option in options] == ["DeepSeek Flash", "MiniMax M3"]
+    assert [option.label for option in options] == [
+        "deepseek-flash",
+        "MiniMax-M3",
+        "vendor/model",
+    ]
 
 
 async def test_cli_source_parses_plain_lines(monkeypatch: pytest.MonkeyPatch) -> None:

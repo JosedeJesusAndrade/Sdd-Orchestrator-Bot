@@ -1,13 +1,13 @@
-"""Characterization: model catalog v1 provider payload + fallback semantics.
+"""Characterization: model catalog v2 split payload + fallback semantics.
 
-Complements ``tests/test_model_catalog.py`` with normalization gaps: model key
-vs ``id``/``providerID`` fallbacks, duplicate suppression, strict filter edge
-cases, empty-HTTP fallback ordering, alias resolution of the effective model,
-and plain-lines CLI cleanup.
+Complements ``tests/test_model_catalog.py`` with normalization gaps: strict
+v2 filter edges, duplicate suppression, labels/display fallbacks, empty-HTTP
+fallback ordering, alias resolution of the effective model, and plain-lines
+CLI cleanup (``opencode models`` without ``--verbose``).
 
-Fixture ``V1_PROVIDERS_PAYLOAD`` mirrors the v1 ``GET /config/providers``
-shape. The v2 migration replaces the payload shape; these domain assertions
-(selected ids, labels, grouping, default, source) must remain stable.
+Fixture ``V2_CATALOG_PAYLOAD`` mirrors the combined v2 ``GET /api/provider`` +
+``GET /api/model?types=chat`` payload consumed by the catalog. The domain
+assertions (selected ids, labels, grouping, default, source) remain stable.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from services.model_catalog import (
     ModelOption,
     OpenCodeModelCatalog,
 )
-from tests.characterization_fixtures import V1_PROVIDERS_PAYLOAD, v1_model
+from tests.characterization_fixtures import V2_CATALOG_PAYLOAD, v2_model
 from tests.conversation_keys import conv
 
 
@@ -62,51 +62,21 @@ def _default_ids(snapshot: Any) -> set[str]:
     return {option.id for option in snapshot.options if option.is_default}
 
 
-async def test_v1_provider_payload_normalization_and_grouping() -> None:
+async def test_v2_provider_payload_normalization_and_grouping() -> None:
     payload = {
         "providers": [
-            {
-                "id": "deepseek",
-                "name": "DeepSeek",
-                "models": {
-                    "flash-key": {
-                        "id": "flash",
-                        "providerID": "deepseek",
-                        "name": "Flash",
-                        "status": "active",
-                        "capabilities": {"output": {"text": True}},
-                    },
-                    "model-without-id": {
-                        "providerID": "deepseek",
-                        "status": "active",
-                        "capabilities": {"output": {"text": True}},
-                    },
-                    "aliased-provider": {
-                        "id": "nn",
-                        "providerID": "other-provider",
-                        "status": "active",
-                        "capabilities": {"output": {"text": True}},
-                    },
-                },
-            },
-            {
-                "id": "second",
-                "name": "Second",
-                "models": {
-                    "flash": {
-                        "id": "flash",
-                        "providerID": "deepseek",
-                        "name": "Duplicate",
-                        "status": "active",
-                        "capabilities": {"output": {"text": True}},
-                    },
-                    "not-a-dict": "ignored",
-                },
-            },
-            {"name": "No id", "models": {"x": v1_model("x", "noid")}},
-            {"id": "no-models", "models": []},
+            {"id": "deepseek", "name": "DeepSeek", "activation": "enabled"},
+            {"id": "second", "activation": "auto"},
+            {"name": "No id", "activation": "enabled"},
         ],
-        "default": {"deepseek": "flash"},
+        "models": [
+            v2_model("flash", "deepseek", name="Flash"),
+            v2_model("no-name", "deepseek"),
+            v2_model("flash", "deepseek", name="Duplicate"),
+            {"modelID": "", "providerID": "deepseek"},
+            "not-a-dict",
+            v2_model("s2", "second"),
+        ],
     }
     catalog = OpenCodeModelCatalog(
         [HttpProvidersSource(_ProvidersClient(payload))],
@@ -117,96 +87,81 @@ async def test_v1_provider_payload_normalization_and_grouping() -> None:
 
     assert [option.id for option in snapshot.options] == [
         "deepseek/flash",
-        "deepseek/model-without-id",
-        "other-provider/nn",
+        "deepseek/no-name",
+        "second/s2",
     ]
     assert [option.label for option in snapshot.options] == [
         "Flash",
-        "model-without-id",
-        "nn",
+        "no-name",
+        "s2",
     ]
     assert [option.provider for option in snapshot.options] == [
         "DeepSeek",
         "DeepSeek",
-        "DeepSeek",
+        "second",
     ]
     assert snapshot.source == "http"
     assert snapshot.degraded is False
-    assert [group.provider for group in snapshot.groups] == ["DeepSeek"]
+    assert [group.provider for group in snapshot.groups] == ["DeepSeek", "second"]
     assert [option.id for option in snapshot.groups[0].options] == [
         "deepseek/flash",
-        "deepseek/model-without-id",
-        "other-provider/nn",
+        "deepseek/no-name",
     ]
+    assert [option.id for option in snapshot.groups[1].options] == ["second/s2"]
     assert _default_ids(snapshot) == {"deepseek/flash"}
 
 
-async def test_v1_provider_filter_edge_cases() -> None:
+async def test_v2_provider_filter_edge_cases() -> None:
     payload = {
         "providers": [
+            {"id": "disabled-provider", "activation": "disabled"},
+            {"id": "auto-provider", "activation": "auto"},
+            {"id": "missing-activation"},
+            {"id": "bad-capabilities", "activation": "enabled"},
+        ],
+        "models": [
+            v2_model("hidden", "disabled-provider"),
+            v2_model("a", "auto-provider"),
+            v2_model("a", "missing-activation"),
             {
-                "id": "env-drop",
-                "source": "env",
-                "key": "sk-x",
-                "models": {"a": v1_model("a", "env-drop")},
+                "modelID": "missing-capabilities",
+                "providerID": "bad-capabilities",
+                "enabled": True,
+                "status": "active",
+                "type": "chat",
+            },
+            v2_model("dict-output", "bad-capabilities", output={"text": True}),
+            v2_model("no-text", "bad-capabilities", output=["image"]),
+            {
+                "modelID": "missing-enabled",
+                "providerID": "bad-capabilities",
+                "status": "active",
+                "type": "chat",
+                "capabilities": {"output": ["text"]},
             },
             {
-                "id": "keyed",
-                "source": "config",
-                "key": "sk-real",
-                "options": {"apiKey": ""},
-                "models": {"a": v1_model("a", "keyed")},
+                "modelID": "string-enabled",
+                "providerID": "bad-capabilities",
+                "enabled": "true",
+                "status": "active",
+                "type": "chat",
+                "capabilities": {"output": ["text"]},
             },
-            {
-                "id": "options-not-dict",
-                "source": "config",
-                "options": "bad",
-                "models": {"a": v1_model("a", "options-not-dict")},
-            },
-            {
-                "id": "bad-capabilities",
-                "source": "config",
-                "key": "sk",
-                "models": {
-                    "missing": {
-                        "id": "missing",
-                        "providerID": "bad-capabilities",
-                        "status": "active",
-                    },
-                    "output-missing": {
-                        "id": "output-missing",
-                        "providerID": "bad-capabilities",
-                        "status": "active",
-                        "capabilities": {},
-                    },
-                    "output-not-dict": {
-                        "id": "output-not-dict",
-                        "providerID": "bad-capabilities",
-                        "status": "active",
-                        "capabilities": {"output": ["text"]},
-                    },
-                    "text-string": {
-                        "id": "text-string",
-                        "providerID": "bad-capabilities",
-                        "status": "active",
-                        "capabilities": {"output": {"text": "true"}},
-                    },
-                    "text-int": {
-                        "id": "text-int",
-                        "providerID": "bad-capabilities",
-                        "status": "active",
-                        "capabilities": {"output": {"text": 1}},
-                    },
-                },
-            },
-        ]
+            v2_model("beta", "bad-capabilities", status="beta"),
+            v2_model("alpha", "bad-capabilities", status="alpha"),
+            v2_model("deprecated", "bad-capabilities", status="deprecated"),
+            v2_model("embedding", "bad-capabilities", model_type="embedding"),
+            v2_model("bad-enabled", "bad-capabilities", enabled=False),
+            v2_model("valid", "bad-capabilities"),
+        ],
     }
 
     options = await HttpProvidersSource(_ProvidersClient(payload)).fetch()
 
     assert [option.id for option in options] == [
-        "keyed/a",
-        "options-not-dict/a",
+        "auto-provider/a",
+        "missing-activation/a",
+        "bad-capabilities/valid",
     ]
 
 
@@ -230,8 +185,8 @@ async def test_empty_http_result_falls_through_and_first_non_empty_source_wins()
     assert aliases.calls == 0
 
 
-async def test_fixture_provider_payload_filters_env_and_ghost_providers() -> None:
-    options = await HttpProvidersSource(_ProvidersClient(V1_PROVIDERS_PAYLOAD)).fetch()
+async def test_fixture_provider_payload_filters_disabled_providers_and_models() -> None:
+    options = await HttpProvidersSource(_ProvidersClient(V2_CATALOG_PAYLOAD)).fetch()
 
     assert [option.id for option in options] == [
         "deepseek/deepseek-flash",
@@ -270,14 +225,18 @@ async def test_cli_plain_lines_cleanup_dedupe_and_multi_slash(
         "openrouter/vendor/model\n"
         "deepseek/deepseek-flash\n"
     )
+    captured: dict[str, Any] = {}
 
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["args"] = args
         return subprocess.CompletedProcess(args=args, returncode=0, stdout=stdout, stderr="")
 
     monkeypatch.setattr("services.model_catalog.subprocess.run", fake_run)
 
     options = await CliModelsSource("opencode").fetch()
 
+    assert captured["args"] == ["opencode", "models"]
+    assert "--verbose" not in captured["args"]
     assert [option.id for option in options] == [
         "deepseek/deepseek-flash",
         "openrouter/vendor/model",

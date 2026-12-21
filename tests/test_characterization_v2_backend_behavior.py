@@ -639,6 +639,52 @@ async def test_permission_fail_closed_and_wire_false_is_not_accepted(
     )
 
 
+async def test_reconnect_redispatches_permission_after_definitive_non_accepted_reply() -> None:
+    handler_calls: list[str] = []
+
+    async def handler(request: PermissionRequest) -> PermissionDecision:
+        handler_calls.append(request.id)
+        return PermissionDecision(reply="once")
+
+    pending = PermissionRequest(
+        id="per_retry",
+        session_id=SID,
+        permission="bash",
+        patterns=("rm *",),
+        metadata={},
+        always=(),
+        message_id=None,
+        call_id=None,
+    )
+    client = _Client(
+        streams=[[OpenCodeUnavailableError("gap1")], None, None],
+        permissions=[pending],
+        reply_results=[False, True],
+        status="busy",
+    )
+    client.expected_replies = 1
+    client.streams[1] = [client.reply_event, OpenCodeUnavailableError("gap2")]
+    client.streams[2] = [
+        client.settle_event,
+        v2_execution("session.execution.succeeded", session_id=SID),
+    ]
+
+    result = await asyncio.wait_for(
+        _backend(
+            client,
+            permission_handler=handler,
+            reconnect_initial=0.0,
+            reconnect_max=0.0,
+        ).execute(prompt="x", model="m/n", session_id=SID, workdir=WORKDIR, timeout=1.5),
+        timeout=5.0,
+    )
+
+    assert handler_calls == ["per_retry", "per_retry"]
+    assert len(client.reply_attempts) == 2
+    assert client.replies == [("per_retry", "once", None)]
+    assert result.permission_reply_not_accepted is True
+
+
 async def test_permission_replied_cancels_pending_without_approving_and_duplicates_are_idempotent() -> (
     None
 ):

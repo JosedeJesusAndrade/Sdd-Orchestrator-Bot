@@ -654,3 +654,145 @@ def v2_permission_replied(
         event_id=event_id,
         session_id=session_id,
     )
+
+
+# ── v2 model catalog: GET /api/provider + GET /api/model?types=chat ─────
+
+
+def v2_provider(
+    provider_id: str,
+    *,
+    name: str | None = None,
+    activation: str = "enabled",
+) -> dict[str, Any]:
+    return {
+        "id": provider_id,
+        "name": name or provider_id,
+        "activation": activation,
+        "package": f"@opencode/{provider_id}",
+    }
+
+
+def v2_model(
+    model_id: str,
+    provider_id: str,
+    *,
+    name: str | None = None,
+    status: str = "active",
+    model_type: str = "chat",
+    enabled: bool = True,
+    output: Any = None,
+) -> dict[str, Any]:
+    return {
+        "id": model_id,
+        "modelID": model_id,
+        "providerID": provider_id,
+        "name": name or model_id,
+        "type": model_type,
+        "enabled": enabled,
+        "status": status,
+        "capabilities": {"output": ["text"] if output is None else output},
+    }
+
+
+V2_PROVIDER_LOCATION: dict[str, str] = {"directory": V2_WORKDIR}
+V2_PROVIDERS_PAYLOAD: dict[str, Any] = {
+    "location": dict(V2_PROVIDER_LOCATION),
+    "data": [
+        v2_provider("deepseek", name="DeepSeek", activation="enabled"),
+        v2_provider("minimax", name="MiniMax", activation="auto"),
+        v2_provider("openai", name="OpenAI", activation="disabled"),
+    ],
+}
+V2_MODELS_PAYLOAD: dict[str, Any] = {
+    "location": dict(V2_PROVIDER_LOCATION),
+    "data": [
+        v2_model("deepseek-flash", "deepseek", name="DeepSeek Flash"),
+        v2_model("legacy", "deepseek", status="deprecated"),
+        v2_model("beta-model", "deepseek", status="beta"),
+        v2_model("vision", "deepseek", output=[]),
+        v2_model("MiniMax-M3", "minimax"),
+        v2_model("gpt-5.6-sol", "openai"),
+    ],
+}
+# Shape returned by OpenCodeServerClient.list_providers() to the catalog.
+V2_CATALOG_PAYLOAD: dict[str, Any] = {
+    "providers": V2_PROVIDERS_PAYLOAD["data"],
+    "models": V2_MODELS_PAYLOAD["data"],
+}
+
+# ── `opencode run --format json` (v2 NDJSON) ────────────────────────────
+
+
+def v2_cli_event(
+    event_type: str,
+    *,
+    session_id: str | None = V2_SESSION_ID,
+    part: dict[str, Any] | None = None,
+    error: dict[str, Any] | str | None = None,
+    timestamp: int = 1_700_000_000_000,
+    **extra: Any,
+) -> str:
+    event: dict[str, Any] = {"type": event_type, "timestamp": timestamp}
+    if session_id is not None:
+        event["sessionID"] = session_id
+    if part is not None:
+        event["part"] = part
+    if error is not None:
+        event["error"] = error
+    event.update(extra)
+    return json.dumps(event)
+
+
+V2_CLI_RUN_NDJSON = (
+    "\n".join(
+        [
+            v2_cli_event(
+                "step_start",
+                part={"id": "prt_1", "type": "step-start"},
+            ),
+            v2_cli_event(
+                "text",
+                part={"id": "prt_2", "type": "text", "text": "Primer bloque"},
+            ),
+            v2_cli_event(
+                "reasoning",
+                part={"id": "prt_3", "type": "reasoning", "text": "no visible"},
+            ),
+            v2_cli_event(
+                "tool_use",
+                part={
+                    "id": "prt_4",
+                    "type": "tool",
+                    "tool": "bash",
+                    "state": {"output": "no visible"},
+                },
+            ),
+            v2_cli_event(
+                "text",
+                part={"id": "prt_5", "type": "text", "text": "Segundo bloque"},
+            ),
+            v2_cli_event(
+                "retry",
+                part={"id": "prt_6", "type": "retry"},
+            ),
+            v2_cli_event(
+                "background_wait",
+                part={"id": "prt_7", "type": "background-wait"},
+            ),
+            v2_cli_event(
+                "step_finish",
+                part={"id": "prt_8", "type": "step-finish", "reason": "stop"},
+            ),
+        ]
+    )
+    + "\n"
+)
+
+V2_CLI_ERROR_NDJSON = (
+    v2_cli_event(
+        "error",
+        error={"type": "ProviderError", "message": "boom"},
+    )
+    + "\n"
+)

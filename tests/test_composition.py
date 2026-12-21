@@ -211,16 +211,21 @@ async def test_model_catalog_is_wired_to_the_core_seams(
             {
                 "id": "prov",
                 "name": "Prov",
-                "models": {
-                    "model-a": {
-                        "id": "model-a",
-                        "name": "Model A",
-                        "status": "active",
-                        "capabilities": {"output": {"text": True}},
-                    }
-                },
+                "activation": "enabled",
             }
-        ]
+        ],
+        "models": [
+            {
+                "id": "model-a",
+                "modelID": "model-a",
+                "providerID": "prov",
+                "name": "Model A",
+                "type": "chat",
+                "enabled": True,
+                "status": "active",
+                "capabilities": {"output": ["text"]},
+            }
+        ],
     }
     calls: list[bool] = []
 

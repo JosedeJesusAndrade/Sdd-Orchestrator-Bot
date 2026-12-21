@@ -35,7 +35,7 @@ from tests.conversation_keys import conv
 
 SID = "ses_eb412dc8fffekyxb7vlcWUaIMH"
 
-# Real lines observed from `opencode run --format json` (1.19.1).
+# v2.6.6 `opencode run --format json` NDJSON lines (same text/step shape).
 REAL_EVENTS = (
     '{"type":"step_start","timestamp":1792275201682,"sessionID":"'
     + SID

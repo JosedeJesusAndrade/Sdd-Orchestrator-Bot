@@ -222,14 +222,16 @@ class OpenCodeServerClient:
         payload = self._json_object(response)
         raw = payload.get("data")
         if not isinstance(raw, list):
-            raise OpenCodeUnavailableError("Respuesta inválida de /session/{id}/message.")
+            raise OpenCodeUnavailableError("Respuesta inválida de /api/session/{id}/message.")
         for item in raw:
             if not isinstance(item, dict):
                 raise OpenCodeUnavailableError("Mensaje inválido en la respuesta del servidor.")
         try:
             return normalize_messages_payload(payload, order=order)
         except MessagePayloadError as exc:
-            raise OpenCodeUnavailableError("Respuesta inválida de /session/{id}/message.") from exc
+            raise OpenCodeUnavailableError(
+                "Respuesta inválida de /api/session/{id}/message."
+            ) from exc
 
     async def list_providers(
         self,
@@ -239,11 +241,11 @@ class OpenCodeServerClient:
         """Return the split v2 catalog as ``{"providers": [...], "models": [...]}``."""
         location = self._location_params(directory)
         provider_response = await self._get("/api/provider", params=location)
-        provider_data = self._data_list(provider_response, "/api/provider")
+        provider_data = self._envelope_data_list(provider_response, "/api/provider")
 
         model_params: dict[str, Any] = {**location, "types": "chat"}
         model_response = await self._get("/api/model", params=model_params)
-        model_data = self._data_list(model_response, "/api/model")
+        model_data = self._envelope_data_list(model_response, "/api/model")
         return {"providers": provider_data, "models": model_data}
 
     async def list_permissions(
@@ -585,5 +587,14 @@ class OpenCodeServerClient:
         payload = self._json_object(response)
         raw = payload.get("data")
         if not isinstance(raw, list):
+            raise OpenCodeUnavailableError(f"Respuesta inválida de {endpoint}.")
+        return raw
+
+    def _envelope_data_list(self, response: httpx.Response, endpoint: str) -> list[Any]:
+        """Validate the v2 ``{location, data: list}`` catalog envelope."""
+        payload = self._json_object(response)
+        location = payload.get("location")
+        raw = payload.get("data")
+        if not isinstance(location, dict) or not isinstance(raw, list):
             raise OpenCodeUnavailableError(f"Respuesta inválida de {endpoint}.")
         return raw

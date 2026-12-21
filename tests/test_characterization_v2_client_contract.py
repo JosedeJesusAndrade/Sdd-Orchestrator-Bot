@@ -562,6 +562,29 @@ async def test_list_providers_split_endpoints_and_location_encoding(
         assert "directory" not in request.url.params
 
 
+async def test_list_providers_rejects_envelopes_without_location_or_data_list(
+    make_client: Callable[..., OpenCodeServerClient],
+) -> None:
+    bad_payloads: tuple[object, ...] = (
+        {"data": []},
+        {"location": "not-an-object", "data": []},
+        {"location": {"directory": "x"}, "data": {}},
+    )
+    for body in bad_payloads:
+        client = make_client(lambda _request, payload=body: httpx.Response(200, json=payload))
+        with pytest.raises(OpenCodeUnavailableError):
+            await client.list_providers()
+
+    def model_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/provider":
+            return httpx.Response(200, json={"location": {"directory": "x"}, "data": []})
+        return httpx.Response(200, json={"location": {"directory": "x"}, "data": {}})
+
+    client = make_client(model_handler)
+    with pytest.raises(OpenCodeUnavailableError):
+        await client.list_providers()
+
+
 async def test_error_taxonomy_maps_tags_and_statuses(
     make_client: Callable[..., OpenCodeServerClient],
 ) -> None:
