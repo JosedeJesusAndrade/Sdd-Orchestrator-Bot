@@ -16,6 +16,7 @@ Rules for this module:
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 
 V1_SESSION_ID = "ses_char0000000000000001"
@@ -796,3 +797,373 @@ V2_CLI_ERROR_NDJSON = (
     )
     + "\n"
 )
+
+# ── SQLite v2 schema + rows (session_v2/session_message/session_part) ────
+
+V2_DB_DIRECTORY = "C:/workspace/demo"
+
+V2_DB_CORE_DDL = """
+CREATE TABLE session_v2 (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    parent_id TEXT,
+    directory TEXT NOT NULL,
+    title TEXT,
+    version TEXT,
+    agent TEXT,
+    model TEXT,
+    time_created INTEGER NOT NULL,
+    time_updated INTEGER NOT NULL
+);
+CREATE TABLE session_message (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    time_created INTEGER NOT NULL,
+    time_updated INTEGER NOT NULL,
+    data TEXT NOT NULL
+);
+CREATE TABLE session_part (
+    message_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    call_id TEXT,
+    time_created INTEGER NOT NULL,
+    time_updated INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (message_id, ordinal)
+);
+"""
+
+V2_DB_LEGACY_DDL = """
+CREATE TABLE session (
+    id TEXT PRIMARY KEY,
+    project_id TEXT,
+    parent_id TEXT,
+    directory TEXT,
+    title TEXT,
+    agent TEXT,
+    model TEXT,
+    time_created INTEGER,
+    time_updated INTEGER
+);
+CREATE TABLE message (
+    id TEXT PRIMARY KEY,
+    session_id TEXT,
+    time_created INTEGER,
+    time_updated INTEGER,
+    data TEXT
+);
+CREATE TABLE part (
+    id TEXT PRIMARY KEY,
+    message_id TEXT,
+    session_id TEXT,
+    time_created INTEGER,
+    time_updated INTEGER,
+    data TEXT
+);
+"""
+
+V2_DB_DDL = V2_DB_CORE_DDL + V2_DB_LEGACY_DDL
+
+V2_DB_SESSION_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "ses_v2root1",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": V2_DB_DIRECTORY,
+        "title": "V2 root",
+        "version": "2.6.6",
+        "agent": "build",
+        "model": json.dumps({"providerID": "deepseek", "id": "deepseek-flash", "variant": "max"}),
+        "time_created": 1000,
+        "time_updated": 5000,
+    },
+    {
+        "id": "ses_v2only",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": V2_DB_DIRECTORY,
+        "title": "V2 only",
+        "version": "2.6.6",
+        "agent": None,
+        "model": None,
+        "time_created": 1500,
+        "time_updated": 6000,
+    },
+    {
+        "id": "ses_overlap",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": V2_DB_DIRECTORY,
+        "title": "V2 title wins",
+        "version": "2.6.6",
+        "agent": "v2-agent",
+        "model": json.dumps({"providerID": "deepseek", "id": "deepseek-flash"}),
+        "time_created": 800,
+        "time_updated": 7000,
+    },
+    {
+        "id": "ses_child",
+        "project_id": "proj_demo",
+        "parent_id": "ses_v2root1",
+        "directory": V2_DB_DIRECTORY,
+        "title": "V2 child",
+        "version": "2.6.6",
+        "agent": "build",
+        "model": None,
+        "time_created": 1100,
+        "time_updated": 99999,
+    },
+    {
+        "id": "ses_other",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": "C:/other",
+        "title": "Other directory",
+        "version": "2.6.6",
+        "agent": "build",
+        "model": None,
+        "time_created": 1200,
+        "time_updated": 9999,
+    },
+]
+
+V2_DB_LEGACY_SESSION_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "ses_overlap",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": V2_DB_DIRECTORY,
+        "title": "Legacy title loses",
+        "agent": "legacy-agent",
+        "model": None,
+        "time_created": 700,
+        "time_updated": 9000,
+    },
+    {
+        "id": "ses_legacyonly",
+        "project_id": "proj_demo",
+        "parent_id": None,
+        "directory": "C:\\workspace\\demo",
+        "title": "Legacy only",
+        "agent": "plan",
+        "model": json.dumps({"providerID": "legacy", "id": "model-x"}),
+        "time_created": 500,
+        "time_updated": 4000,
+    },
+    {
+        "id": "ses_legacychild",
+        "project_id": "proj_demo",
+        "parent_id": "ses_legacyonly",
+        "directory": V2_DB_DIRECTORY,
+        "title": "Legacy child",
+        "agent": "plan",
+        "model": None,
+        "time_created": 550,
+        "time_updated": 4001,
+    },
+]
+
+V2_DB_SESSION_MESSAGE_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "msg_v2_user1",
+        "session_id": "ses_v2root1",
+        "type": "user",
+        "seq": 0,
+        "time_created": 100,
+        "time_updated": 100,
+        "data": json.dumps({"text": "Hola v2", "time": {"created": 100}}),
+    },
+    {
+        "id": "msg_v2_a1",
+        "session_id": "ses_v2root1",
+        "type": "assistant",
+        "seq": 1,
+        "time_created": 200,
+        "time_updated": 200,
+        "data": json.dumps(
+            {
+                "time": {"created": 200},
+                "content": [
+                    {"type": "text", "text": "Inicio"},
+                    {"type": "reasoning", "text": "oculto"},
+                    {"type": "tool", "id": "call_1", "name": "bash"},
+                    {"type": "text", "text": "Final"},
+                ],
+            }
+        ),
+    },
+    {
+        "id": "msg_v2_a2",
+        "session_id": "ses_v2root1",
+        "type": "assistant",
+        "seq": 2,
+        "time_created": 300,
+        "time_updated": 300,
+        "data": json.dumps({"time": {"created": 300}, "content": []}),
+    },
+    {
+        "id": "msg_v2_hidden",
+        "session_id": "ses_v2root1",
+        "type": "assistant",
+        "seq": 3,
+        "time_created": 350,
+        "time_updated": 350,
+        "data": json.dumps(
+            {"time": {"created": 350}, "content": [{"type": "reasoning", "text": "solo"}]}
+        ),
+    },
+    {
+        "id": "msg_v2_system",
+        "session_id": "ses_v2root1",
+        "type": "system",
+        "seq": 4,
+        "time_created": 360,
+        "time_updated": 360,
+        "data": json.dumps({"text": "system hidden"}),
+    },
+    {
+        "id": "msg_v2_idle",
+        "session_id": "ses_v2root1",
+        "type": "idle",
+        "seq": 5,
+        "time_created": 370,
+        "time_updated": 370,
+        "data": json.dumps({"time": {"created": 370}}),
+    },
+    {
+        "id": "msg_v2_blank",
+        "session_id": "ses_v2root1",
+        "type": "assistant",
+        "seq": 6,
+        "time_created": 380,
+        "time_updated": 380,
+        "data": json.dumps(
+            {"time": {"created": 380}, "content": [{"type": "text", "text": "   "}]}
+        ),
+    },
+    {
+        "id": "msg_v2only_user",
+        "session_id": "ses_v2only",
+        "type": "user",
+        "seq": 0,
+        "time_created": 500,
+        "time_updated": 500,
+        "data": json.dumps({"text": "Solo v2", "time": {"created": 500}}),
+    },
+]
+
+V2_DB_SESSION_PART_ROWS: list[dict[str, Any]] = [
+    {
+        "message_id": "msg_v2_a2",
+        "session_id": "ses_v2root1",
+        "ordinal": 0,
+        "type": "reasoning",
+        "call_id": None,
+        "time_created": 300,
+        "time_updated": 300,
+        "data": json.dumps({"type": "reasoning", "text": "razonamiento privado"}),
+    },
+    {
+        "message_id": "msg_v2_a2",
+        "session_id": "ses_v2root1",
+        "ordinal": 1,
+        "type": "text",
+        "call_id": None,
+        "time_created": 300,
+        "time_updated": 300,
+        "data": json.dumps({"type": "text", "text": "Parte uno"}),
+    },
+    {
+        "message_id": "msg_v2_a2",
+        "session_id": "ses_v2root1",
+        "ordinal": 2,
+        "type": "text",
+        "call_id": None,
+        "time_created": 300,
+        "time_updated": 300,
+        "data": json.dumps({"type": "text", "text": "Parte dos"}),
+    },
+]
+
+V2_DB_LEGACY_MESSAGE_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "msg_v2_user1",
+        "session_id": "ses_v2root1",
+        "time_created": 100,
+        "time_updated": 100,
+        "data": json.dumps({"role": "user", "time": {"created": 100}}),
+    },
+    {
+        "id": "msg_legacy_only1",
+        "session_id": "ses_v2root1",
+        "time_created": 400,
+        "time_updated": 400,
+        "data": json.dumps({"role": "assistant", "time": {"created": 400}}),
+    },
+    {
+        "id": "msg_legacy_sess_user",
+        "session_id": "ses_legacyonly",
+        "time_created": 50,
+        "time_updated": 50,
+        "data": json.dumps({"role": "user", "time": {"created": 50}}),
+    },
+]
+
+V2_DB_LEGACY_PART_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "prt_legacy_overlap",
+        "message_id": "msg_v2_user1",
+        "session_id": "ses_v2root1",
+        "time_created": 100,
+        "time_updated": 100,
+        "data": json.dumps({"type": "text", "text": "LEGACY SHOULD NOT WIN"}),
+    },
+    {
+        "id": "prt_legacy_only1",
+        "message_id": "msg_legacy_only1",
+        "session_id": "ses_v2root1",
+        "time_created": 400,
+        "time_updated": 400,
+        "data": json.dumps({"type": "text", "text": "Legacy only"}),
+    },
+    {
+        "id": "prt_legacy_sess_user",
+        "message_id": "msg_legacy_sess_user",
+        "session_id": "ses_legacyonly",
+        "time_created": 50,
+        "time_updated": 50,
+        "data": json.dumps({"type": "text", "text": "Desde legacy"}),
+    },
+]
+
+# ── `opencode session list --format json` (v2 ms) ────────────────────────
+
+V2_SESSION_LIST_UPDATED_RECENT_MS = int(datetime(2020, 5, 19, 12, 34).timestamp() * 1000)
+V2_SESSION_LIST_UPDATED_OLD_MS = int(datetime(2020, 5, 19, 11, 30).timestamp() * 1000)
+V2_SESSION_LIST_ROWS: list[dict[str, Any]] = [
+    {
+        "id": "ses_char0101",
+        "title": "Sesion v2 reciente",
+        "updated": V2_SESSION_LIST_UPDATED_RECENT_MS,
+        "created": V2_SESSION_LIST_UPDATED_OLD_MS,
+        "projectId": "proj_demo",
+        "directory": V2_DB_DIRECTORY,
+    },
+    {
+        "id": "ses_char0102",
+        "title": "Sesion v2 anterior",
+        "updated": V2_SESSION_LIST_UPDATED_OLD_MS,
+        "created": V2_SESSION_LIST_UPDATED_OLD_MS,
+        "projectId": "proj_demo",
+        "directory": V2_DB_DIRECTORY,
+    },
+]
+V2_SESSION_LIST_OUTPUT = json.dumps(V2_SESSION_LIST_ROWS, ensure_ascii=False)
+V2_SESSION_LIST_PARSED: list[dict[str, Any]] = [
+    {"id": "ses_char0101", "title": "Sesion v2 reciente", "updated": "12:34 · 19/5/2020"},
+    {"id": "ses_char0102", "title": "Sesion v2 anterior", "updated": "11:30 · 19/5/2020"},
+]

@@ -1,12 +1,11 @@
 """OpenCode CLI client for running prompts and managing sessions."""
 
 import asyncio
-import json
 import re
-import subprocess
+from pathlib import Path
 from typing import Any
 
-from core_config import INTERNAL_SUBPROCESS_TIMEOUT, OPENCODE_CMD
+from core_config import INTERNAL_SUBPROCESS_TIMEOUT
 from utils.logging import get_module_logger
 
 logger = get_module_logger(__name__)
@@ -17,15 +16,13 @@ class OpenCodeDBError(RuntimeError):
 
 
 def _normalize_sql(sql: str) -> str:
-    """Flatten multi-line SQL so the CLI can receive it as one argv element.
+    """Flatten multi-line SQL into a single line.
 
-    On Windows ``OPENCODE_CMD`` usually resolves to ``opencode.CMD``, which
-    forwards its arguments through ``cmd.exe``. ``cmd.exe`` truncates an
-    argument at the first newline, so multi-line SQL reaches SQLite cut in half
-    and fails with "incomplete input". Whitespace inside single-quoted literals
-    is preserved verbatim (``''`` is treated as an escaped quote), and line /
-    block comments are dropped because collapsing a ``--`` comment into one line
-    would swallow the rest of the statement.
+    Kept as a pure helper for backward compatibility and direct-callers/tests:
+    whitespace inside single-quoted literals is preserved verbatim (``''`` is
+    treated as an escaped quote), and line / block comments are dropped because
+    collapsing a ``--`` comment into one line would swallow the rest of the
+    statement.
     """
     if "\n" not in sql and "\r" not in sql:
         return sql
@@ -90,13 +87,18 @@ async def query_opencode_db(
     *,
     raise_on_error: bool = False,
     timeout: float | None = None,
+    db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Execute a SQL query against opencode.db via CLI. Returns list of dicts.
+    """Execute a read-only SQL query directly against the OpenCode SQLite file.
+
+    OpenCode v2 removed the ``opencode db`` CLI command, so this wrapper keeps
+    its signature/error contract but always reads SQLite directly in read-only
+    mode (``mode=ro``) via :func:`opencode.db.read_sql_sync` in an executor
+    thread. It never spawns a subprocess.
 
     Args:
-        sql: The SQL to execute. It is flattened to a single line before being
-            handed to the CLI (see :func:`_normalize_sql`). The CLI has no
-            parameter binding, so callers that interpolate untrusted values MUST
+        sql: The SQL to execute. Normalized with :func:`_normalize_sql` for
+            compatibility. Callers that interpolate untrusted values MUST
             validate/escape them first.
         allowed_pattern: Optional guard applied to the identifier in
             ``WHERE <ident> = '<word>'``. It cannot understand aliased
@@ -104,13 +106,17 @@ async def query_opencode_db(
         raise_on_error: When true, failures raise ``OpenCodeDBError`` instead of
             logging and returning an empty list. Default preserves the historic
             best-effort behavior.
-        timeout: Per-call subprocess timeout in seconds. ``None`` uses
+        timeout: Per-call timeout in seconds. ``None`` uses
             ``INTERNAL_SUBPROCESS_TIMEOUT``.
+        db_path: Optional SQLite path override (tests/custom installs). ``None``
+            uses :func:`opencode.db.default_db_path`.
     """
+    from opencode.db import default_db_path, read_sql_sync
+
     effective_timeout = INTERNAL_SUBPROCESS_TIMEOUT if timeout is None else timeout
-    sql = _normalize_sql(sql)
+    normalized_sql = _normalize_sql(sql)
     if allowed_pattern:
-        match = re.search(r'WHERE\s+(\w+)\s*=\s*[\'"](\w+)[\'"]', sql)
+        match = re.search(r'WHERE\s+(\w+)\s*=\s*[\'"](\w+)[\'"]', normalized_sql)
         if match:
             identifier = match.group(2)
             if not re.match(allowed_pattern, identifier):
@@ -118,42 +124,40 @@ async def query_opencode_db(
                     "Blocked unsafe SQL query",
                     extra={
                         "event": "sql_blocked",
-                        "sql_preview": sql[:100].replace("\n", " "),
+                        "sql_preview": normalized_sql[:100].replace("\n", " "),
                     },
                 )
                 if raise_on_error:
                     raise OpenCodeDBError("Blocked unsafe SQL query")
                 return []
+    path = Path(db_path) if db_path is not None else default_db_path()
     try:
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
+        future = loop.run_in_executor(
             None,
-            lambda: subprocess.run(
-                [OPENCODE_CMD, "db", sql, "--format", "json"],
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=effective_timeout,
-            ),
+            lambda: read_sql_sync(normalized_sql, path, timeout=effective_timeout),
         )
-        if result.returncode != 0:
-            logger.warning(
-                "DB query failed",
-                extra={
-                    "event": "db_query_failed",
-                    "returncode": result.returncode,
-                    "stderr": result.stderr.strip()[:100],
-                },
-            )
-            if raise_on_error:
-                raise OpenCodeDBError(
-                    f"DB query failed with returncode {result.returncode}: "
-                    f"{result.stderr.strip()[:200]}"
-                )
-            return []
-        return json.loads(result.stdout) if result.stdout.strip() else []
-    except OpenCodeDBError:
-        raise
+        return await asyncio.wait_for(future, timeout=effective_timeout)
+    except OpenCodeDBError as e:
+        logger.warning(
+            "DB query failed",
+            extra={
+                "event": "db_query_failed",
+                "error_type": type(e).__name__,
+                "error": str(e)[:100],
+            },
+        )
+        if raise_on_error:
+            raise
+        return []
+    except TimeoutError as e:
+        logger.warning(
+            "DB query timed out",
+            extra={"event": "db_query_failed", "timeout_s": effective_timeout},
+        )
+        if raise_on_error:
+            raise OpenCodeDBError(f"DB query timed out after {effective_timeout}s") from e
+        return []
     except Exception as e:
         logger.warning(
             "DB query error",

@@ -1,15 +1,14 @@
 """Tests for the direct (SQLite) OpenCode history reader.
 
 Covers :mod:`opencode.db` (the reader itself) and the ``direct=True`` path of
-:class:`opencode.sessions.OpenCodeSessions`, including the CLI fallback when the
-database cannot be opened.
+:class:`opencode.sessions.OpenCodeSessions`. There is no CLI fallback in v2:
+when the database cannot be opened the strict error propagates.
 """
 
 from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -130,29 +129,8 @@ async def test_open_sessions_direct_reads_dtos(tmp_path: Path) -> None:
     assert _build_get_session_sql("ses_abc")  # sanity: builder import is used
 
 
-async def test_open_sessions_direct_falls_back_to_the_cli(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    calls: list[str] = []
-
-    async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
-        calls.append(sql)
-        return [
-            {
-                "real_id": "ses_abc",
-                "title": "Desde CLI",
-                "created_at": 1,
-                "updated_at": 2,
-                "message_count": 0,
-                "directory": "C:/project",
-                "agent": "build",
-            }
-        ]
-
-    monkeypatch.setattr("opencode.sessions.query_opencode_db", fake_query)
+async def test_open_sessions_direct_missing_db_raises(tmp_path: Path) -> None:
     sessions = OpenCodeSessions("C:/project", direct=True, db_path=tmp_path / "missing.db")
 
-    summaries = await sessions.list_sessions()
-
-    assert calls, "the CLI fallback must run when the DB is missing"
-    assert summaries[0].title == "Desde CLI"
+    with pytest.raises(OpenCodeDBError):
+        await sessions.list_sessions()

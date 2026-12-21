@@ -265,15 +265,17 @@ async def test_sessions_directory_is_injected(
     assert isinstance(agent, OpenCodeSessions)
     sqls: list[str] = []
 
-    async def fake_direct(sql: str, *, db_path: Path | None = None) -> list[dict[str, object]]:
+    async def fake_direct(
+        sql: str,
+        **kwargs: object,
+    ) -> list[dict[str, object]]:
         sqls.append(sql)
         return []
 
-    monkeypatch.setattr(opencode_sessions, "query_opencode_db_direct", fake_direct)
+    monkeypatch.setattr(opencode_sessions, "query_opencode_db", fake_direct)
 
     assert await agent.list_sessions() == []
-    assert sqls
-    assert f"s.directory = '{project.as_posix()}'" in sqls[0]
+    assert any(f"s.directory = '{project.as_posix()}'" in sql for sql in sqls)
 
 
 # ── Provider registration (previously-untested coverage gap) ───────────

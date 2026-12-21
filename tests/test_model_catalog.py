@@ -229,8 +229,7 @@ async def test_http_happy_path_filters_groups_and_marks_default() -> None:
     assert [request.url.path for request in requests] == ["/api/provider", "/api/model"]
     assert client.directory == expected_directory
     assert all(
-        request.url.params.get("location[directory]") == expected_directory
-        for request in requests
+        request.url.params.get("location[directory]") == expected_directory for request in requests
     )
     assert snapshot.source == "http"
     assert snapshot.degraded is False

@@ -1,14 +1,13 @@
 """OpenCode implementation of the read-only agent-session seam.
 
-Queries go through ``self._query``: by default the tested CLI adapter
-(``query_opencode_db``), or — when ``direct=True``, the production default in
-:func:`services.composition.build_prompt_stack` — the OpenCode SQLite file read
-directly (``query_opencode_db_direct``), which avoids the ~2 s Node boot per
-call. A failed direct read falls back to the CLI. SQL is interpolated because
-the CLI offers no parameter binding: every ``real_id`` is validated with
-:func:`is_valid_real_id` and every interpolated string is quote-escaped with the
-SQL-standard ``''`` rule. ``allowed_pattern`` is NOT used because its guard
-cannot see aliased predicates (``s.directory``, ``m.session_id``).
+Every query goes through ``self._query``, which reads the OpenCode SQLite file
+directly in read-only mode (``mode=ro``) via :func:`query_opencode_db` (no CLI
+subprocess). When the v2 tables (``session_v2`` + ``session_message``) exist,
+reads prefer those tables, union legacy-only rows and dedupe by id preferring
+v2; legacy-only databases and rows use the unchanged legacy SQL/mapping. SQL is
+interpolated because SQLite has no parameter binding here: every ``real_id`` is
+validated with :func:`is_valid_real_id` and every interpolated string is
+quote-escaped with the SQL-standard ``''`` rule.
 """
 
 from __future__ import annotations
@@ -17,8 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from core_config import BASE_DIR
-from opencode.client import OpenCodeDBError, query_opencode_db
-from opencode.db import query_opencode_db_direct
+from opencode.client import query_opencode_db
 from services.agent_sessions import (
     ConversationSummary,
     InvalidSessionIdError,
@@ -26,13 +24,24 @@ from services.agent_sessions import (
     MessagePart,
     is_valid_real_id,
 )
-from utils.logging import get_module_logger
+from services.opencode_v2.db import (
+    build_v2_count_sql,
+    build_v2_get_session_sql,
+    build_v2_legacy_messages_sql,
+    build_v2_list_sql,
+    build_v2_messages_page_sql,
+    clamp_limit,
+    has_v2_tables,
+    normalize_directory,
+    normalize_v2_message,
+    sql_quote,
+)
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 HISTORY_QUERY_TIMEOUT = 20.0
 
-logger = get_module_logger(__name__)
+_TABLES_SQL = "SELECT name FROM sqlite_master WHERE type = 'table'"
 
 # ── SQL builders (pure; exercised directly against a tmp sqlite DB) ────
 
@@ -128,7 +137,7 @@ def _to_summary(row: dict[str, Any]) -> ConversationSummary:
         created_at=int(row.get("created_at") or 0),
         updated_at=int(row.get("updated_at") or 0),
         message_count=int(row.get("message_count") or 0),
-        directory=str(row.get("directory") or ""),
+        directory=normalize_directory(str(row.get("directory") or "")),
         agent=str(row.get("agent") or ""),
     )
 
@@ -177,6 +186,15 @@ def _rows_to_messages(rows: list[dict[str, Any]]) -> list[Message]:
     ]
 
 
+def _table_names(rows: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    for row in rows:
+        name = row.get("name")
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
 # ── Implementation ─────────────────────────────────────────────────────
 
 
@@ -191,14 +209,13 @@ class OpenCodeSessions:
         db_path: str | Path | None = None,
     ) -> None:
         self._default_directory = Path(default_directory)
-        # ``direct`` reads the SQLite file directly (production, via the
-        # composition root). It defaults to False so unit tests keep exercising
-        # the CLI adapter and every existing caller keeps its behavior.
+        # Retained for call-site/API compatibility: both paths now read SQLite
+        # directly (OpenCode v2 has no ``opencode db`` CLI).
         self._direct = direct
         self._db_path = Path(db_path) if db_path is not None else None
 
     def _directory(self, directory: str | None) -> str:
-        return Path(directory or self._default_directory).as_posix()
+        return normalize_directory(directory or self._default_directory)
 
     @staticmethod
     def _validate(real_id: str) -> None:
@@ -206,31 +223,43 @@ class OpenCodeSessions:
             raise InvalidSessionIdError(real_id)
 
     async def _query(self, sql: str) -> list[dict[str, Any]]:
-        """Run a read-only history query (direct SQLite, CLI fallback)."""
-        if self._direct:
-            try:
-                return await query_opencode_db_direct(sql, db_path=self._db_path)
-            except OpenCodeDBError:
-                logger.warning(
-                    "Direct OpenCode DB read failed; falling back to the CLI",
-                    extra={"event": "opencode_db_direct_fallback"},
-                )
+        """Run a read-only history query directly against SQLite."""
         return await query_opencode_db(
             sql,
             raise_on_error=True,
             timeout=HISTORY_QUERY_TIMEOUT,
+            db_path=self._db_path,
         )
+
+    async def _tables(self) -> set[str]:
+        return _table_names(await self._query(_TABLES_SQL))
 
     async def list_sessions(
         self, directory: str | None = None, limit: int = DEFAULT_LIMIT
     ) -> list[ConversationSummary]:
-        sql = _build_list_sql(self._directory(directory), limit)
+        target_directory = self._directory(directory)
+        tables = await self._tables()
+        if has_v2_tables(tables):
+            sql = build_v2_list_sql(
+                target_directory,
+                limit,
+                include_legacy="session" in tables,
+                include_legacy_messages={"message", "part"} <= tables,
+                include_session_part="session_part" in tables,
+            )
+        else:
+            sql = _build_list_sql(target_directory, limit)
         rows = await self._query(sql)
         return [_to_summary(row) for row in rows]
 
     async def count_sessions(self, directory: str | None = None) -> int:
         """Exact, uncapped count (the list page caps at :data:`MAX_LIMIT`)."""
-        sql = _build_count_sql(self._directory(directory))
+        target_directory = self._directory(directory)
+        tables = await self._tables()
+        if has_v2_tables(tables):
+            sql = build_v2_count_sql(target_directory, include_legacy="session" in tables)
+        else:
+            sql = _build_count_sql(target_directory)
         rows = await self._query(sql)
         if not rows:
             return 0
@@ -240,12 +269,98 @@ class OpenCodeSessions:
         self, real_id: str, limit: int = DEFAULT_LIMIT, before: int | None = None
     ) -> list[Message]:
         self._validate(real_id)
-        sql = _build_messages_sql(real_id, limit, before)
-        rows = await self._query(sql)
-        return _rows_to_messages(rows)
+        clamped_limit = clamp_limit(limit)
+        tables = await self._tables()
+        if not has_v2_tables(tables):
+            sql = _build_messages_sql(real_id, clamped_limit, before)
+            rows = await self._query(sql)
+            return _rows_to_messages(rows)
+        return await self._get_v2_messages(real_id, clamped_limit, before, tables)
+
+    async def _v2_parts_for_rows(
+        self, rows: list[dict[str, Any]]
+    ) -> dict[str, list[dict[str, Any]]]:
+        message_ids: list[str] = []
+        for row in rows:
+            if row.get("type") != "assistant":
+                continue
+            message_id = row.get("id")
+            if isinstance(message_id, str) and message_id and message_id not in message_ids:
+                message_ids.append(message_id)
+        if not message_ids:
+            return {}
+        id_list = ", ".join(f"'{sql_quote(message_id)}'" for message_id in message_ids)
+        part_rows = await self._query(
+            "SELECT message_id, ordinal, type, data FROM session_part "
+            f"WHERE message_id IN ({id_list}) AND type = 'text' "
+            "ORDER BY message_id, ordinal"
+        )
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for part_row in part_rows:
+            message_id = part_row.get("message_id")
+            if isinstance(message_id, str) and message_id:
+                grouped.setdefault(message_id, []).append(part_row)
+        return grouped
+
+    async def _get_v2_messages(
+        self,
+        real_id: str,
+        limit: int,
+        before: int | None,
+        tables: set[str],
+    ) -> list[Message]:
+        include_parts = "session_part" in tables
+        page_size = clamp_limit(max(limit * 4, 50))
+        entries: dict[str, tuple[tuple[int, int, str], Message]] = {}
+        offset = 0
+        while len(entries) < limit:
+            rows = await self._query(
+                build_v2_messages_page_sql(real_id, page_size, before, offset=offset)
+            )
+            if not rows:
+                break
+            parts_by_message = await self._v2_parts_for_rows(rows) if include_parts else {}
+            for row in rows:
+                message_id = row.get("id")
+                if not isinstance(message_id, str) or not message_id:
+                    continue
+                message = normalize_v2_message(row, parts_by_message.get(message_id, []))
+                if message is None:
+                    continue
+                seq_value = row.get("seq")
+                seq = (
+                    seq_value
+                    if isinstance(seq_value, int) and not isinstance(seq_value, bool)
+                    else 0
+                )
+                entries[message_id] = ((message.timestamp, seq, message_id), message)
+                if len(entries) >= limit:
+                    break
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
+
+        if {"message", "part"} <= tables:
+            legacy_rows = await self._query(build_v2_legacy_messages_sql(real_id, before))
+            for message in _rows_to_messages(legacy_rows):
+                entries.setdefault(message.id, ((message.timestamp, 0, message.id), message))
+
+        ordered = [message for _, message in sorted(entries.values(), key=lambda item: item[0])]
+        if len(ordered) > limit:
+            ordered = ordered[-limit:]
+        return ordered
 
     async def get_session(self, real_id: str) -> ConversationSummary | None:
         self._validate(real_id)
-        sql = _build_get_session_sql(real_id)
+        tables = await self._tables()
+        if has_v2_tables(tables):
+            sql = build_v2_get_session_sql(
+                real_id,
+                include_legacy="session" in tables,
+                include_legacy_messages={"message", "part"} <= tables,
+                include_session_part="session_part" in tables,
+            )
+        else:
+            sql = _build_get_session_sql(real_id)
         rows = await self._query(sql)
         return _to_summary(rows[0]) if rows else None

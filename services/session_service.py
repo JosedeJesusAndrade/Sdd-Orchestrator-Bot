@@ -214,34 +214,67 @@ def _default_invalidate_sessions_cache() -> None:
     invalidate_opencode_sessions_cache()
 
 
+def _db_table_names(rows: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    for row in rows:
+        name = row.get("name")
+        if isinstance(name, str) and name:
+            names.add(name)
+    return names
+
+
 async def default_session_stats(real_id: str) -> dict[str, Any]:
-    """Query OpenCode's DB for message count / created_at / model.
+    """Query OpenCode's DB for visible message count / created_at / model.
 
     Validates ``real_id`` BEFORE any SQL so untrusted input is never
-    interpolated (R-PORT-04). The two queries are unchanged from the previous
-    inline implementation.
+    interpolated (R-PORT-04). Prefers v2 tables (``session_message`` visible
+    predicate + ``session_v2`` row) with legacy fallback when v2 tables are
+    absent; reads go directly to SQLite via ``query_opencode_db`` (no CLI).
 
     This is the PUBLIC default injected by ``composition`` (R-PORT-01); the
     private ``_default_session_stats`` name is kept as a thin alias for backward
     compatibility with existing callers.
     """
     from opencode.client import query_opencode_db
+    from services.opencode_v2.db import build_visible_count_sql, has_v2_tables
 
     data: dict[str, Any] = {}
     if not is_valid_real_id(real_id):
         return data
 
-    msg_rows = await query_opencode_db(
-        f"SELECT COUNT(*) as count FROM message WHERE session_id = '{real_id}'",
+    table_rows = await query_opencode_db(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
         raise_on_error=True,
     )
+    tables = _db_table_names(table_rows)
+    if has_v2_tables(tables):
+        count_sql = build_visible_count_sql(
+            real_id,
+            include_parts="session_part" in tables,
+            include_legacy_messages={"message", "part"} <= tables,
+        )
+    else:
+        count_sql = f"SELECT COUNT(*) as count FROM message WHERE session_id = '{real_id}'"
+    msg_rows = await query_opencode_db(count_sql, raise_on_error=True)
     if msg_rows:
         data["message_count"] = msg_rows[0].get("count", "?")
 
-    session_rows = await query_opencode_db(
-        f"SELECT time_created, model FROM session WHERE id = '{real_id}'",
-        raise_on_error=True,
-    )
+    session_rows: list[dict[str, Any]]
+    if has_v2_tables(tables) and "session_v2" in tables:
+        session_rows = await query_opencode_db(
+            f"SELECT time_created, model FROM session_v2 WHERE id = '{real_id}'",
+            raise_on_error=True,
+        )
+        if not session_rows and "session" in tables:
+            session_rows = await query_opencode_db(
+                f"SELECT time_created, model FROM session WHERE id = '{real_id}'",
+                raise_on_error=True,
+            )
+    else:
+        session_rows = await query_opencode_db(
+            f"SELECT time_created, model FROM session WHERE id = '{real_id}'",
+            raise_on_error=True,
+        )
     if session_rows:
         row = session_rows[0]
         created_at = _ms_to_iso(row.get("time_created"))
@@ -588,7 +621,7 @@ class SessionService:
         )
         for table in tables:
             name = table.get("name", "")
-            if not name:
+            if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9_]+", name):
                 continue
             columns = await query_opencode_db(
                 f"PRAGMA table_info({name})", allowed_pattern=r"^[a-zA-Z0-9_]+$"

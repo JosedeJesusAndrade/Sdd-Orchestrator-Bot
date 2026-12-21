@@ -126,14 +126,22 @@ from __future__ import annotations
 # and follow-up edge tests; +27 unit):
 # unit=1304, component=534, integration=478, architecture=56, static=72, e2e=4
 # (B=2276, G=128, E=4, T=2448).
+# Plus opencode-v2-migration P4 (v2 DB/discovery characterization +18 unit;
+# test_opencode_db missing-DB no-CLI-fallback override reclassified from
+# component to file-default integration):
+# unit=1322, component=533, integration=479, architecture=56, static=72, e2e=4
+# (B=2296, G=128, E=4, T=2466).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
     # P3: +27 unit (v2 model catalog file +12, v2 CLI parsing file +13,
     # v2 backend permission re-dispatch +1, client list_providers envelope +1).
-    'unit': 1304,
-    'component': 534,
-    'integration': 478,
+    # P4: +16 unit (v2 DB/discovery characterization file), +2 unit
+    # (test_session_parse JSON cases); component -1 / integration +1
+    # (test_opencode_db missing-DB test now file-default integration).
+    'unit': 1322,
+    'component': 533,
+    'integration': 479,
     'architecture': 56,
     'static': 72,
     'e2e': 4,
@@ -254,6 +262,7 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_characterization_v2_backend_behavior.py': 'unit',
     'tests/test_characterization_v2_cli_parsing.py': 'unit',
     'tests/test_characterization_v2_client_contract.py': 'unit',
+    'tests/test_characterization_v2_db_and_discovery.py': 'unit',
     'tests/test_characterization_v2_event_normalization.py': 'unit',
     'tests/test_characterization_v2_history_mapping.py': 'unit',
     'tests/test_characterization_v2_manager_health.py': 'unit',
@@ -480,7 +489,6 @@ OVERRIDES: dict[str, str] = {
     'tests/test_log_format_selection.py::test_make_formatter_text_returns_keyvalue_formatter': 'unit',
     'tests/test_log_format_selection.py::test_make_formatter_unknown_falls_back_to_text': 'unit',
     'tests/test_opencode_db.py::test_default_db_path_honors_the_override': 'unit',
-    'tests/test_opencode_db.py::test_open_sessions_direct_falls_back_to_the_cli': 'component',
     'tests/test_opencode_sessions.py::test_catalog_sql_excludes_children_and_unknown_ids': 'integration',
     'tests/test_opencode_sessions.py::test_catalog_sql_returns_a_root_session': 'integration',
     'tests/test_opencode_sessions.py::test_count_sql_counts_only_root_sessions_of_the_directory': 'integration',

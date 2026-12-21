@@ -13,6 +13,7 @@ from typing import Any
 
 from core_config import DEFAULT_SESSION_NAME, INTERNAL_SUBPROCESS_TIMEOUT, OPENCODE_CMD
 from core_config import SESSION_DB as SESSION_DB
+from services.opencode_v2.db import format_session_updated
 from utils.logging import get_module_logger, log_exception
 
 logger = get_module_logger(__name__)
@@ -117,9 +118,34 @@ async def load_session_map_safe() -> dict[str, Any]:
         return _session_map_cache.copy()
 
 
-def parse_opencode_session_list(output: str) -> list[dict[str, Any]]:
-    """Parse 'opencode session list' output into list of {id, title, updated}."""
-    sessions = []
+def _parse_json_session_list(output: str) -> list[dict[str, Any]] | None:
+    stripped = output.strip()
+    if not stripped.startswith("["):
+        return None
+    try:
+        parsed = json.loads(stripped)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(parsed, list) or not all(isinstance(item, dict) for item in parsed):
+        return None
+    sessions: list[dict[str, Any]] = []
+    for item in parsed:
+        raw_id = item.get("id")
+        if not isinstance(raw_id, str) or not raw_id:
+            continue
+        raw_title = item.get("title")
+        sessions.append(
+            {
+                "id": raw_id,
+                "title": raw_title if isinstance(raw_title, str) else "",
+                "updated": format_session_updated(item.get("updated")),
+            }
+        )
+    return sessions
+
+
+def _parse_legacy_session_list(output: str) -> list[dict[str, Any]]:
+    sessions: list[dict[str, Any]] = []
     for line in output.strip().split("\n"):
         # Format: ses_XXX  Title (with spaces)   HH:MM
         # or:      ses_XXX  Title                HH:MM · DD/M/YYYY
@@ -134,6 +160,14 @@ def parse_opencode_session_list(output: str) -> list[dict[str, Any]]:
                     "updated": match.group(3).strip(),
                 }
             )
+    return sessions
+
+
+def parse_opencode_session_list(output: str) -> list[dict[str, Any]]:
+    """Parse 'opencode session list --format json' with legacy text fallback."""
+    sessions = _parse_json_session_list(output)
+    if sessions is None:
+        sessions = _parse_legacy_session_list(output)
     # O5: Warn if parser returned nothing but input had content (format may have changed)
     if not sessions and output.strip():
         logger.warning(
@@ -147,7 +181,7 @@ def parse_opencode_session_list(output: str) -> list[dict[str, Any]]:
 
 
 async def fetch_opencode_sessions() -> list[dict[str, Any]]:
-    """Run 'opencode session list' and parse output. Cached with TTL (P4)."""
+    """Run 'opencode session list --format json' and parse. Cached with TTL (P4)."""
     global _opencode_sessions_cache, _opencode_sessions_cache_time
     now = time.time()
     if (
@@ -161,7 +195,7 @@ async def fetch_opencode_sessions() -> list[dict[str, Any]]:
         result = await loop.run_in_executor(
             None,
             lambda: subprocess.run(
-                [OPENCODE_CMD, "session", "list"],
+                [OPENCODE_CMD, "session", "list", "--format", "json"],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

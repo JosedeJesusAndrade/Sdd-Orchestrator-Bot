@@ -128,9 +128,7 @@ class FakeStore:
     async def update_session_id(self, conversation_id: Any, real_id: str) -> None:
         self.updated_ids.append((conversation_id, real_id))
 
-    async def update_session_id_for(
-        self, conversation_id: Any, name: str, real_id: str
-    ) -> bool:
+    async def update_session_id_for(self, conversation_id: Any, name: str, real_id: str) -> bool:
         target = next((s for s in self.sessions if s.name == name), None)
         if target is None or target.real_id is not None:
             return False
@@ -492,9 +490,7 @@ async def test_resolve_or_active_rejects_blank() -> None:
 
 
 async def test_resolve_or_active_by_name_strips_whitespace() -> None:
-    store = FakeStore(
-        [_session("chat-1", "ses_1"), _session("default", is_active=True)]
-    )
+    store = FakeStore([_session("chat-1", "ses_1"), _session("default", is_active=True)])
 
     session = await _service(store).resolve_or_active(conv(42), "  chat-1 ")
 
@@ -824,8 +820,9 @@ async def test_enrich_uses_real_columns_and_normalizes_values(
         "created_at": "2026-05-19T00:00:00+00:00",
         "model": "deepseek/deepseek-v4-pro",
     }
-    assert len(queries) == 2
-    session_sql = next(sql for sql, _ in queries if "FROM session" in sql)
+    data_queries = [(sql, kwargs) for sql, kwargs in queries if "sqlite_master" not in sql]
+    assert len(data_queries) == 2
+    session_sql = next(sql for sql, _ in data_queries if "FROM session" in sql)
     assert "time_created" in session_sql
     assert "created_at" not in session_sql
     assert all(kwargs["raise_on_error"] is True for _, kwargs in queries)

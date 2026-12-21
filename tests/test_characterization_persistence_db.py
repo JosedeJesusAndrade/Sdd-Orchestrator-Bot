@@ -1,17 +1,19 @@
-"""Characterization: session/DB persistence + v1 CLI SQL/parser semantics.
+"""Characterization: session/DB persistence + v2 SQL/parser semantics.
 
 Covers gaps in ``test_session_parse``/``test_opencode_sessions``/
-``test_opencode_db``/``test_session_stats_port``: session-list CLI invocation,
-TTL cache/invalidation/failure modes, direct DB path env resolution, SQL
-normalization edge cases, ``opencode db`` command/error taxonomy, legacy stats
-SQL/time/model normalization, and row-to-message grouping details.
+``test_opencode_db``/``test_session_stats_port``: session-list JSON CLI
+invocation, TTL cache/invalidation/failure modes, direct DB path env
+resolution, SQL normalization edge cases, direct read-only SQLite error
+taxonomy (no ``opencode db``), v2/legacy stats SQL/time/model normalization,
+and row-to-message grouping details.
 
-Golden v1 CLI/list output lives in ``tests/characterization_fixtures.py``.
+Golden v2 CLI/list output lives in ``tests/characterization_fixtures.py``.
 """
 
 from __future__ import annotations
 
 import logging
+import sqlite3
 import subprocess
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -21,6 +23,7 @@ from typing import Any
 import pytest
 
 from core_config import INTERNAL_SUBPROCESS_TIMEOUT, OPENCODE_CMD
+from opencode import client as opencode_client
 from opencode.client import OpenCodeDBError, _normalize_sql, query_opencode_db
 from opencode.db import DB_PATH_ENV, default_db_path
 from opencode.sessions import _rows_to_messages
@@ -34,7 +37,10 @@ from services.session_service import (
     _normalize_model,
     default_session_stats,
 )
-from tests.characterization_fixtures import V1_SESSION_LIST_OUTPUT
+from tests.characterization_fixtures import (
+    V2_SESSION_LIST_OUTPUT,
+    V2_SESSION_LIST_PARSED,
+)
 
 VALID_SID = "ses_abc123"
 
@@ -64,26 +70,23 @@ def test_parse_session_list_warns_when_unparseable_output_is_nonempty(
     assert "oc_session_parse_empty" in events
 
 
-async def test_fetch_opencode_sessions_invokes_v1_cli_parses_and_caches(
+async def test_fetch_opencode_sessions_invokes_v2_cli_parses_and_caches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[list[str], dict[str, Any]]] = []
 
     def fake_run(argv: list[str], **kwargs: Any) -> Any:
         calls.append((argv, kwargs))
-        return _completed(argv, stdout=V1_SESSION_LIST_OUTPUT)
+        return _completed(argv, stdout=V2_SESSION_LIST_OUTPUT)
 
     monkeypatch.setattr("persistence.sessions.subprocess.run", fake_run)
 
     first = await fetch_opencode_sessions()
     second = await fetch_opencode_sessions()
 
-    assert calls[0][0] == [OPENCODE_CMD, "session", "list"]
+    assert calls[0][0] == [OPENCODE_CMD, "session", "list", "--format", "json"]
     assert calls[0][1]["timeout"] == INTERNAL_SUBPROCESS_TIMEOUT
-    assert first == [
-        {"id": "ses_char0001", "title": "Mi sesión de prueba", "updated": "12:34"},
-        {"id": "ses_char0002", "title": "Otra sesión", "updated": "11:30 · 19/5/2026"},
-    ]
+    assert first == V2_SESSION_LIST_PARSED
     assert second == first
     assert len(calls) == 1
 
@@ -106,7 +109,7 @@ async def test_fetch_opencode_sessions_failures_return_empty_and_are_not_cached(
             raise subprocess.TimeoutExpired(cmd="opencode", timeout=1)
         if mode["value"] == "error":
             raise RuntimeError("spawn failed")
-        return _completed(argv, stdout=V1_SESSION_LIST_OUTPUT)
+        return _completed(argv, stdout=V2_SESSION_LIST_OUTPUT)
 
     monkeypatch.setattr("persistence.sessions.subprocess.run", fake_run)
 
@@ -148,55 +151,70 @@ def test_normalize_sql_edge_cases() -> None:
     assert _normalize_sql("SELECT 'a -- b\nc' FROM t") == "SELECT 'a -- b\nc' FROM t"
 
 
-async def test_query_opencode_db_command_shape_and_error_modes(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_query_opencode_db_direct_sqlite_shape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    captured: list[tuple[list[str], dict[str, Any]]] = []
+    db_file = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db_file)
+    try:
+        conn.execute("CREATE TABLE sample (answer INTEGER)")
+        conn.execute("INSERT INTO sample VALUES (1)")
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv(DB_PATH_ENV, str(db_file))
 
-    def fake_run(argv: list[str], **kwargs: Any) -> Any:
-        captured.append((argv, kwargs))
-        return _completed(argv, stdout='[{"answer": 1}]')
+    def fail_run(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("opencode db subprocess must not be invoked")
 
-    monkeypatch.setattr("opencode.client.subprocess.run", fake_run)
+    monkeypatch.setattr(subprocess, "run", fail_run)
+    assert not hasattr(opencode_client, "subprocess")
 
-    rows = await query_opencode_db("SELECT 1", timeout=5)
+    rows = await query_opencode_db("SELECT answer FROM sample", timeout=5)
 
     assert rows == [{"answer": 1}]
-    assert captured[0][0] == [OPENCODE_CMD, "db", "SELECT 1", "--format", "json"]
-    assert captured[0][1]["timeout"] == 5
 
 
 async def test_query_opencode_db_failure_modes_best_effort_vs_strict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    db_file = tmp_path / "opencode.db"
+    conn = sqlite3.connect(db_file)
+    try:
+        conn.execute("CREATE TABLE sample (answer INTEGER)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setenv(DB_PATH_ENV, str(tmp_path / "missing.db"))
+    assert await query_opencode_db("SELECT 1") == []
+    with pytest.raises(OpenCodeDBError):
+        await query_opencode_db("SELECT 1", raise_on_error=True)
+
+    monkeypatch.setenv(DB_PATH_ENV, str(db_file))
+    assert await query_opencode_db("SELECT * FROM missing_table") == []
+    with pytest.raises(OpenCodeDBError):
+        await query_opencode_db("SELECT * FROM missing_table", raise_on_error=True)
+
+    def timed_out(sql: str, db_path: Path, *, timeout: float = 5.0) -> list[dict[str, Any]]:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("opencode.db.read_sql_sync", timed_out)
+    assert await query_opencode_db("SELECT 1") == []
+    with pytest.raises(OpenCodeDBError, match="timed out"):
+        await query_opencode_db("SELECT 1", raise_on_error=True)
+
+
+async def test_query_opencode_db_allowed_pattern_blocks_before_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mode = {"value": "nonzero"}
+    calls: list[str] = []
 
-    def fake_run(argv: list[str], **kwargs: Any) -> Any:
-        if mode["value"] == "nonzero":
-            return _completed(argv, returncode=2, stderr="syntax error near x")
-        if mode["value"] == "badjson":
-            return _completed(argv, stdout="{not json")
-        raise subprocess.TimeoutExpired(cmd="opencode", timeout=1)
+    def fake_read(sql: str, db_path: Path, *, timeout: float = 5.0) -> list[dict[str, Any]]:
+        calls.append(sql)
+        return []
 
-    monkeypatch.setattr("opencode.client.subprocess.run", fake_run)
-
-    for value in ("nonzero", "badjson", "timeout"):
-        mode["value"] = value
-        assert await query_opencode_db("SELECT 1") == []
-        with pytest.raises(OpenCodeDBError):
-            await query_opencode_db("SELECT 1", raise_on_error=True)
-
-
-async def test_query_opencode_db_allowed_pattern_blocks_before_subprocess(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[list[str]] = []
-
-    def fake_run(argv: list[str], **kwargs: Any) -> Any:
-        calls.append(argv)
-        return _completed(argv, stdout="[]")
-
-    monkeypatch.setattr("opencode.client.subprocess.run", fake_run)
+    monkeypatch.setattr("opencode.db.read_sql_sync", fake_read)
     sql = "SELECT * FROM t WHERE x = 'unsafe'"
     allowed = r"^safe$"
 
@@ -209,16 +227,25 @@ async def test_query_opencode_db_allowed_pattern_blocks_before_subprocess(
 # ── SessionService stats/time/model normalization ──────────────────────
 
 
-async def test_default_session_stats_v1_sql_and_value_mapping(
+async def test_default_session_stats_v2_sql_and_value_mapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    queries: list[str] = []
+    queries: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_query(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
-        queries.append(sql)
-        if "COUNT(*)" in sql:
+        queries.append((sql, kwargs))
+        if "sqlite_master" in sql:
+            return [
+                {"name": "session_v2"},
+                {"name": "session_message"},
+                {"name": "session_part"},
+                {"name": "session"},
+                {"name": "message"},
+                {"name": "part"},
+            ]
+        if "FROM session_message sm" in sql:
             return [{"count": "5"}]
-        if "FROM session" in sql:
+        if "FROM session_v2" in sql:
             return [
                 {
                     "time_created": 1_700_000_000_000,
@@ -237,9 +264,14 @@ async def test_default_session_stats_v1_sql_and_value_mapping(
         "created_at": expected_iso,
         "model": "deepseek/deepseek-flash",
     }
-    assert len(queries) == 2
-    assert f"FROM message WHERE session_id = '{VALID_SID}'" in queries[0]
-    assert f"FROM session WHERE id = '{VALID_SID}'" in queries[1]
+    queries_sql = [sql for sql, _ in queries]
+    assert len(queries) == 3
+    count_sql = next(sql for sql in queries_sql if "FROM session_message sm" in sql)
+    session_sql = next(sql for sql in queries_sql if "FROM session_v2" in sql)
+    assert f"sm.session_id = '{VALID_SID}'" in count_sql
+    assert "session_part" in count_sql
+    assert f"FROM session_v2 WHERE id = '{VALID_SID}'" in session_sql
+    assert all(kwargs["raise_on_error"] is True for _, kwargs in queries)
 
 
 def test_ms_to_iso_and_normalize_model_variants() -> None:

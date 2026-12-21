@@ -1,14 +1,13 @@
 """Direct read-only access to the OpenCode SQLite database.
 
-The CLI adapter (:func:`opencode.client.query_opencode_db`) is convenient but
-boots a Node process per call (~2 s on this machine). The history seam only
-READS, so we can talk to the very same SQLite file directly and answer in
-milliseconds. Each query opens a short-lived ``mode=ro`` connection and closes
-it, so a concurrent writer (the OpenCode server/CLI) is never disturbed and we
-always see the last committed snapshot.
+OpenCode v2 removed the ``opencode db`` CLI command, so every DB reader goes
+through this module. Each query opens a short-lived ``mode=ro`` connection and
+closes it, so a concurrent writer (the OpenCode server/CLI) is never disturbed
+and we always see the last committed snapshot.
 
 If the database cannot be opened (missing file, permissions, a different data
-directory) the caller falls back to the CLI; see :class:`opencode.sessions`.
+directory) callers surface ``OpenCodeDBError`` (strict) or an empty result
+(best effort); there is no CLI fallback.
 """
 
 from __future__ import annotations
@@ -40,18 +39,18 @@ def default_db_path() -> Path:
     return base / "opencode" / "opencode.db"
 
 
-def read_sql_sync(sql: str, db_path: Path) -> list[dict[str, Any]]:
+def read_sql_sync(sql: str, db_path: Path, *, timeout: float = 5.0) -> list[dict[str, Any]]:
     """Execute one read-only query against ``db_path`` and return row dicts.
 
     Raises :class:`OpenCodeDBError` when the database is missing or the query
-    fails, so callers can decide to fall back to the CLI.
+    fails; callers decide whether that is strict (raise) or best effort (empty).
     """
     if not db_path.exists():
         raise OpenCodeDBError(f"OpenCode database not found: {db_path}")
 
     uri = f"file:{quote(db_path.as_posix(), safe='/:')}?mode=ro"
     try:
-        connection = sqlite3.connect(uri, uri=True, timeout=5.0)
+        connection = sqlite3.connect(uri, uri=True, timeout=max(0.0, float(timeout)))
     except sqlite3.Error as exc:  # pragma: no cover - depends on the filesystem
         raise OpenCodeDBError(f"cannot open OpenCode database {db_path}: {exc}") from exc
 

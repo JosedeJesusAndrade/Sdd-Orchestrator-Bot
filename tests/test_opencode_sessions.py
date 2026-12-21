@@ -10,7 +10,6 @@ Two layers:
 from __future__ import annotations
 
 import sqlite3
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -278,15 +277,26 @@ def test_catalog_sql_excludes_children_and_unknown_ids(db: sqlite3.Connection) -
 
 
 class _FakeQuery:
-    def __init__(self, rows: list[dict[str, Any]] | None = None, error: Exception | None = None):
+    def __init__(
+        self,
+        rows: list[dict[str, Any]] | None = None,
+        error: Exception | None = None,
+        tables: list[str] | None = None,
+    ):
         self.rows = rows or []
         self.error = error
+        self.tables = tables if tables is not None else ["session", "message", "part"]
         self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def data_calls(self) -> list[tuple[str, dict[str, Any]]]:
+        return [call for call in self.calls if "sqlite_master" not in call[0]]
 
     async def __call__(self, sql: str, **kwargs: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, kwargs))
         if self.error is not None:
             raise self.error
+        if "sqlite_master" in sql:
+            return [{"name": name} for name in self.tables]
         return self.rows
 
 
@@ -331,12 +341,13 @@ async def test_list_sessions_uses_as_posix_and_passes_history_options(
 
     await OpenCodeSessions(tmp_path).list_sessions()
 
-    sql, kwargs = fake.calls[0]
+    sql, kwargs = fake.data_calls()[0]
     assert f"s.directory = '{tmp_path.as_posix()}'" in sql
     assert "s.parent_id IS NULL" in sql
     assert kwargs == {
         "raise_on_error": True,
         "timeout": HISTORY_QUERY_TIMEOUT,
+        "db_path": None,
     }
 
 
@@ -348,8 +359,9 @@ async def test_list_sessions_clamps_the_limit(monkeypatch: pytest.MonkeyPatch) -
     await sessions.list_sessions(limit=999)
     await sessions.list_sessions(limit=0)
 
-    assert fake.calls[0][0].endswith("LIMIT 200")
-    assert fake.calls[1][0].endswith("LIMIT 1")
+    data_calls = fake.data_calls()
+    assert data_calls[0][0].endswith("LIMIT 200")
+    assert data_calls[1][0].endswith("LIMIT 1")
 
 
 async def test_list_sessions_escapes_quotes_in_the_directory(
@@ -360,7 +372,7 @@ async def test_list_sessions_escapes_quotes_in_the_directory(
 
     await OpenCodeSessions("C:/project").list_sessions(directory="C:/O'Brien")
 
-    assert "s.directory = 'C:/O''Brien'" in fake.calls[0][0]
+    assert "s.directory = 'C:/O''Brien'" in fake.data_calls()[0][0]
     assert _sql_quote("O'Brien") == "O''Brien"
 
 
@@ -372,12 +384,13 @@ async def test_count_sessions_uses_as_posix_and_passes_history_options(
 
     count = await OpenCodeSessions(tmp_path).count_sessions()
 
-    sql, kwargs = fake.calls[0]
+    sql, kwargs = fake.data_calls()[0]
     assert f"s.directory = '{tmp_path.as_posix()}'" in sql
     assert "s.parent_id IS NULL" in sql
     assert kwargs == {
         "raise_on_error": True,
         "timeout": HISTORY_QUERY_TIMEOUT,
+        "db_path": None,
     }
     assert count == 120
 
@@ -408,7 +421,7 @@ async def test_count_sessions_escapes_quotes_in_the_directory(
 
     await OpenCodeSessions("C:/project").count_sessions(directory="C:/O'Brien")
 
-    assert "s.directory = 'C:/O''Brien'" in fake.calls[0][0]
+    assert "s.directory = 'C:/O''Brien'" in fake.data_calls()[0][0]
 
 
 async def test_get_messages_maps_and_joins_parts(
@@ -486,7 +499,7 @@ async def test_get_messages_maps_and_joins_parts(
             ),
         ),
     ]
-    sql, kwargs = fake.calls[0]
+    sql, kwargs = fake.data_calls()[0]
     assert "m.time_created < 999" in sql
     assert kwargs["raise_on_error"] is True
 
@@ -500,10 +513,10 @@ async def test_get_messages_clamps_limit_and_validates_id(
 
     await sessions.get_messages("ses_abc", limit=999)
 
-    assert "LIMIT 200" in fake.calls[0][0]
+    assert "LIMIT 200" in fake.data_calls()[0][0]
     with pytest.raises(InvalidSessionIdError):
         await sessions.get_messages("not-a-session")
-    assert len(fake.calls) == 1
+    assert len(fake.data_calls()) == 1
 
 
 @pytest.mark.parametrize("real_id", ["bad", "ses_", "ses_a-b", "ses_a;drop"])
@@ -625,17 +638,17 @@ def test_normalized_messages_sql_still_parses_against_sqlite(db: sqlite3.Connect
 async def test_query_opencode_db_sends_single_line_sql(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, list[str]] = {}
+    captured: list[str] = []
 
-    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["argv"] = argv
-        return subprocess.CompletedProcess(argv, 0, stdout="[]", stderr="")
+    def fake_read(sql: str, db_path: Path, *, timeout: float = 5.0) -> list[dict[str, Any]]:
+        captured.append(sql)
+        return []
 
-    monkeypatch.setattr("opencode.client.subprocess.run", fake_run)
+    monkeypatch.setattr("opencode.db.read_sql_sync", fake_read)
 
     await query_opencode_db("SELECT 1,\n  'a  b'\nFROM t")
 
-    sent = captured["argv"][2]
+    sent = captured[0]
     assert sent == "SELECT 1, 'a  b' FROM t"
     assert "\n" not in sent
 

@@ -90,8 +90,10 @@ async def test_default_stats_queries_a_valid_id(monkeypatch: pytest.MonkeyPatch)
     result = await default_session_stats(_VALID_ID)
 
     assert result == {"message_count": 3}
-    assert len(queries) == 2
-    assert all(_VALID_ID in sql for sql in queries)
+    data_queries = [sql for sql in queries if "sqlite_master" not in sql]
+    assert len(data_queries) == 2
+    assert all(_VALID_ID in sql for sql in data_queries)
+    assert len(queries) == 3
 
 
 # ── defaults preserved when nothing is injected ───────────────────────
@@ -147,4 +149,6 @@ async def test_default_session_stats_exposes_a_public_alias(
 
     assert await default_session_stats(_VALID_ID) == {"message_count": 5}
     assert await _service().enrich(_VALID_ID) == {"message_count": 5}
-    assert len(calls) == 4
+    data_calls = [sql for sql in calls if "sqlite_master" not in sql]
+    assert len(data_calls) == 4
+    assert len(calls) == 6

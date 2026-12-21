@@ -6,6 +6,10 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from persistence.sessions import parse_opencode_session_list
+from tests.characterization_fixtures import (
+    V2_SESSION_LIST_OUTPUT,
+    V2_SESSION_LIST_PARSED,
+)
 
 
 class TestParseOpencodeSessionList:
@@ -38,3 +42,16 @@ class TestParseOpencodeSessionList:
         output = "ses_DDD444  Test  22:00 \u00b7 19/5/2026"
         result = parse_opencode_session_list(output)
         assert "19/5/2026" in result[0]["updated"]
+
+    def test_parses_v2_json_ms_output(self):
+        result = parse_opencode_session_list(V2_SESSION_LIST_OUTPUT)
+        assert result == V2_SESSION_LIST_PARSED
+
+    def test_v2_json_missing_or_bad_ms_maps_empty(self):
+        result = parse_opencode_session_list(
+            '[{"id":"ses_EEE555","title":"No ms"},{"id":"ses_FFF666","updated":"bad"}]'
+        )
+        assert result == [
+            {"id": "ses_EEE555", "title": "No ms", "updated": ""},
+            {"id": "ses_FFF666", "title": "", "updated": ""},
+        ]
