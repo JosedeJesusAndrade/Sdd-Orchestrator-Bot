@@ -136,6 +136,13 @@ from __future__ import annotations
 # static):
 # unit=1327, component=533, integration=479, architecture=56, static=77, e2e=4
 # (B=2301, G=133, E=4, T=2476).
+# Plus bugfix/flet-resync-cursor + draft session-id propagation (+6 unit:
+# Flet pump resync/cursor reset/stale-drop warnings + coalescer reset +2;
+# PromptService draft session bind/log +2; +3 component: clear cursor store,
+# resync stream render Markdown, bound permission routing; +1 integration:
+# draft submit binds/registers created ses_):
+# unit=1333, component=536, integration=480, architecture=56, static=77, e2e=4
+# (B=2349, G=133, E=4, T=2486).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -146,9 +153,9 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # (test_opencode_db missing-DB test now file-default integration).
     # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
     # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
-    'unit': 1327,
-    'component': 533,
-    'integration': 479,
+    'unit': 1333,
+    'component': 536,
+    'integration': 480,
     'architecture': 56,
     'static': 77,
     'e2e': 4,

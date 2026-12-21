@@ -234,6 +234,17 @@ class LocalClientStateStore:
             return
         self.save(replace(current, last_event_id=event_id))
 
+    def clear_last_event_id(self) -> None:
+        """Forget the persisted resume cursor (resync/auth changes).
+
+        Other pending-send fields are preserved. Missing or corrupt files are
+        tolerated and leave the in-memory cache without a cursor.
+        """
+        current = self._current()
+        if current.last_event_id is None:
+            return
+        self.save(replace(current, last_event_id=None))
+
     def save_pending_send(
         self, client_msg_id: str, text: str, session: str
     ) -> None:

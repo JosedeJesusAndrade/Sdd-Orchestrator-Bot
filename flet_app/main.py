@@ -191,6 +191,21 @@ API_UNAVAILABLE_MESSAGE = (
 logger = logging.getLogger(__name__)
 
 
+def _clear_persisted_cursor(state_store: LocalClientStateStore | None = None) -> None:
+    """Best-effort removal of the persisted SSE resume cursor."""
+    store = state_store if state_store is not None else LocalClientStateStore(
+        resolve_client_state_path()
+    )
+    try:
+        store.clear_last_event_id()
+    except OSError:
+        logger.warning(
+            "No se pudo limpiar Last-Event-ID",
+            extra={"event": "flet_cursor_clear_failed"},
+            exc_info=True,
+        )
+
+
 # ── Client bootstrap: pairing + identity migration ─────────────────────
 
 
@@ -651,6 +666,7 @@ async def main(
             return
         except GatewayAuthError as exc:
             token_store.clear()
+            _clear_persisted_cursor()
             await show_onboarding(
                 initial_url=plan.base_url or "",
                 needs_pairing=True,
@@ -742,6 +758,37 @@ async def main(
     state_store = LocalClientStateStore(resolve_client_state_path())
     client_state = state_store.load()
 
+    def write_last_event_id(event_id: int) -> None:
+        try:
+            state_store.set_last_event_id(event_id)
+        except OSError:
+            logger.warning(
+                "No se pudo persistir Last-Event-ID",
+                extra={"event": "flet_cursor_persist_failed"},
+                exc_info=True,
+            )
+
+    cursor_writer = CursorWriteCoalescer(
+        write_last_event_id,
+        window=CLIENT_CURSOR_FLUSH_SECONDS,
+    )
+    #: True once a durable event advanced the cursor after the last reset, so
+    #: the deferred resync effect never clears freshly-recorded ids.
+    cursor_advanced_since_reset = False
+
+    def reset_cursor() -> None:
+        """Reset the in-memory and persisted SSE cursor after resync/auth."""
+        nonlocal cursor_advanced_since_reset
+        cursor_writer.reset()
+        _clear_persisted_cursor(state_store)
+        cursor_advanced_since_reset = False
+
+    def persist_last_event_id(event_id: int) -> None:
+        """Queue the durable cursor; writes coalesce into one trailing update."""
+        nonlocal cursor_advanced_since_reset
+        cursor_advanced_since_reset = True
+        cursor_writer.record(event_id)
+
     #: Background tasks owned by this shell (the SSE pump) so re-pair/restart
     #: can stop the old client before rebuilding the UI.
     shell_tasks: list[asyncio.Task[None]] = []
@@ -779,6 +826,7 @@ async def main(
         auth_handling = True
         try:
             token_store.clear()
+            reset_cursor()
             await restart_shell(
                 error=onboarding_error_message(exc) if exc is not None else None
             )
@@ -1429,6 +1477,8 @@ async def main(
 
     async def resync_effect() -> None:
         """Authoritative resync: clear stale progress, reconcile, refresh."""
+        if not cursor_advanced_since_reset:
+            reset_cursor()
         clear_turn_progress()
         await reconcile_and_resync(force=False, reset_composer=True)
         await refresh_all()
@@ -1436,25 +1486,6 @@ async def main(
     async def on_resync(event: Event) -> None:
         """A gap/overflow: re-fetch state + history and reload the chrome."""
         await resync_effect()
-
-    def write_last_event_id(event_id: int) -> None:
-        try:
-            state_store.set_last_event_id(event_id)
-        except OSError:
-            logger.warning(
-                "No se pudo persistir Last-Event-ID",
-                extra={"event": "flet_cursor_persist_failed"},
-                exc_info=True,
-            )
-
-    cursor_writer = CursorWriteCoalescer(
-        write_last_event_id,
-        window=CLIENT_CURSOR_FLUSH_SECONDS,
-    )
-
-    def persist_last_event_id(event_id: int) -> None:
-        """Queue the durable cursor; writes coalesce into one trailing update."""
-        cursor_writer.record(event_id)
 
     pump = FletEventPump(
         gateway,
@@ -1465,6 +1496,7 @@ async def main(
         session=None,
         initial_last_event_id=client_state.last_event_id,
         on_event_id=persist_last_event_id,
+        on_cursor_reset=reset_cursor,
         effect_scheduler=dispatcher,
         on_auth_error=handle_auth_failure,
     )
@@ -1509,12 +1541,14 @@ async def main(
         except Exception as exc:
             settings_screen.set_error(onboarding_error_message(exc))
             return
+        reset_cursor()
         await restart_shell()
 
     async def settings_disconnect() -> None:
         """Clear token + config and return to onboarding."""
         token_store.clear()
         resolved_config_store.clear()
+        reset_cursor()
         await restart_shell(force_onboarding=True)
 
     settings_screen = build_settings_screen(

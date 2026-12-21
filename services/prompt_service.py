@@ -50,7 +50,7 @@ from core_config import (
     normalize_max_concurrent_turns,
 )
 from services.agent_sessions import Message, MessagePart, is_valid_real_id
-from services.chat_view import DeltaHandle
+from services.chat_view import DeltaHandle, SessionBindable
 from services.concurrency import (
     ConcurrencyPolicy,
     GlobalLimitPolicy,
@@ -964,6 +964,30 @@ class PromptService:
             "session_id": ctx.real_id,
             "turn_id": ctx.turn_id,
         }
+        resolved_session_id: str | None = ctx.real_id
+
+        def remember_session_id(session_id: str | None) -> None:
+            """Track the ``ses_...`` created mid-turn and bind it to the view."""
+            nonlocal resolved_session_id
+            if not session_id or not is_valid_real_id(session_id):
+                return
+            if session_id == resolved_session_id:
+                return
+            resolved_session_id = session_id
+            trace["session_id"] = session_id
+            if isinstance(view, SessionBindable):
+                try:
+                    view.bind_session_id(session_id)
+                except Exception:
+                    logger.warning(
+                        "Failed to bind created session id to view",
+                        extra={
+                            "event": "session_id_view_bind_failed",
+                            "session_name": session_name,
+                            "session_id": session_id,
+                            "turn_id": ctx.turn_id,
+                        },
+                    )
 
         logger.info(
             "Prompt started",
@@ -1026,6 +1050,7 @@ class PromptService:
                     backend=backend,
                     on_progress=handle.update if live_progress else None,
                     on_delta=on_delta,
+                    on_session_id=remember_session_id,
                 )
             except Exception as exc:
                 # A typed backend failure (stream stalled, execution.failed, ...)
@@ -1047,15 +1072,19 @@ class PromptService:
                 result.get("session_id"),
                 turn_id=ctx.turn_id,
             )
+            remember_session_id(result.get("session_id"))
 
             # 4. Deliver response
-            await self._deliver_response(ctx, result, handle, view)
+            await self._deliver_response(
+                ctx, result, handle, view, session_id=resolved_session_id
+            )
 
             stdout: str = result["stdout"]
             return stdout
 
         except Exception as exc:
             elapsed = time.monotonic() - start_time
+            trace["session_id"] = resolved_session_id
             if key in self._disconnect_aborted:
                 # The UI went away and we aborted on purpose. Any exception here
                 # (a dead page rejecting the final edit, the aborted stream, ...)
@@ -1140,6 +1169,7 @@ class PromptService:
         backend: AIBackend,
         on_progress: Callable[[str], Awaitable[None]] | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
+        on_session_id: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         """Execute the prompt using ONLY the frozen :class:`TurnContext`.
 
@@ -1156,7 +1186,7 @@ class PromptService:
 
         # Install the early-persist sink so the id is stored the instant the
         # backend creates the session (a cancelled turn must not lose it).
-        self._install_session_id_sink(backend, ctx)
+        self._install_session_id_sink(backend, ctx, on_captured=on_session_id)
 
         # Check if cancelled during setup (before subprocess)
         if key in self._cancel:
@@ -1226,7 +1256,11 @@ class PromptService:
         }
 
     def _install_session_id_sink(
-        self, backend: AIBackend, ctx: TurnContext
+        self,
+        backend: AIBackend,
+        ctx: TurnContext,
+        *,
+        on_captured: Callable[[str], None] | None = None,
     ) -> None:
         """Wire the backend's early-persist hook when it supports one.
 
@@ -1241,6 +1275,8 @@ class PromptService:
             return
 
         async def sink(session_id: str) -> None:
+            if on_captured is not None:
+                on_captured(session_id)
             await self.persist_session_id(
                 ctx.conversation_id,
                 ctx.session_name,
@@ -1258,6 +1294,8 @@ class PromptService:
         result: dict[str, Any],
         handle: ProgressHandle,
         view: ChatView,
+        *,
+        session_id: str | None = None,
     ) -> None:
         """Format and send the OpenCode response, or show an error.
 
@@ -1312,13 +1350,16 @@ class PromptService:
 
         from utils.logging import mask_conversation_key
 
+        delivered_session_id = (
+            session_id or result.get("session_id") or ctx.real_id
+        )
         logger.info(
             "OpenCode response delivered",
             extra={
                 "event": "opencode_response_delivered",
                 "chat_id_masked": mask_conversation_key(ctx.conversation_id),
                 "session_name": ctx.session_name,
-                "session_id": ctx.real_id,
+                "session_id": delivered_session_id,
                 "turn_id": ctx.turn_id,
                 "response_length": len(response),
                 "delivered": response_sent,

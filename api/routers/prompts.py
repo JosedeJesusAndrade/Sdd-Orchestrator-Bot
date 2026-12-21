@@ -212,6 +212,11 @@ async def submit_prompt(
             await idempotency.aupdate_status(identity.cid, message_id, status)
 
         on_terminal = _update_idempotency_status
+    def _register_session(session_id: str) -> None:
+        # A draft session creates its ``ses_...`` inside the background turn;
+        # register it the moment the core binds it so permissions route home.
+        index.register(session_id, identity.cid)
+
     view = ApiChatView(
         identity.cid,
         turn_id,
@@ -221,6 +226,7 @@ async def submit_prompt(
         source_label=body.source_label,
         strings=body.strings,
         on_terminal=on_terminal,
+        on_session_id=_register_session,
         stream_delta_flush_ms=settings.stream_delta_flush_ms,
     )
     if reserved_turn_id is not None:
@@ -291,8 +297,9 @@ async def submit_prompt(
 
     # ``submit`` reconciled the session id; record it so the permission presenter
     # can route ``permission.asked`` for this session back to this conversation.
-    view.session_id = result.session_id
+    # Never clobber an id already bound mid-turn for a draft session (None).
     if result.session_id is not None:
+        view.bind_session_id(result.session_id)
         index.register(result.session_id, identity.cid)
 
     return PromptSubmitResponse(

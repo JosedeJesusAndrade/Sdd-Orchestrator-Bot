@@ -48,6 +48,7 @@ PayloadHandler = Callable[[Mapping[str, Any]], Awaitable[None]]
 ResyncHandler = Callable[[Event], Awaitable[None]]
 Sleeper = Callable[[float], Awaitable[None]]
 EventIdHandler = Callable[[int], None]
+CursorResetHandler = Callable[[], None]
 AuthErrorHandler = Callable[[], Awaitable[None] | None]
 
 
@@ -112,6 +113,19 @@ class CursorWriteCoalescer:
         if self._timer is None:
             self._timer = self._schedule(self._window, self._fire)
 
+    def reset(self) -> None:
+        """Forget the cursor and pending write after a resync.
+
+        The server may assign a fresh sequence lower than the stale persisted
+        cursor; resetting ``_last_written`` lets those durable ids be recorded
+        and persisted again.
+        """
+        if self._timer is not None:
+            self._cancel(self._timer)
+            self._timer = None
+        self._pending = None
+        self._last_written = None
+
     def flush(self) -> None:
         """Write the pending cursor now (if any) and cancel the trailing timer."""
         if self._timer is not None:
@@ -157,6 +171,7 @@ class FletEventPump:
         session: str | None = None,
         initial_last_event_id: int | None = None,
         on_event_id: EventIdHandler | None = None,
+        on_cursor_reset: CursorResetHandler | None = None,
         base_delay: float = 0.5,
         max_delay: float = 30.0,
         jitter: float = 0.5,
@@ -172,12 +187,14 @@ class FletEventPump:
         self._on_resync = on_resync
         self._session = session
         self._on_event_id = on_event_id
+        self._on_cursor_reset = on_cursor_reset
         self._base_delay = base_delay
         self._max_delay = max_delay
         self._jitter = jitter
         self._sleep = sleep
         self._rand = rand
         self._last_event_id: int | None = initial_last_event_id
+        self._stale_drops_logged: set[tuple[str, int]] = set()
         self._reconnects = 0
         self._reconnect_requested = asyncio.Event()
         self._effect_scheduler = effect_scheduler
@@ -373,8 +390,60 @@ class FletEventPump:
                 exc_info=True,
             )
 
+    def _reset_cursor(self) -> None:
+        """Clear the stale resume cursor after a resync control frame.
+
+        After a ``resync`` the consumer reconciles state via REST, so the next
+        durable events may carry ids LOWER than the old cursor (e.g. server
+        sequence restarted or the persisted cursor came from another stream).
+        Accepting them is required to avoid dropping the final answer forever.
+        """
+        had_cursor = self._last_event_id is not None
+        self._last_event_id = None
+        logger.info(
+            "SSE resync: cursor reset",
+            extra={
+                "event": "flet_sse_cursor_reset",
+                "had_cursor": had_cursor,
+            },
+        )
+        handler = self._on_cursor_reset
+        if handler is not None:
+            try:
+                handler()
+            except Exception:
+                logger.warning(
+                    "SSE cursor reset callback failed",
+                    extra={"event": "flet_sse_cursor_reset_failed"},
+                    exc_info=True,
+                )
+
+    def _log_stale_drop(self, event: Event) -> None:
+        """Warn once per unique durable event dropped by a stale cursor."""
+        key = (event.type, event.event_id)
+        if key in self._stale_drops_logged:
+            return
+        if len(self._stale_drops_logged) >= 256:
+            self._stale_drops_logged.clear()
+        self._stale_drops_logged.add(key)
+        logger.warning(
+            "SSE durable event dropped by stale cursor",
+            extra={
+                "event": "flet_sse_durable_dropped",
+                "event_id": event.event_id,
+                "last_event_id": self._last_event_id,
+                "type": event.type,
+            },
+        )
+
     def _track(self, event: Event) -> bool:
-        # ``hello``/``resync`` are per-connection control frames and
+        # A ``resync`` frame means REST reconciliation must replace any cursor
+        # state: reset the client cursor (and notify the owner to clear its
+        # coalescer/persisted state) BEFORE the resync effect runs asynchronously.
+        if event.type == RESYNC_EVENT:
+            self._reset_cursor()
+            return True
+        # ``hello`` is a per-connection control frame and
         # ``turn.delta``/``turn.progress`` are ephemeral; none are replayable.
         # They consume a server sequence id but must not advance the durable
         # resume cursor or trigger cursor persistence. Control frames can also
@@ -386,6 +455,7 @@ class FletEventPump:
         if event_id <= 0:
             return True
         if self._last_event_id is not None and event_id <= self._last_event_id:
+            self._log_stale_drop(event)
             return False
         self._last_event_id = event_id
         if self._on_event_id is not None:

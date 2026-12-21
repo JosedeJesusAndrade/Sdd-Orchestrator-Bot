@@ -9,17 +9,19 @@ without duplicating the bubble. Deterministic with a fake clock/scheduler.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from typing import cast
+from collections.abc import AsyncIterator, Callable
+from typing import Any, cast
 
 import flet as ft
 
 import core_config
+from flet_app.data.event_pump import FletEventPump
 from flet_app.flet_chat_view import (
     FletChatView,
     FletProgressHandle,
     StreamThrottle,
 )
+from gateway.client import Event, GatewayClient
 from services.chat_view import DeltaHandle
 
 
@@ -211,6 +213,104 @@ async def test_view_stream_keeps_one_bubble_and_final_is_authoritative() -> None
     await handle.show_final("Hola mundo")
     await handle.finish("✅ Completado.")
 
+    assert len(column.controls) == 1, "streaming must not duplicate the bubble"
+    bubble = column.controls[0]
+    assert isinstance(bubble, ft.Container)
+    holder = bubble.content
+    assert isinstance(holder, ft.Container)
+    assert isinstance(holder.content, ft.Markdown)
+    assert holder.content.value == "Hola mundo"
+
+
+async def test_resync_flow_turns_streaming_placeholder_into_final_markdown() -> None:
+    """Regression: after resync, lowered durable turn.text must lock final Markdown."""
+
+    def _event(event_type: str, event_id: int, payload: dict[str, Any]) -> Event:
+        return Event(
+            v=1,
+            type=event_type,
+            event_id=event_id,
+            conversation="api:client-1",
+            turn_id="turn_1",
+            session_id="ses_a",
+            ts="2026-12-21T00:00:00Z",
+            payload=payload,
+            session_name="chat-1",
+        )
+
+    stream = [
+        _event("resync", 0, {"reason": "unknown"}),
+        _event("turn.started", 5, {}),
+        _event("turn.delta", 6, {"kind": "text", "delta": "Hola "}),
+        _event("turn.text", 47, {"text": "Hola mundo"}),
+        _event("turn.completed", 48, {"text": "listo"}),
+    ]
+
+    class _Gateway:
+        def events(
+            self, session: str | None = None, last_event_id: int | None = None
+        ) -> AsyncIterator[Event]:
+            async def _iterate() -> AsyncIterator[Event]:
+                for item in stream:
+                    yield item
+
+            return _iterate()
+
+    page = FakePage()
+    column = ft.ListView(controls=[])
+    view = FletChatView(cast(ft.Page, page), column, "chat-1", max_fps=20)
+    handles: dict[str, FletProgressHandle] = {}
+    completed_handles: list[FletProgressHandle] = []
+
+    async def on_turn(event: Event) -> None:
+        if event.type == "turn.started":
+            handles["h"] = await view.start_progress(update=False)
+        elif event.type == "turn.delta":
+            if event.payload.get("kind") != "text":
+                return
+            delta = event.payload.get("delta")
+            if not isinstance(delta, str) or not delta:
+                return
+            delta_handle = handles.get("h") or await view.start_progress(
+                update=False
+            )
+            handles["h"] = delta_handle
+            await delta_handle.delta(delta)
+        elif event.type == "turn.text":
+            text = str(event.payload.get("text") or "")
+            text_handle = handles.get("h")
+            if text_handle is not None and text_handle.streaming:
+                await text_handle.show_final(text, update=False)
+            else:
+                await view.send(text, update=False)
+        elif event.type == "turn.completed":
+            final_handle = handles.pop("h", None)
+            if final_handle is not None:
+                completed_handles.append(final_handle)
+                await final_handle.finish(
+                    str(event.payload.get("text") or "completado"), update=False
+                )
+
+    async def on_resync(event: Event) -> None:
+        return None
+
+    async def noop(_: Any) -> None:
+        return None
+
+    pump = FletEventPump(
+        cast(GatewayClient, _Gateway()),
+        on_turn=on_turn,
+        on_permission_asked=noop,
+        on_permission_resolved=noop,
+        on_resync=on_resync,
+        initial_last_event_id=66,
+    )
+
+    await pump.run(max_cycles=1)
+
+    assert pump.last_event_id == 48
+    assert handles == {}
+    assert completed_handles and completed_handles[0].final_locked is True
     assert len(column.controls) == 1, "streaming must not duplicate the bubble"
     bubble = column.controls[0]
     assert isinstance(bubble, ft.Container)

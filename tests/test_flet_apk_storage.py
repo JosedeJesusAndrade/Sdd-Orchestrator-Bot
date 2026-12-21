@@ -203,6 +203,38 @@ def test_client_state_store_caches_state_in_memory(tmp_path: Path) -> None:
     assert LocalClientStateStore(path).load() == store.load()
 
 
+def test_client_state_store_clear_last_event_id_updates_cache_and_disk(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "flet_client_state.json"
+    store = LocalClientStateStore(path)
+
+    store.set_last_event_id(66)
+    store.save_pending_send("cid-1", "hola", "chat-1")
+    store.clear_last_event_id()
+
+    assert store.load().last_event_id is None
+    assert store.load().pending_client_msg_id == "cid-1"
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert "last_event_id" not in persisted
+    assert persisted["pending_client_msg_id"] == "cid-1"
+    fresh = LocalClientStateStore(path).load()
+    assert fresh.last_event_id is None
+    assert fresh.pending_client_msg_id == "cid-1"
+
+    # Idempotent/no-op when there is no cursor, and tolerant of missing/corrupt.
+    store.clear_last_event_id()
+    missing = LocalClientStateStore(tmp_path / "missing.json")
+    missing.clear_last_event_id()
+    assert missing.load() == ClientState()
+
+    corrupt_path = tmp_path / "corrupt.json"
+    corrupt_path.write_text("{not-json", encoding="utf-8")
+    corrupt = LocalClientStateStore(corrupt_path)
+    corrupt.clear_last_event_id()
+    assert corrupt.load() == ClientState()
+
+
 def test_client_msg_id_is_stable_for_retry_and_new_after_edit(tmp_path: Path) -> None:
     store = LocalClientStateStore(tmp_path / "flet_client_state.json")
 

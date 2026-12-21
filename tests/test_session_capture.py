@@ -416,6 +416,83 @@ async def test_capture_logs_the_full_session_id(caplog: pytest.LogCaptureFixture
     assert getattr(records[0], "chat_id_masked", None) != "123456789"
 
 
+class _SinkRecordingBackend(_RecordingBackend):
+    """Backend that reports the newly-created session through the early sink."""
+
+    def __init__(self, results: list[AIBackendResult]) -> None:
+        super().__init__(results)
+        self._sink: Any = None
+
+    def set_session_id_sink(self, sink: Any) -> None:
+        self._sink = sink
+
+    async def execute(
+        self,
+        prompt: str,
+        model: str,
+        session_id: str | None,
+        agent: str | None = None,
+        workdir: str | None = None,
+        source_label: str = "",
+        timeout: float | None = None,
+        on_progress: Any = None,
+        on_delta: Any = None,
+    ) -> AIBackendResult:
+        self.session_ids.append(session_id)
+        result = self._results.pop(0)
+        if session_id is None and self._sink is not None and result.session_id:
+            await self._sink(result.session_id)
+        return result
+
+
+class _BindingView(_View):
+    def __init__(self) -> None:
+        super().__init__()
+        self.session_id: str | None = None
+        self.bound: list[str] = []
+
+    def bind_session_id(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.bound.append(session_id)
+
+
+async def test_created_session_id_binds_view_and_logs_delivered_session(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A draft turn binds its new ``ses_...`` to the view and delivery logs."""
+    store = _RecordingStore(_session(real_id=None))
+    backend = _SinkRecordingBackend(
+        [AIBackendResult(stdout="Hola\n", session_id=SID)]
+    )
+    service = PromptService(session_store=store, provider_factory=_Factory(backend))
+    view = _BindingView()
+    ctx = await service._capture_turn_context(conv(1), "")
+
+    with caplog.at_level(logging.INFO, logger="opencode_bot.services.prompt_service"):
+        await service.execute(ctx, "hola", view)
+
+    assert view.bound == [SID]
+    assert view.session_id == SID
+    by_event = {
+        getattr(record, "event", ""): record for record in caplog.records
+    }
+    assert getattr(by_event["session_id_captured"], "session_id", None) == SID
+    assert getattr(by_event["opencode_response_delivered"], "session_id", None) == SID
+
+
+async def test_created_session_id_binds_view_from_result_without_sink() -> None:
+    store = _RecordingStore(_session(real_id=None))
+    backend = _RecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])
+    service = PromptService(session_store=store, provider_factory=_Factory(backend))
+    view = _BindingView()
+    ctx = await service._capture_turn_context(conv(1), "")
+
+    await service.execute(ctx, "hola", view)
+
+    assert view.bound == [SID]
+    assert view.session_id == SID
+
+
 async def test_capture_does_nothing_without_active_session() -> None:
     store = _RecordingStore(active=None)
     backend = _RecordingBackend([AIBackendResult(stdout="Hola\n", session_id=SID)])

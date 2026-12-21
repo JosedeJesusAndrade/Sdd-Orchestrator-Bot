@@ -85,6 +85,32 @@ async def test_show_emits_permission_asked_payload() -> None:
     }
 
 
+async def test_bound_view_registers_created_session_for_permission_routing() -> None:
+    """A draft turn's created ses_ routes permission.asked to its conversation."""
+    from api.chat_view import ApiChatView
+    from api.sse import ConversationEventSink
+
+    broker = EventBroker()
+    index = SessionConvIndex()
+    sink = ConversationEventSink(str(_CID))
+    view = ApiChatView(
+        _CID,
+        "t-draft",
+        sink,
+        session_name="chat-1",
+        on_session_id=lambda session_id: index.register(session_id, _CID),
+    )
+    view.bind_session_id("ses_new_draft")
+    presenter = ApiPermissionPresenter(broker, index)
+
+    await presenter.show(_request(request_id="perm-new", session_id="ses_new_draft"))
+
+    assert index.get("ses_new_draft") == _CID
+    events = _events(broker, str(_CID))
+    assert [event_type for event_type, _ in events] == ["permission.asked"]
+    assert events[0][1]["request_id"] == "perm-new"
+
+
 async def test_show_ignores_unknown_session() -> None:
     broker = EventBroker()
     presenter = ApiPermissionPresenter(broker, SessionConvIndex())

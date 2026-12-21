@@ -153,6 +153,7 @@ class ApiChatView:
         source_label: str | None = None,
         strings: CoreStrings | Mapping[str, str] | None = None,
         on_terminal: Callable[[str], Awaitable[None]] | None = None,
+        on_session_id: Callable[[str], None] | None = None,
         stream_delta_flush_ms: int | None = None,
         scheduler: DeltaScheduler | None = None,
     ) -> None:
@@ -163,6 +164,7 @@ class ApiChatView:
         self._sink = sink
         self._metrics = metrics
         self._on_terminal = on_terminal
+        self._on_session_id = on_session_id
         self._terminal_tasks: set[asyncio.Task[None]] = set()
         self._started_at: float | None = None
         self._delta_flush_ms = _normalize_flush_ms(stream_delta_flush_ms)
@@ -188,6 +190,31 @@ class ApiChatView:
         self.emit("turn.started", {})
         self._log_turn("turn_started")
         return ApiProgressHandle(self)
+
+    def bind_session_id(self, session_id: str) -> None:
+        """Adopt a session id created after submit (draft/new session).
+
+        Updates subsequent SSE envelopes/log lines and notifies the owner
+        (the router registers ``session_id -> conversation`` so permissions
+        emitted by that new session route back to this stream).
+        """
+        if not session_id or session_id == self.session_id:
+            return
+        self.session_id = session_id
+        callback = self._on_session_id
+        if callback is None:
+            return
+        try:
+            callback(session_id)
+        except Exception:
+            logger.warning(
+                "session id callback failed",
+                extra={
+                    "event": "api_view_session_id_callback_failed",
+                    "turn_id": self.turn_id,
+                    "session_id": session_id,
+                },
+            )
 
     # -- emission helpers (also used by the progress handle) ---------------
 

@@ -379,6 +379,43 @@ def test_submit_by_real_id_uses_the_canonical_handle(tmp_path: Path) -> None:
         assert events[-1].session_name == "chat-1"
 
 
+def test_submit_draft_binds_created_session_id_without_clobber(
+    tmp_path: Path,
+) -> None:
+    """A draft turn (result.session_id None) binds + indexes its created ses_."""
+    service = FakePromptService(
+        submit_result=SubmissionResult(accepted=True, session_id=None)
+    )
+    index = SessionConvIndex()
+    observed: list[ConversationKey | None] = []
+    client, token, cid, broker = _client_with_sessions(
+        tmp_path, service, index=index
+    )
+
+    def _hook() -> None:
+        view = service.submit_calls[0]["view"]
+        view.bind_session_id("ses_created")
+        observed.append(index.get("ses_created"))
+        view.emit_text("hola")
+
+    service.submit_hook = _hook
+
+    with client:
+        response = client.post(
+            "/v1/prompts",
+            json={"text": "hola", "session": "chat-1"},
+            headers=auth(token),
+        )
+
+    assert response.status_code == 202
+    view = service.submit_calls[0]["view"]
+    assert view.session_id == "ses_created"
+    assert observed == [cid]
+    assert index.get("ses_created") == cid
+    events = broker.sink_for(str(cid)).replay(0).events
+    assert events[-1].session_id == "ses_created"
+
+
 def test_submit_unknown_session_returns_404_and_starts_no_turn(tmp_path: Path) -> None:
     service = FakePromptService()
     client, token, _cid, _broker = _client_with_sessions(tmp_path, service)

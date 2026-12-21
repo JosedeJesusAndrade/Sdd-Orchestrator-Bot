@@ -44,7 +44,14 @@ from services.conversation import ConversationKey
 
 # Re-exported for callers that think in terms of the ChatView seam; the
 # canonical definition (and helpers) live in ``services.conversation``.
-__all__ = ["ChatView", "ConversationKey", "CoreStrings", "DeltaHandle", "ProgressHandle"]
+__all__ = [
+    "ChatView",
+    "ConversationKey",
+    "CoreStrings",
+    "DeltaHandle",
+    "ProgressHandle",
+    "SessionBindable",
+]
 
 
 @dataclass(frozen=True)
@@ -106,6 +113,20 @@ class DeltaHandle(Protocol):
 
     async def delta(self, text: str) -> None:
         """Stream an incremental visible-text chunk (never reasoning)."""
+        ...
+
+
+@runtime_checkable
+class SessionBindable(Protocol):
+    """Optional, additive capability: bind a session id created mid-turn.
+
+    A turn started on a draft session creates its ``ses_...`` inside the
+    backend. Views that care (the API adapter updates SSE envelopes and the
+    permission index) implement this hook; older doubles stay untouched.
+    """
+
+    def bind_session_id(self, session_id: str) -> None:
+        """Adopt ``session_id`` as the session id for this turn's events."""
         ...
 
 
