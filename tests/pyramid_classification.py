@@ -112,8 +112,14 @@ from __future__ import annotations
 # in test_source_label [shared "📱 App" label read statically]):
 # unit=1140, component=534, integration=478, architecture=56, static=72, e2e=4
 # (B=2152, G=128, E=4, T=2284).
+# Plus opencode-v2-migration characterization baseline (tests-only safety net;
+# +65 unit across test_characterization_{backend_contract,cli_backend,
+# history_mapping,manager_probe,model_catalog,persistence_db,
+# prompt_resilience,wire_client}):
+# unit=1205, component=534, integration=478, architecture=56, static=72, e2e=4
+# (B=2217, G=128, E=4, T=2349).
 SNAPSHOT_COUNTS: dict[str, int] = {
-    'unit': 1140,
+    'unit': 1205,
     'component': 534,
     'integration': 478,
     'architecture': 56,
@@ -220,12 +226,20 @@ FILE_DEFAULT: dict[str, str] = {
     'tests/test_bot_lazy_api.py': 'architecture',
     'tests/test_bot_lifecycle.py': 'unit',
     'tests/test_bot_start_backend.py': 'component',
+    'tests/test_characterization_backend_contract.py': 'unit',
+    'tests/test_characterization_cli_backend.py': 'unit',
     'tests/test_characterization_config.py': 'component',
+    'tests/test_characterization_history_mapping.py': 'unit',
+    'tests/test_characterization_manager_probe.py': 'unit',
+    'tests/test_characterization_model_catalog.py': 'unit',
+    'tests/test_characterization_persistence_db.py': 'unit',
     'tests/test_characterization_pr.py': 'unit',
+    'tests/test_characterization_prompt_resilience.py': 'unit',
     'tests/test_characterization_session_info.py': 'component',
     'tests/test_characterization_session_routing.py': 'component',
     'tests/test_characterization_voice.py': 'component',
     'tests/test_characterization_wdir.py': 'component',
+    'tests/test_characterization_wire_client.py': 'unit',
     'tests/test_chat_shell.py': 'component',
     'tests/test_chat_token_store.py': 'unit',
     'tests/test_chat_view.py': 'component',
