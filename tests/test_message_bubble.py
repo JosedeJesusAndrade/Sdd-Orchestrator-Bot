@@ -247,18 +247,46 @@ def test_markdown_style_sheets_are_cached_and_reused_across_messages() -> None:
     assert _chat_markdown_style.cache_info().currsize == 1
 
 
-def test_render_message_content_wraps_tables_in_horizontal_scroll() -> None:
+def test_render_message_content_keeps_tables_in_bounded_markdown() -> None:
     table = "| Col A | Col B |\n| --- | --- |\n| 1 | 2 |"
     control = render_message_content(table)
 
-    assert isinstance(control, ft.Row)
-    assert control.scroll == ft.ScrollMode.AUTO
-    assert control.vertical_alignment == ft.CrossAxisAlignment.START
-    assert len(control.controls) == 1
-    assert isinstance(control.controls[0], ft.Markdown)
+    # Never wrap Markdown in a horizontal-scroll Row: that removes the width
+    # constraint, so headings/paragraphs do not wrap and tables explode into
+    # huge blank vertical space.
+    assert isinstance(control, ft.Markdown)
+    assert control.value == table
 
 
 def test_render_message_content_returns_plain_markdown_without_table() -> None:
     control = render_message_content("hola **mundo**\n\n- uno\n- dos")
 
     assert isinstance(control, ft.Markdown)
+
+
+def test_render_message_content_long_heading_with_table_stays_bounded() -> None:
+    text = (
+        "# Dictamen del repo — Sdd-Orchestrator-Telegram-Bot con un título muy largo\n\n"
+        "## Evidencia dura\n\n"
+        "| Métrica | Valor |\n"
+        "|---|---|\n"
+        "| Producción | 194 `.py`, ~34.7k LOC |\n\n"
+        "## Siguiente sección\n\n"
+        "https://example.com/una/ruta/absurdamente/larga/sin/espacios/que/no/cabe\n\n"
+        "Texto final."
+    )
+    control = render_message_content(text)
+
+    assert isinstance(control, ft.Markdown)
+    assert control.value == text
+    assert control.extension_set == ft.MarkdownExtensionSet.GITHUB_WEB
+    assert control.selectable is True
+
+
+def test_normalize_heading_followed_by_blank_lines_stays_compact() -> None:
+    assert _normalize_markdown("## Título\n\n\n\nTexto después") == "## Título\n\nTexto después"
+    md = build_markdown("## Título\n\n\n\nTexto después")
+    assert md.value == "## Título\n\nTexto después"
+    padding = _as_padding(md.md_style_sheet.h2_padding)  # type: ignore[union-attr]
+    assert padding.top == 12
+    assert padding.bottom == 0

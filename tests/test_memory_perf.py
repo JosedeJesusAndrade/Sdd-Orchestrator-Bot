@@ -217,7 +217,7 @@ def test_chat_screen_and_registry_use_on_demand_listview() -> None:
     assert chat.conversation_holder.visible is True
 
 
-def test_render_history_uses_table_scroll_for_markdown_tables() -> None:
+def test_render_history_keeps_markdown_tables_bounded() -> None:
     column = ft.ListView(controls=[])
     table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
 
@@ -231,10 +231,11 @@ def test_render_history_uses_table_scroll_for_markdown_tables() -> None:
 
     assert rendered == 2
     first = cast(ft.Container, column.controls[0])
-    row = cast(ft.Row, first.content)
-    assert isinstance(row, ft.Row)
-    assert row.scroll == ft.ScrollMode.AUTO
-    assert isinstance(row.controls[0], ft.Markdown)
+    markdown = cast(ft.Markdown, first.content)
+    assert isinstance(markdown, ft.Markdown)
+    assert markdown.value == table
+    second = cast(ft.Container, column.controls[1])
+    assert isinstance(second.content, ft.Markdown)
 
 
 # ── 5.3 LRU registry + switcher ─────────────────────────────────────────
@@ -515,9 +516,9 @@ async def test_stream_throttle_still_bounds_updates_to_fps() -> None:
     assert control.value == "".join(str(index % 10) for index in range(30))
 
 
-def test_render_message_content_table_detection_matches_wrapper() -> None:
+def test_render_message_content_always_returns_bounded_markdown() -> None:
     table = "| A | B |\n|---|---|\n| 1 | 2 |"
     plain = "| not a table |\n\ntexto"
 
-    assert isinstance(render_message_content(table), ft.Row)
+    assert isinstance(render_message_content(table), ft.Markdown)
     assert isinstance(render_message_content(plain), ft.Markdown)

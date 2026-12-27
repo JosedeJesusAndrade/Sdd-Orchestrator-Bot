@@ -19,7 +19,6 @@ _MONO_FONT = "monospace"
 _HEADING_TOP = {1: 12, 2: 12, 3: 10, 4: 8, 5: 8, 6: 8}
 _HEADING_HEIGHT = {1: 1.3, 2: 1.35, 3: 1.4, 4: 1.45, 5: 1.5, 6: 1.5}
 _BLANK_LINE_RUN = re.compile(r"\n{3,}")
-_TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$")
 
 
 def _heading_style(size: int, level: int) -> tuple[ft.TextStyle, ft.Padding]:
@@ -167,31 +166,16 @@ def build_markdown(
     )
 
 
-def _has_markdown_table(text: str) -> bool:
-    """True when ``text`` contains a pipe table header + ``|---|`` separator."""
-    lines = text.splitlines()
-    for index in range(len(lines) - 1):
-        header = lines[index]
-        separator = lines[index + 1]
-        if "|" in header and "|" in separator and _TABLE_SEPARATOR.match(separator):
-            return True
-    return False
-
-
 def render_message_content(text: str) -> ft.Control:
-    """Render message text; wide markdown tables get horizontal scroll (D9).
+    """Render message text as width-bounded Markdown.
 
-    Tables are wrapped in a horizontally scrollable ``ft.Row`` so they never
-    break the chat layout on narrow screens; plain markdown renders directly.
+    Always returns the ``ft.Markdown`` control directly: wrapping it in a
+    horizontally scrollable ``ft.Row`` removes the width constraint, which
+    stops headings/paragraphs from wrapping and makes tables (and code blocks)
+    lay out at unbounded width, producing enormous blank vertical space.
+    Tables wrap their cells within the chat width instead.
     """
-    markdown = build_markdown(text)
-    if not _has_markdown_table(text):
-        return markdown
-    return ft.Row(
-        controls=[markdown],
-        scroll=ft.ScrollMode.AUTO,
-        vertical_alignment=ft.CrossAxisAlignment.START,
-    )
+    return build_markdown(text)
 
 
 def user_message(content: ft.Control) -> ft.Control:

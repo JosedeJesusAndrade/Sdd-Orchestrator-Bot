@@ -146,6 +146,10 @@ from __future__ import annotations
 # Plus S-7 negative meta-test for the static anti-v1 guard scanner (+1 static):
 # unit=1333, component=536, integration=480, architecture=56, static=78, e2e=4
 # (B=2349, G=134, E=4, T=2487).
+# Plus bugfix/flet-markdown-layout (bounded Markdown, no table-row wrapper;
+# +2 component in test_message_bubble, test_memory_perf renames only):
+# unit=1333, component=538, integration=480, architecture=56, static=78, e2e=4
+# (B=2351, G=134, E=4, T=2489).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -157,7 +161,7 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
     # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
     "unit": 1333,
-    "component": 536,
+    "component": 538,
     "integration": 480,
     "architecture": 56,
     "static": 78,

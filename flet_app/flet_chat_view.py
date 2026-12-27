@@ -139,7 +139,8 @@ def render_history(column: ft.ListView, messages: Iterable[Message]) -> int:
     """Clear ``column`` and render stored messages with the chat atoms.
 
     ``Message.role == "user"`` gets the user bubble; every other role renders
-    as assistant markdown (tables get horizontal scroll). Blank text is skipped;
+    as assistant markdown (width-bounded, tables wrap within the chat).
+    Blank text is skipped;
     an all-blank history leaves one muted placeholder so the screen is never
     empty. Never calls ``page.update()`` (batch contract, R-MEM-01). Returns the
     number of rendered turns.
