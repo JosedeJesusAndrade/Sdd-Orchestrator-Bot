@@ -403,8 +403,8 @@ async def test_visible_blocks_keyed_by_message_and_ordinal_with_authoritative_en
         on_delta=on_delta,
     )
 
-    assert deltas == ["Hel", "Ex", "lo", "!"]
-    assert result.stdout == "HelloEx!"
+    assert deltas == ["Hel", "\n\nEx", "lo", "\n\n!"]
+    assert result.stdout == "Hello\n\nEx\n\n!"
 
 
 async def test_reasoning_tool_step_never_reach_text_deltas_or_progress() -> None:

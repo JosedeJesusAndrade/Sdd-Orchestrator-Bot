@@ -38,7 +38,7 @@ import json
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, NoReturn, TypeVar, cast
 
@@ -140,6 +140,33 @@ class _ProgressEmitter:
 
 
 _BlockKey = tuple[str, int]
+_BLOCK_SEPARATOR = "\n\n"
+
+
+def _edge_newlines(text: str, *, leading: bool) -> int:
+    stripped = text.lstrip("\n") if leading else text.rstrip("\n")
+    return len(text) - len(stripped)
+
+
+def _block_gap(left: str, right: str) -> str:
+    """Separator between two text blocks, never duplicating existing newlines."""
+    if not left or not right:
+        return ""
+    existing = _edge_newlines(left, leading=False) + _edge_newlines(right, leading=True)
+    return "\n" * max(0, len(_BLOCK_SEPARATOR) - existing)
+
+
+def _join_text_blocks(blocks: Iterable[str]) -> str:
+    """Join non-empty visible blocks, preserving paragraph separation."""
+    result = ""
+    for block in blocks:
+        if not block:
+            continue
+        if not result:
+            result = block
+        else:
+            result += _block_gap(result, block) + block
+    return result
 
 
 @dataclass
@@ -150,7 +177,8 @@ class _TurnState:
     ``session.text.delta/ended`` feed these blocks; reasoning, tool, step and
     shell events never reach this state. ``session.text.ended`` is
     authoritative and never emits a delta; duplicate/late deltas for an ended
-    block are ignored.
+    block are ignored. Distinct blocks are separated by a blank line, while
+    deltas inside one block concatenate verbatim.
     """
 
     blocks: dict[_BlockKey, str] = field(default_factory=dict)
@@ -159,8 +187,8 @@ class _TurnState:
 
     @property
     def text(self) -> str:
-        """The final user-visible response (assistant text blocks concatenated)."""
-        return "".join(self.blocks.get(key, "") for key in self.block_order)
+        """The final user-visible response (paragraph-separated blocks)."""
+        return _join_text_blocks(self.blocks.get(key, "") for key in self.block_order)
 
     @property
     def progress(self) -> str:
@@ -174,6 +202,12 @@ class _TurnState:
 
     def is_ended(self, key: _BlockKey) -> bool:
         return key in self.ended
+
+    def separator_before(self, key: _BlockKey, delta: str) -> str:
+        """Boundary separator when ``delta`` opens a not-yet-filled block."""
+        if self.blocks.get(key):
+            return ""
+        return _block_gap(self.text, delta)
 
     def append_text(self, key: _BlockKey, delta: str) -> bool:
         """Append a delta to a visible block; ignored once the block ended."""
@@ -1044,8 +1078,9 @@ class OpenCodeServerBackend:
             delta = data.get("delta")
             if key is None or not isinstance(delta, str) or not delta:
                 return None
+            separator = turn.separator_before(key, delta)
             if turn.append_text(key, delta):
-                await self._emit_delta(delta)
+                await self._emit_delta(separator + delta)
                 await self._emit_progress(turn)
             return None
 
@@ -1557,7 +1592,7 @@ def _assistant_text(messages: list[dict[str, Any]]) -> str:
             and isinstance(part.get("text"), str)
         ]
         if texts:
-            return "\n".join(texts)
+            return _join_text_blocks(texts)
     return ""
 
 

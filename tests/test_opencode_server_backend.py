@@ -660,16 +660,62 @@ def test_turn_state_blocks_ended_and_recovery_are_disjoint() -> None:
     turn = _TurnState()
     assert turn.append_text(("m1", 0), "A")
     assert turn.append_text(("m2", 0), "B")
-    assert turn.text == "AB"
+    assert turn.text == "A\n\nB"
     assert turn.end_block(("m1", 0), "AA")
     assert not turn.end_block(("m1", 0), "ZZ")
     assert not turn.append_text(("m1", 0), "late")
-    assert turn.text == "AAB"
+    assert turn.text == "AA\n\nB"
     assert turn.needs_recovery()
     assert turn.recover("Recovered")
     assert turn.text == "Recovered"
     assert not turn.needs_recovery()
     assert not turn.recover("Other")
+
+
+def test_turn_state_separates_blocks_without_duplicating_newlines() -> None:
+    turn = _TurnState()
+    assert turn.append_text(("m1", 0), "pruebas:")
+    assert turn.append_text(("m1", 0), "Ya mandé")
+    assert turn.append_text(("m1", 1), "siguiente")
+    assert turn.text == "pruebas:Ya mandé\n\nsiguiente"
+    assert turn.separator_before(("m1", 1), "otro") == ""
+    assert turn.separator_before(("m2", 0), "final") == "\n\n"
+    trailing = _TurnState()
+    trailing.append_text(("m1", 0), "Uno\n")
+    trailing.append_text(("m1", 1), "\nDos")
+    assert trailing.text == "Uno\n\nDos"
+
+
+async def test_distinct_text_blocks_stream_and_finalize_with_paragraph_separator() -> None:
+    seen, on_delta = _collect_deltas()
+    client = FakeClient(
+        streams=[
+            [
+                _reasoning_delta("SECRETO"),
+                v2_tool_event("session.tool.called", session_id=SID),
+                _started(message_id="m1", ordinal=0),
+                _delta("primer ", message_id="m1", ordinal=0),
+                _delta("bloque", message_id="m1", ordinal=0),
+                _ended("primer bloque", message_id="m1", ordinal=0),
+                _reasoning_delta("CADENA"),
+                _started(message_id="m2", ordinal=0),
+                _delta("segundo", message_id="m2", ordinal=0),
+                _delta(" bloque", message_id="m2", ordinal=0),
+                _ended("segundo bloque", message_id="m2", ordinal=0),
+                _idle(),
+            ]
+        ]
+    )
+
+    result = await _backend(client).execute(
+        prompt="x", model="openai/gpt", session_id=None, on_delta=on_delta
+    )
+
+    assert result.stdout == "primer bloque\n\nsegundo bloque"
+    assert seen == ["primer ", "bloque", "\n\nsegundo", " bloque"]
+    assert "".join(seen) == result.stdout
+    assert "SECRETO" not in result.stdout
+    assert "CADENA" not in result.stdout
 
 
 async def test_execution_succeeded_terminates_and_ignores_late_events() -> None:
@@ -721,7 +767,7 @@ async def test_non_visible_families_and_execution_started_are_not_terminal() -> 
 
     result = await _backend(client).execute(prompt="x", model="openai/gpt", session_id=None)
 
-    assert result.stdout == "Paso 1 y 2"
+    assert result.stdout == "Paso 1\n\n y 2"
 
 
 async def test_execution_failed_raises_a_typed_error_with_message() -> None:

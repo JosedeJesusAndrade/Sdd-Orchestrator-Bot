@@ -329,7 +329,7 @@ async def test_session_id_sink_failure_does_not_break_the_turn() -> None:
     assert result.session_id == V2_SESSION_ID
 
 
-async def test_multiple_assistant_text_parts_concatenate_in_arrival_order() -> None:
+async def test_multiple_assistant_text_parts_preserve_block_separation() -> None:
     client = _Client(
         streams=[
             [
@@ -343,7 +343,7 @@ async def test_multiple_assistant_text_parts_concatenate_in_arrival_order() -> N
 
     result = await _backend(client).execute(prompt="hola", model="m/n", session_id=None)
 
-    assert result.stdout == "ABC"
+    assert result.stdout == "AB\n\nC"
 
 
 async def test_session_error_variants_surface_human_message() -> None:
@@ -377,7 +377,7 @@ async def test_fallback_joins_visible_text_and_skips_reasoning_only_later_messag
 
     result = await _backend(client).execute(prompt="x", model="m/n", session_id=V2_SESSION_ID)
 
-    assert result.stdout == "Uno\nDos"
+    assert result.stdout == "Uno\n\nDos"
 
 
 async def test_fallback_with_empty_messages_returns_empty_success() -> None:

@@ -150,6 +150,10 @@ from __future__ import annotations
 # +2 component in test_message_bubble, test_memory_perf renames only):
 # unit=1333, component=538, integration=480, architecture=56, static=78, e2e=4
 # (B=2351, G=134, E=4, T=2489).
+# Plus bugfix/v2-text-block-join (paragraph-separated text blocks in backend;
+# +2 unit in test_opencode_server_backend):
+# unit=1335, component=538, integration=480, architecture=56, static=78, e2e=4
+# (B=2353, G=134, E=4, T=2491).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -160,7 +164,7 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # (test_opencode_db missing-DB test now file-default integration).
     # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
     # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
-    "unit": 1333,
+    "unit": 1335,
     "component": 538,
     "integration": 480,
     "architecture": 56,
