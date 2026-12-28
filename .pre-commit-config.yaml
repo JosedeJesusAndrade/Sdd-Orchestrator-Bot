@@ -10,10 +10,10 @@ repos:
     rev: v2.3.1
     hooks:
       - id: mypy
-        exclude: '^(tmp/|get_chat_id\.py)'
+        exclude: '^scripts/get_chat_id\.py'
         args: [--strict]
         additional_dependencies:
-          - python-telegram-bot>=21.0
-          - nest-asyncio>=1.6.0
-          - python-dotenv>=1.0.0
-          - openai>=1.0.0
+          - python-telegram-bot==22.8
+          - nest-asyncio==1.6.0
+          - python-dotenv==1.2.3
+          - openai==3.8.0

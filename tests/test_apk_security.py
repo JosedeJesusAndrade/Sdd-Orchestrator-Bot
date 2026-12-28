@@ -216,8 +216,12 @@ def test_hygiene_files_are_excluded_from_apk_package() -> None:
     excludes = set(config["tool"]["flet"]["app"]["exclude"])
     required = (
         "sessions.example.json",
-        "get_chat_id.py",
         "telegram_config.py",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "CHANGELOG.md",
+        "NOTICE",
         ".env",
         ".env.local",
         ".env.example",
@@ -231,6 +235,8 @@ def test_hygiene_files_are_excluded_from_apk_package() -> None:
         "scripts",
         "examples",
         "pyproject.toml",
+        "requirements.txt",
+        "uv.lock",
     )
     missing = [name for name in required if name not in excludes]
     assert not missing, f"APK exclude missing hygiene entries: {missing}"
