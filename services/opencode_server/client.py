@@ -69,6 +69,11 @@ def _normalize_directory(directory: str | Path) -> str:
     return path.as_posix()
 
 
+def _tag_matches(tag: str | None, expected: str) -> bool:
+    """Accept the OpenAPI tag and the live v2.6.6 ``<Tag>Error`` spelling."""
+    return tag == expected or tag == f"{expected}Error"
+
+
 class OpenCodeServerClient:
     """Thin typed wrapper around the OpenCode v2 ``/api/*`` endpoints."""
 
@@ -453,8 +458,10 @@ class OpenCodeServerClient:
         if current_data.get("id") != target["id"]:
             return False
         raw_variant = current_data.get("variant")
-        current_variant = raw_variant if isinstance(raw_variant, str) and raw_variant else None
-        return current_variant == target.get("variant")
+        current_variant = raw_variant if isinstance(raw_variant, str) and raw_variant else "default"
+        # Live v2.6.6 normalizes a model ref without variant to "default".
+        target_variant = target.get("variant") or "default"
+        return current_variant == target_variant
 
     async def _request(
         self,
@@ -527,14 +534,14 @@ class OpenCodeServerClient:
         tag, server_message = self._error_details(response)
         if 400 <= status < 500:
             if status == 404:
-                if tag == "LocationNotFound":
+                if _tag_matches(tag, "LocationNotFound"):
                     raise OpenCodeLocationNotFoundError(
                         server_message
                         or "El directorio no existe para el servidor OpenCode (404).",
                         body=body,
                         error_tag=tag,
                     )
-                if tag == "PermissionNotFound":
+                if _tag_matches(tag, "PermissionNotFound"):
                     raise OpenCodePermissionNotFoundError(
                         server_message or "La solicitud de permiso ya no existe (404).",
                         body=body,

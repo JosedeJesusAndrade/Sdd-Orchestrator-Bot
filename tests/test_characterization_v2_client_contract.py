@@ -372,6 +372,19 @@ async def test_configure_session_noop_and_switch_only_on_difference(
     }
     assert _json_body(requests[2]) == {"agent": "build"}
 
+    requests.clear()
+    current["data"] = {
+        "id": "ses_1",
+        "model": {"providerID": "deepseek", "id": "deepseek-flash", "variant": "default"},
+        "agent": "general",
+    }
+    await client.configure_session(
+        "ses_1",
+        model="deepseek/deepseek-flash",
+        agent="general",
+    )
+    assert [request.method for request in requests] == ["GET"]
+
 
 async def test_configure_session_validates_and_fails_before_switching(
     make_client: Callable[..., OpenCodeServerClient],
@@ -622,6 +635,16 @@ async def test_error_taxonomy_maps_tags_and_statuses(
             httpx.Response(404, json={"_tag": "PermissionNotFound", "message": "no"}),
             OpenCodePermissionNotFoundError,
             "PermissionNotFound",
+        ),
+        (
+            httpx.Response(404, json={"_tag": "LocationNotFoundError", "message": "no"}),
+            OpenCodeLocationNotFoundError,
+            "LocationNotFoundError",
+        ),
+        (
+            httpx.Response(404, json={"_tag": "PermissionNotFoundError", "message": "no"}),
+            OpenCodePermissionNotFoundError,
+            "PermissionNotFoundError",
         ),
         (
             httpx.Response(409, json={"_tag": "Conflict", "message": "busy"}),

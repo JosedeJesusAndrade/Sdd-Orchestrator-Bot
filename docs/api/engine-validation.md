@@ -126,22 +126,35 @@ Valores representativos (no secretos; los conteos cambian con el uso):
 | SQLite `~/.local/share/opencode/opencode.db` (`mode=ro`) | Esquema con `session_v2`, `session_message`, `session_part`, `session_inbox`, `permission`, `event` y las tablas legacy `session`/`message`/`part`. Snapshot: `session_v2=859`, `session_message=26288`, `session_part=2452`, `session=841`, `message=24621`, `part=113125`; solape sesiones `841`, solo-v2 `18`; mensajes solape `24580`, solo-v2 `1708`, solo-legacy `41`; tipos de mensaje `user/assistant/system/synthetic/idle/compaction/agent-switched`; tipos de parte `text/reasoning/tool`. Columnas de `session_v2`: `id,parent_id,directory,title,version,agent,model,time_created,time_updated,...` (más `fork_*`, tokens, metadata). |
 | `opencode run --help` / `opencode session list --help` / `opencode api --help` | Confirman `--session` = continuar-o-crear-si-falta, `--format json`, `--max-count/-n`, `--server`, `--standalone`, y flags existentes `--auto`/`--thinking` que este cambio NO usa. |
 
-### 6.2 Sondas manuales/de release (requieren un turno real; no ejecutadas en P5)
+### 6.2 Sondas manuales/de release (evidencia live 2026-12-28)
 
-No se ejecutaron turnos de modelo para no mutar sesiones del usuario. Se
-documentan el comportamiento esperado y la evidencia que los fija (fixtures
-herméticos + OpenAPI v2.6.6):
+**Estado: 8/8 filas con evidencia live** (la evidencia previa de un turno real
+y render Flet en taller se conserva; las 7 filas restantes se ejecutaron el
+2026-12-28 en un servidor aislado). No se tocaron procesos del usuario, la DB
+real de OpenCode, `data/api_state.db`, `data/api_tokens.db`, `sessions.json`,
+`.env`, `bot.log` ni secretos.
 
-| Sonda | Comportamiento esperado |
-|---|---|
-| `opencode run --continue --session <id>` en sesión existente/inexistente | Continúa si existe o crea si falta; texto NDJSON `type=text` y error de nivel superior; el parser tolera variantes y cae a stdout crudo + regex `ses_...` si el framing cambia. |
-| Bytes SSE reales (`GET /api/event`) | `data: {json}` con delimitadores en blanco, comentarios/heartbeat ignorados, `server.connected` descartado. El parser tolera JSON plano, envelope `{id?,event,data:string|object}` y `event:` opcional; no depende de un orden exacto. |
-| Un turno con `session.text.started/delta/ended`, `session.execution.*` y `session.idle` | Solo texto visible; `text.ended` es autoritativo y los duplicados/tardíos se suprimen; el terminal sale de `execution.succeeded/failed/interrupted` y `session.idle` reconcilia contra `/api/session/active`. Reasoning/tool/step ignorados. |
-| `GET /api/session/{id}/message` con `limit`/`order`/`cursor` | `{data,cursor}` normalizado a texto visible de usuario/asistente; `limit` acotado `1..200`; `order` se omite al mandar cursor; join de historial con `\n\n` y marcas ms. |
-| Crear sesión + cambio de modelo/agente | `POST /api/session` y, si difieren, `POST /api/session/{id}/model` y `/agent` (204); `prompt` solo `{text}`; fallo de configuración es fatal y no envía prompt. |
-| `GET /api/session/{id}/permission` / `GET /api/permission/request?location[directory]=...` y reply | Lista `{data: Permission.Request[]}`; reply `{decision, message?}` → `204` = aceptado; `404/409/400`/malformado = `false` fail-closed; un reply duplicado no resuelve dos veces; fallo transitorio de conexión reintenta una sola vez. |
-| `GET /api/provider` + `GET /api/model?types=chat` con `location[directory]` | Filtro estricto (`enabled is True`, `status=="active"`, `type=="chat"`, `capabilities.output` contiene `text`) y orden del servidor; ruta 404 `LocationNotFound` cae al catálogo CLI, nunca a auth. |
-| Spawn del propio servidor (`OPENCODE_SERVER_PORT` configurado) | Hijo con `OPENCODE_PASSWORD` resuelta y host/puerto configurados; nunca adopta el servicio en segundo plano del puerto 28894 ni conmuta puertos. |
+**Aislamiento**: se levantó `opencode serve` v2.6.6 en un puerto loopback
+efímero libre (p. ej. `59445`) con `XDG_DATA_HOME`/`XDG_CONFIG_HOME`/
+`XDG_CACHE_HOME`/`XDG_STATE_HOME` redirigidos a `%TEMP%\opencode\v2-release-gate-probe*`,
+contraseña temporal vía `OPENCODE_PASSWORD`, config mínima aislada y
+`auth.json` copiado solo al directorio temporal (borrado al terminar). Los
+puertos del usuario (`8000`, `4096`, `28894` con PID `4384`, `7437`) siguieron
+escuchando con el mismo PID antes y después; el proceso hijo fue propio
+(manager `owned=true`), el puerto aislado quedó libre al hacer `stop()` y el
+directorio temporal se eliminó. Se usaron 5 turnos mínimos reales
+(`deepseek/deepseek-flash`) en sesiones temporales.
+
+| Sonda | Estado | Evidencia live (2026-12-28) |
+|---|---|---|
+| `opencode run --continue --session <id>` en sesión existente/inexistente | **PASS** | CLI contra el servidor aislado (`--server`): sesión existente `rc=0`, NDJSON con `type` `step_start`/`text`/`step_finish`, mismo `sessionID` y marcador presente; sesión inexistente `ses_...` `rc=0`, el ID parseado coincide con el solicitado, `GET /api/session/{id}` → `200` y texto con marcador. `parse_run_output` extrajo texto e ID en ambos casos (fallback crudo + regex cubierto por tests). |
+| Bytes SSE reales (`GET /api/event`) | **PASS** | `200 text/event-stream`: 21 frames planos `data: {json}` delimitados por línea en blanco, 1 línea de comentario/heartbeat, 0 líneas `event:`, 21/21 JSON válidos; `server.connected` presente una vez (descartado por el normalizador). El parser tolera además envelope y `event:` opcional. |
+| Un turno con `session.text.started/delta/ended`, `session.execution.*` y `session.idle` | **PASS** | Turno real: orden observado `execution.started` → `inbox.delivered` → `step.started/first-token` → `reasoning.started/delta x2` → `text.started` → `text.delta` → `reasoning.ended` → `text.delta` → `text.ended` → `step.streamed/ended` → `usage.updated` → `execution.succeeded`. `text.ended` llegó antes de `execution.succeeded`; reasoning se ignoró; texto final idéntico al marcador, deltas concatenados == texto final, `returncode=0`. Nuance: en este turno no se emitió `session.idle` dentro de 8.5 s posteriores al terminal; el backend terminó con `session.execution.succeeded` (la rama `session.idle` + reconciliación queda cubierta por fixtures/tests). |
+| `GET /api/session/{id}/message` con `limit`/`order`/`cursor` | **PASS** | `limit=1&order=asc` → `200 {data,cursor:{previous,next}}`; siguiendo `cursor.next` se paginaron 5 mensajes crudos (1 por página, sin IDs duplicados, página final vacía). Normalización visible: 2 registros (`user`/`assistant`) de los 5 crudos (se filtran system/synthetic/idle); marcas `time.created` en ms (`>10^12`); `limit=999` devuelve los mismos 2 visibles. El cliente omite `order` al mandar cursor (cubierto por tests); join de historial `\n\n` en `_messages_from_server` fijado por tests. |
+| Crear sesión + cambio de modelo/agente | **PASS** | `POST /api/session` devolvió id; `POST /api/session/{id}/model` → `204` y `POST /api/session/{id}/agent` (`{"agent":"general"}`) → `204`; `GET` posterior confirma `model={providerID:"deepseek",id:"deepseek-flash",variant:"default"}`, `agent="general"` y `location.directory` del workdir temporal; `prompt` viajó solo `{text}` (turno exitoso). Hallazgo corregido: el servidor normaliza la ausencia de variante a `"default"`; el cliente ahora trata ausencia/`default` como equivalentes para no reenviar `/model` en cada turno existente (test de regresión añadido). |
+| `GET /api/session/{id}/permission` / `GET /api/permission/request?location[directory]=...` y reply | **PASS** | Prompt con `bash` en modo `ask` (comando inocuo `echo PERMISSION_PROBE_OK` en workdir temporal) generó `per_...` (`permission="shell"`, `resources=["echo ..."]`); ambos listados (sesión y location) incluyeron el id; reply `once` → `204` aceptado; reply duplicado devolvió `False` con HTTP `404` y `_tag="PermissionNotFoundError"`; id desconocido → `False`; listados posteriores vacíos; turno terminó con `PERMISSION_PROBE_OK`. Hallazgo corregido: los tags live v2.6.6 llevan sufijo `Error` (`LocationNotFoundError`/`PermissionNotFoundError`, también `SessionNotFoundError`); el cliente ahora los clasifica como `OpenCodeLocationNotFoundError`/`OpenCodePermissionNotFoundError` (tests de regresión añadidos) además de los tags OpenAPI sin sufijo. |
+| `GET /api/provider` + `GET /api/model?types=chat` con `location[directory]` | **PASS** | Con `location[directory]` del workdir temporal: `200` con `location.directory` ecoado; la primera llamada inmediata tras el arranque devolvió listas vacías (catálogo perezoso), y ~0.5 s después `4` providers / `57` models. Filtro estricto del cliente: `51` modelos elegibles (mismos que el filtro del servidor) incluyendo `deepseek/deepseek-flash`, preservando el orden del servidor. Directorio inexistente → `404 _tag="LocationNotFoundError"`; tras el fix anterior el cliente lanza el error tipado y el catálogo cae al CLI (`opencode models --server ...` `rc=0`, 68 líneas, incluye `deepseek/deepseek-flash`), nunca a auth. |
+| Spawn del propio servidor (`OPENCODE_SERVER_PORT` configurado) | **PASS** | Manager arrancó proceso propio (`owned=true`, PID propio distinto de `4384`) en puerto efímero con `OPENCODE_PASSWORD` temporal; `GET /api/info` sin auth → `401`, con Basic auth → `200` `version="2.6.6"`; DB aislada creada en el directorio temporal (`session_v2` con 4 sesiones de prueba). Nunca adoptó ni contactó el servicio de fondo del puerto `28894` (PID `4384` intacto). `opencode session list --format json --server <aislado>` con cwd `work_a` devolvió 3 sesiones de `work_a` y excluyó `work_b`; con cwd `work_b` devolvió solo la sesión de `work_b`. |
 
 Racional del parser tolerante: el framing SSE real puede variar entre envelope
 OpenAPI y JSON plano, y el orden exacto de `text.ended` vs `execution.*` puede
