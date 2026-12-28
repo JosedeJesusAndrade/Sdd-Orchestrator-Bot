@@ -381,7 +381,7 @@ supervisa el motor, no adquiere el guard y no escribe `sessions.json`.
    # {"token":"<bearer>","client_id":"...","identity":"telegram:123456789"}
    ```
 
-   El bot guarda el token por chat en `data/telegram_tokens.json` (no lo subas al repo). Para revocar el token de un chat: `scripts\provision_chat_token.py revoke <client_id>`.
+   El CLI persiste el token automáticamente en `data/telegram_tokens.json` (escritura atómica de `ChatTokenStore`; no lo subas al repo). Usa `--no-persist`/`--print-only` para no guardarlo o `--tokens-path` para otra ruta, y reinicia el bot después de provisionar. Si un chat no tiene token, el bot responde con este mismo comando y registra `telegram_token_missing_user_notified` sin dejar de atender `/help` y `/start`. Para revocar el token de un chat: `scripts\provision_chat_token.py revoke <client_id>` (también elimina la entrada local correspondiente).
 2. Arranca el bot (en Windows, `launcher.bat` arranca ambos procesos y reinicia solo el bot cuando `/update` termina con código 42; `run_bot.bat` es el arranque manual de ambos):
 
    ```powershell

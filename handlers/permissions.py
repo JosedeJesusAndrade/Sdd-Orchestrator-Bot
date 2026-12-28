@@ -20,7 +20,7 @@ from telegram import CallbackQuery, Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.container import AppContainer
-from gateway.errors import GatewayError
+from gateway.errors import GatewayAuthError, GatewayError
 from handlers import authorized
 from telegram_config import CONTAINER_KEY
 from utils.logging import get_module_logger, log_exception
@@ -97,6 +97,9 @@ async def permission_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     gateway = _get_container(context).gateway_for(chat_id)
     try:
         response = await gateway.reply_permission(request_id, cast(Reply, reply))
+    except GatewayAuthError:
+        # Let the shared @authorized wrapper send the actionable token copy.
+        raise
     except GatewayError:
         response = None
 

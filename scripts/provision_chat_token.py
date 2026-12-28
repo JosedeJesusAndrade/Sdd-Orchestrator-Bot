@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Provision or revoke Telegram chat tokens through the loopback admin API."""
+"""Provision or revoke Telegram chat tokens through the loopback admin API.
+
+``issue`` persists the issued credentials into the bot's
+``ChatTokenStore`` file (``data/telegram_tokens.json`` by default) so the bot
+can use them after a restart; the one-time JSON payload is still printed to
+stdout. Use ``--no-persist`` (alias ``--print-only``) to skip the local write or
+``--tokens-path`` to target another file. ``revoke`` removes any local entry
+matching the revoked ``client_id`` so a revoked token is not kept on disk.
+"""
 
 from __future__ import annotations
 
@@ -7,15 +15,27 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import cast
 from urllib.parse import quote
 
 import httpx
+from dotenv import load_dotenv
+
+from frontends.telegram.token_store import (
+    DEFAULT_TOKENS_PATH,
+    ChatTokenCredentials,
+    ChatTokenStore,
+)
 
 _DEFAULT_HOST = "127.0.0.1"
 _DEFAULT_PORT = 8000
 _DEFAULT_TIMEOUT = 30.0
+
+# Load the same repo-root .env the bot/API read; existing process env wins.
+_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(_ENV_PATH)
 
 
 def default_base_url() -> str:
@@ -26,6 +46,64 @@ def default_base_url() -> str:
     host = os.getenv("API_HOST", _DEFAULT_HOST).strip() or _DEFAULT_HOST
     port = os.getenv("API_PORT", str(_DEFAULT_PORT)).strip() or str(_DEFAULT_PORT)
     return f"http://{host}:{port}"
+
+
+def _required_field(payload: Mapping[str, object], key: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"admin API response missing {key}")
+    return value
+
+
+def persist_chat_token(
+    chat_id: int,
+    payload: Mapping[str, object],
+    *,
+    tokens_path: str | Path = DEFAULT_TOKENS_PATH,
+) -> ChatTokenCredentials:
+    """Persist issued credentials atomically via ``ChatTokenStore``.
+
+    Existing chats in ``tokens_path`` are preserved. Invalid payloads fail
+    before any write and never include secret material in the error.
+    """
+    token = _required_field(payload, "token")
+    client_id = _required_field(payload, "client_id")
+    raw_identity = payload.get("identity")
+    identity = (
+        raw_identity if isinstance(raw_identity, str) and raw_identity else f"telegram:{chat_id}"
+    )
+    credentials = ChatTokenCredentials(
+        token=token,
+        client_id=client_id,
+        identity=identity,
+    )
+    store = ChatTokenStore(tokens_path)
+    tokens = store.load()
+    tokens[chat_id] = credentials
+    store.save(tokens)
+    return credentials
+
+
+def remove_local_chat_token(
+    client_id: str,
+    *,
+    tokens_path: str | Path = DEFAULT_TOKENS_PATH,
+) -> bool:
+    """Remove local entries matching ``client_id``; no write when absent."""
+    store = ChatTokenStore(tokens_path)
+    tokens = store.load()
+    remaining = {
+        chat_id: credentials
+        for chat_id, credentials in tokens.items()
+        if credentials.client_id != client_id
+    }
+    if len(remaining) == len(tokens):
+        return False
+    if remaining:
+        store.save(remaining)
+    else:
+        store.clear()
+    return True
 
 
 def _response_json(response: httpx.Response) -> dict[str, object]:
@@ -88,19 +166,42 @@ def main(argv: Sequence[str] | None = None, *, client: httpx.Client | None = Non
     issue_parser = subparsers.add_parser("issue", help="Issue a token for a chat id")
     issue_parser.add_argument("chat_id", type=int)
     issue_parser.add_argument("--base-url", default=None)
+    issue_parser.add_argument(
+        "--no-persist",
+        "--print-only",
+        dest="no_persist",
+        action="store_true",
+        help="Do not write the token to the bot token store (stdout JSON only).",
+    )
+    issue_parser.add_argument(
+        "--tokens-path",
+        default=None,
+        help=f"Bot token store path (default: {DEFAULT_TOKENS_PATH}).",
+    )
 
     revoke_parser = subparsers.add_parser("revoke", help="Revoke a client_id")
     revoke_parser.add_argument("client_id")
     revoke_parser.add_argument("--base-url", default=None)
+    revoke_parser.add_argument(
+        "--tokens-path",
+        default=None,
+        help=f"Bot token store path (default: {DEFAULT_TOKENS_PATH}).",
+    )
 
     args = parser.parse_args(argv)
     base_url = str(args.base_url or default_base_url())
+    tokens_path = Path(args.tokens_path) if args.tokens_path else DEFAULT_TOKENS_PATH
     try:
         if args.command == "issue":
-            payload = issue_chat_token(base_url, int(args.chat_id), client=client)
+            chat_id = int(args.chat_id)
+            payload = issue_chat_token(base_url, chat_id, client=client)
+            if not args.no_persist:
+                persist_chat_token(chat_id, payload, tokens_path=tokens_path)
         else:
             payload = revoke_chat_token(base_url, str(args.client_id), client=client)
-    except (httpx.HTTPError, ValueError) as exc:
+            if payload.get("revoked") is True:
+                remove_local_chat_token(str(args.client_id), tokens_path=tokens_path)
+    except (httpx.HTTPError, ValueError, OSError) as exc:
         sys.stderr.write(f"error: {exc}\n")
         return 1
     sys.stdout.write(json.dumps(payload) + "\n")

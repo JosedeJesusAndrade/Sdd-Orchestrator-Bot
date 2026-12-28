@@ -23,14 +23,73 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.keys import telegram_key
+from gateway.errors import GatewayAuthError
 from handlers._guards import require_chat
 from services.frontend_gate import FrontendGate, authorize_request, finish_request
 from telegram_config import GATE_KEY
-from utils.logging import get_module_logger, new_request_id
+from utils.logging import get_module_logger, mask_chat_id, new_request_id
 
 logger = get_module_logger(__name__)
 
 P = ParamSpec("P")
+_TOKEN_MISSING_DEDUP_KEY = "telegram_token_missing_notified_chats"
+
+
+def token_missing_reply(chat_id: int) -> str:
+    """Return the actionable reply for a chat without a usable API token."""
+    return (
+        "Este chat no tiene un token de API válido (ausente o revocado).\n"
+        "Ejecuta en el servidor:\n"
+        f"  python scripts\\provision_chat_token.py issue {chat_id}\n"
+        "y reinicia el bot para recargar los tokens."
+    )
+
+
+def _mark_token_missing_notified(context: ContextTypes.DEFAULT_TYPE, chat_id: int) -> bool:
+    """Return True only the first time a chat is notified in this process."""
+    bot_data = context.application.bot_data
+    raw = bot_data.get(_TOKEN_MISSING_DEDUP_KEY)
+    notified: set[int] = raw if isinstance(raw, set) else set()
+    if raw is not notified:
+        bot_data[_TOKEN_MISSING_DEDUP_KEY] = notified
+    if chat_id in notified:
+        return False
+    notified.add(chat_id)
+    return True
+
+
+async def _reply_token_missing(update: Update, chat_id: int) -> None:
+    """Send the missing-token reply without letting a transport error escape."""
+    text = token_missing_reply(chat_id)
+    message: Any = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    reply_text = getattr(message, "reply_text", None)
+    if callable(reply_text):
+        try:
+            await reply_text(text)
+            return
+        except Exception as exc:
+            logger.warning(
+                "No se pudo notificar al chat la falta de token",
+                extra={
+                    "event": "telegram_token_missing_reply_failed",
+                    "chat_id_masked": mask_chat_id(chat_id),
+                    "error_type": type(exc).__name__,
+                },
+            )
+    query: Any = getattr(update, "callback_query", None)
+    answer = getattr(query, "answer", None)
+    if callable(answer):
+        try:
+            await answer(text)
+        except Exception as exc:
+            logger.warning(
+                "No se pudo responder el callback por falta de token",
+                extra={
+                    "event": "telegram_token_missing_reply_failed",
+                    "chat_id_masked": mask_chat_id(chat_id),
+                    "error_type": type(exc).__name__,
+                },
+            )
 
 
 def _resolve_gate(context: ContextTypes.DEFAULT_TYPE) -> FrontendGate | None:
@@ -59,6 +118,8 @@ def authorized(
       - DEBUG event=handler_entry   at handler start
       - DEBUG event=handler_exit    at handler end (with duration_ms)
       - WARNING event=unauthorized  if the gate denies the conversation
+      - WARNING event=telegram_token_missing_user_notified (once per chat) and
+        an actionable reply when the handler raises ``GatewayAuthError``
     """
 
     @functools.wraps(handler)
@@ -99,6 +160,30 @@ def authorized(
         start = time.monotonic()
         try:
             return await handler(update, context, *args, **kwargs)
+        except GatewayAuthError as exc:
+            chat_id = require_chat(update).id
+            first = _mark_token_missing_notified(context, chat_id)
+            if first:
+                logger.warning(
+                    "Token de API ausente o revocado para el chat; se notificó al usuario",
+                    extra={
+                        "event": "telegram_token_missing_user_notified",
+                        "handler": handler.__name__,
+                        "chat_id_masked": mask_chat_id(chat_id),
+                        "error_code": exc.code,
+                    },
+                )
+            else:
+                logger.debug(
+                    "Reintento con token de API ausente o revocado para el chat",
+                    extra={
+                        "event": "telegram_token_missing_user_notified_repeat",
+                        "handler": handler.__name__,
+                        "chat_id_masked": mask_chat_id(chat_id),
+                        "error_code": exc.code,
+                    },
+                )
+            await _reply_token_missing(update, chat_id)
         finally:
             finish_request(handler.__name__, conversation_id, start)
 

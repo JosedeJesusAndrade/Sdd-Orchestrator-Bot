@@ -154,6 +154,10 @@ from __future__ import annotations
 # +2 unit in test_opencode_server_backend):
 # unit=1335, component=538, integration=480, architecture=56, static=78, e2e=4
 # (B=2353, G=134, E=4, T=2491).
+# Plus bugfix/telegram-token-provisioning (+7 unit in test_provision_chat_token,
+# +2 component in test_authorized, +1 component in tests/api/test_bot_lifecycle):
+# unit=1342, component=541, integration=480, architecture=56, static=78, e2e=4
+# (B=2363, G=134, E=4, T=2501).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -164,8 +168,8 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # (test_opencode_db missing-DB test now file-default integration).
     # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
     # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
-    "unit": 1335,
-    "component": 538,
+    "unit": 1342,
+    "component": 541,
     "integration": 480,
     "architecture": 56,
     "static": 78,

@@ -196,3 +196,38 @@ async def test_build_bot_runtime_wires_http_gateways_and_chat_pipelines(
 
     events = [getattr(record, "event", "") for record in caplog.records]
     assert "telegram_token_missing" in events
+
+
+async def test_build_bot_runtime_without_tokens_logs_hint_and_skips_pipelines(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    token_store = ChatTokenStore(tmp_path / "missing_tokens.json")
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+        base_url="http://test",
+    ) as client:
+        with caplog.at_level(logging.WARNING, logger="opencode_bot.bot"):
+            container, pipelines = bot.build_bot_runtime(
+                client=client,
+                app=cast(Any, SimpleNamespace(bot=_FakeBot())),
+                message_sender=cast(Any, _FakeSender()),
+                bot_port=cast(Any, _FakePort()),
+                token_store=token_store,
+                request_restart=lambda: None,
+                allowed_chat_ids=[222],
+                start_time=42.0,
+            )
+
+    assert pipelines == {}
+    assert container.start_time == 42.0
+    assert container.token_provider_for is not None
+    with pytest.raises(GatewayAuthError):
+        container.token_provider_for(222)()
+    missing = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", "") == "telegram_token_missing"
+    ]
+    assert len(missing) == 1
+    assert "provision_chat_token.py issue" in missing[0].getMessage()

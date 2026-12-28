@@ -536,7 +536,13 @@ conversación de Telegram.
   siguiente petición con ese token recibe `401`.
 - CLI: `scripts/provision_chat_token.py issue <chat_id>` y
   `scripts/provision_chat_token.py revoke <client_id>`. Usa `API_BASE_URL` o el
-  bind loopback (`API_HOST`/`API_PORT`).
+  bind loopback (`API_HOST`/`API_PORT`) y carga el `.env` del repo igual que el
+  bot/API. `issue` persiste automáticamente `{token, client_id, identity}` en el
+  store del bot vía `ChatTokenStore` además de imprimir el JSON una sola vez;
+  `--no-persist`/`--print-only` omite el guardado y `--tokens-path` cambia el
+  archivo. `revoke` elimina la entrada local cuyo `client_id` coincide cuando la
+  API reporta `revoked=true`. Reinicia el bot tras provisionar para recargar los
+  tokens.
 - El bot guarda los tokens por chat en `data/telegram_tokens.json`
   (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo se
   restringe a `0600`; en Windows `chmod` solo alterna el atributo de solo
@@ -1070,6 +1076,12 @@ editable como en una instalación no editable.
 - Cada chat autorizado opera contra `/v1` con su propio bearer token, emitido
   por loopback y fijado a la identidad `telegram:{chat_id}`. El bot lo lee de
   `data/telegram_tokens.json`.
+- Si falta el token o fue revocado, `@authorized` captura `GatewayAuthError`,
+  responde al chat con el comando de provisión y la instrucción de reiniciar el
+  bot, y registra `event=telegram_token_missing_user_notified` una vez por chat.
+  El arranque no falla: solo omite el pipeline SSE de ese chat
+  (`event=telegram_token_missing`) para que `/help` y `/start` sigan
+  respondiendo.
 - `@authorized` y los callbacks de permisos también pasan por el gate.
 
 ### 10.2 Provisión de tokens por chat (loopback admin)
@@ -1081,6 +1093,13 @@ editable como en una instalación no editable.
   siguiente petición con ese token responde `401`.
 - `scripts/provision_chat_token.py issue <chat_id>` y
   `scripts/provision_chat_token.py revoke <client_id>` son el CLI operativo.
+  `issue` persiste en `data/telegram_tokens.json` vía `ChatTokenStore` (con
+  `--no-persist`/`--print-only` solo imprime y con `--tokens-path` usa otra
+  ruta); `revoke` quita la entrada local si la API confirma `revoked=true`.
+- El arranque del bot tolera tokens faltantes: registra
+  `telegram_token_missing`, omite el pipeline SSE del chat y mantiene `/help` y
+  `/start`; los handlers que usan el gateway responden con el comando de
+  provisión y registran `telegram_token_missing_user_notified` una vez por chat.
 - La identidad se deriva únicamente del bearer token; los headers de delegación
   (`X-Conversation-Key`, `X-Telegram-Chat-Id`, etc.) se ignoran por defecto.
 - La migración de esquema de `TokenStore` es aditiva e idempotente; los tokens
@@ -1397,8 +1416,11 @@ de la API.
 ### El bot recibe `401` de la API
 
 El token del chat falta, fue revocado o no coincide con la identidad esperada.
-Provisiona de nuevo con `scripts/provision_chat_token.py issue <chat_id>` (o
-revoca con `revoke <client_id>`) y revisa `data/telegram_tokens.json`. La
+El bot responde con instrucciones accionables y registra
+`event=telegram_token_missing_user_notified` (una vez por chat) cuando detecta
+esta falta. Ejecuta de nuevo `scripts/provision_chat_token.py issue <chat_id>`
+(esto persiste el token en `data/telegram_tokens.json`) y reinicia el bot; para
+revocar usa `revoke <client_id>` (también elimina la entrada local). La
 provisión y revocación solo funcionan desde loopback.
 
 ### `api_main.py` falla al arrancar por guard ocupado

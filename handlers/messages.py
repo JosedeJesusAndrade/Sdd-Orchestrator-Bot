@@ -25,7 +25,7 @@ from telegram.ext import ContextTypes
 
 from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
 from frontends.telegram.container import AppContainer, resolve_turn_view
-from gateway.errors import GatewayConflictError, GatewayForbiddenError
+from gateway.errors import GatewayAuthError, GatewayConflictError, GatewayForbiddenError
 from gateway.extras import TelegramExtras
 from handlers import authorized
 from handlers._guards import require_chat, require_message, require_text
@@ -96,6 +96,9 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await progress_msg.edit_text(copy_for_reason(error.reason, get_strings()))
     except GatewayForbiddenError:
         await progress_msg.edit_text(copy_for_denial(get_strings()))
+    except GatewayAuthError:
+        # Let the shared @authorized wrapper send the actionable token copy.
+        raise
     except Exception as e:
         # Why extra={} here? The bare "%s" formatter above meant we lost the
         # machine-readable event index and any correlated fields (chat_id,

@@ -16,8 +16,11 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from frontends.telegram.gate import TelegramGate
-from handlers import authorized
+from gateway.errors import GatewayAuthError
+from handlers import authorized, token_missing_reply
+from handlers.commands import help_command, start_command
 from telegram_config import GATE_KEY
+from tests.handler_fakes import CHAT_ID, FakeMessage, make_context, make_update
 
 
 class _SpyGate:
@@ -114,3 +117,53 @@ async def test_missing_update_is_logged_and_skips(
 
     assert calls == []
     assert any(r.__dict__.get("event") == "authorized_missing_update" for r in caplog.records)
+
+
+async def test_gateway_auth_error_sends_actionable_reply_and_logs_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[int] = []
+
+    @authorized
+    async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        calls.append(1)
+        raise GatewayAuthError("no token provisioned for chat 123")
+
+    gate = TelegramGate([123])
+    context = _context(gate)
+    message = FakeMessage("hola")
+
+    with caplog.at_level(logging.DEBUG, logger="opencode_bot.handlers"):
+        await handler(make_update(message, chat_id=123), context)
+
+    assert calls == [1]
+    assert message.reply_texts == [token_missing_reply(123)]
+    assert "scripts\\provision_chat_token.py issue 123" in message.reply_texts[0]
+    assert "reinicia el bot" in message.reply_texts[0]
+    events = [getattr(record, "event", "") for record in caplog.records]
+    assert events.count("telegram_token_missing_user_notified") == 1
+
+    retry_message = FakeMessage("otra vez")
+    with caplog.at_level(logging.DEBUG, logger="opencode_bot.handlers"):
+        await handler(make_update(retry_message, chat_id=123), context)
+
+    assert retry_message.reply_texts == [token_missing_reply(123)]
+    events = [getattr(record, "event", "") for record in caplog.records]
+    assert events.count("telegram_token_missing_user_notified") == 1
+    assert "telegram_token_missing_user_notified_repeat" in events
+
+
+async def test_local_commands_still_reply_without_any_token() -> None:
+    context = make_context(SimpleNamespace())
+
+    help_message = FakeMessage("/help")
+    await help_command(make_update(help_message, chat_id=CHAT_ID), context)
+
+    assert len(help_message.reply_texts) == 1
+    assert "/help" in help_message.reply_texts[0]
+
+    start_message = FakeMessage("/start")
+    await start_command(make_update(start_message, chat_id=CHAT_ID), context)
+
+    assert len(start_message.reply_texts) == 1
+    assert "OpenCode Bot listo" in start_message.reply_texts[0]

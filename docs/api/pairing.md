@@ -136,5 +136,5 @@ curl -s -X DELETE http://127.0.0.1:8000/v1/admin/chat-tokens/9c1d2e3f4a5b
 ```
 
 - El registro se guarda **hash-only** (`sha256`) con identidad fijada `telegram:{chat_id}`. La API ignora headers de delegación, así que un token de chat solo puede operar sobre su `telegram:{chat_id}`.
-- El bot persiste el token por chat en `data/telegram_tokens.json` (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo queda en modo `0600`; en Windows el endurecimiento es best-effort (los ACL dependen del sistema de archivos, por ejemplo el perfil del usuario). Ese archivo es local y no se versiona.
+- `scripts/provision_chat_token.py issue <chat_id>` persiste el token por chat automáticamente en `data/telegram_tokens.json` (`ChatTokenStore`, escritura atómica tmp→replace) además de imprimir el JSON una sola vez; reinicia el bot después de provisionar (`--no-persist`/`--print-only` omite el guardado y `--tokens-path` usa otra ruta). En POSIX el archivo queda en modo `0600`; en Windows el endurecimiento es best-effort (los ACL dependen del sistema de archivos, por ejemplo el perfil del usuario). Ese archivo es local y no se versiona.
 - Revocar un token de chat no afecta a otros chats ni a tokens de pairing. Los tokens de pairing del APK y del taller Flet siguen resolviendo `api:{client_id}` sin re-pairing.

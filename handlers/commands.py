@@ -16,7 +16,12 @@ from telegram.ext import ContextTypes
 from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
 from frontends.telegram.config_view import describe_setting_error
 from frontends.telegram.container import AppContainer, resolve_turn_view
-from gateway.errors import GatewayConflictError, GatewayError, GatewayForbiddenError
+from gateway.errors import (
+    GatewayAuthError,
+    GatewayConflictError,
+    GatewayError,
+    GatewayForbiddenError,
+)
 from gateway.extras import TelegramExtras
 from handlers import authorized
 from handlers._guards import require_chat, require_message
@@ -258,6 +263,9 @@ async def config_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     try:
         response = await gateway.set_setting(setting, args[1])
+    except GatewayAuthError:
+        # Let the shared @authorized wrapper send the actionable token copy.
+        raise
     except GatewayError as error:
         await msg.reply_text(describe_setting_error(error, setting, strings))
         return

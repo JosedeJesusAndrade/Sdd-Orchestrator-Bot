@@ -187,7 +187,15 @@ def build_bot_runtime(
     allowed_chat_ids: Sequence[int],
     start_time: float,
 ) -> tuple[AppContainer, dict[int, ChatPipeline]]:
-    """Build the per-chat HTTP gateways and SSE/turn/permission pipelines."""
+    """Build the per-chat HTTP gateways and SSE/turn/permission pipelines.
+
+    A missing chat token is deliberately non-fatal: that chat's SSE pipeline is
+    skipped and a ``telegram_token_missing`` warning is logged, so local
+    commands (``/help``, ``/start``) keep working while gateway-backed handlers
+    reply with the actionable provisioning instructions from ``@authorized``.
+    Provision with ``python scripts/provision_chat_token.py issue <chat_id>``
+    and restart the bot to load the token.
+    """
     from frontends.telegram.container import build_chat_pipeline, http_gateway_factory
     from frontends.telegram.turn_renderer import TelegramTurnView
 
@@ -210,7 +218,8 @@ def build_bot_runtime(
     for chat_id in allowed_chat_ids:
         if token_store.get(chat_id) is None:
             logger.warning(
-                "No hay token provisionado para el chat; pipeline SSE omitido",
+                "No hay token provisionado para el chat; pipeline SSE omitido. "
+                "Ejecuta scripts\\provision_chat_token.py issue <chat_id> y reinicia el bot.",
                 extra={
                     "event": "telegram_token_missing",
                     "chat_id_masked": mask_chat_id(chat_id),
