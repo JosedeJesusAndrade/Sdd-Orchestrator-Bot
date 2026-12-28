@@ -87,7 +87,7 @@ from __future__ import annotations
 # unit=1112, component=516, integration=478, architecture=55, static=62, e2e=4
 # (B=2106, G=117, E=4, T=2227).
 # Plus apk-build-readiness P5 (bounded chat pager, ListView on-demand, LRU
-# registry/switcher, permission queue cap, Markdown cache/table scroll/final
+# registry/switcher, permission queue cap, Markdown cache/table bounded wrap/final
 # Markdown/batch updates: +22 unit in test_memory_perf [new file, default unit],
 # +3 component in test_message_bubble, +2 component in
 # test_flet_permission_presenter):

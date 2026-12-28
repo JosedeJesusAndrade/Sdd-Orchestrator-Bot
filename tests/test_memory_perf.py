@@ -2,8 +2,9 @@
 
 Covers the bounded chat history pager (30/150, dedupe, before cursor, load-more
 state), ListView on-demand chat rendering, LRU limits for the session view
-registry and history switcher, Markdown stylesheet caching, table horizontal
-scroll, final streamed Markdown reconciliation, permission queue bound, batch
+registry and history switcher, Markdown stylesheet caching, bounded-width
+Markdown tables (cells wrap within the chat width; no horizontal-scroll Row),
+final streamed Markdown reconciliation, permission queue bound, batch
 update flags and progress-handle cleanup. Headless fakes only.
 """
 
