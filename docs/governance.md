@@ -18,17 +18,29 @@ lentos y las bandas/denominadores de la pirámide.
   `architecture`), por lo que se retiró de required checks y del matrix full.
 - `strict_required_status_checks_policy: false`.
 - Bypass: `RepositoryRole` con rol `admin`, siempre.
+- Recomendación de endurecimiento pendiente (no aplicada): exigir Pull Request
+  con revisión y reducir/bypass temporal del admin cuando exista un segundo
+  maintainer; los checks requeridos actuales se mantienen sin cambios.
 
 ## Workflows de CI y nightly
 
+Todos los workflows declaran `permissions: contents: read` (CodeQL añade
+`security-events: write` en su job), `concurrency`, `timeout-minutes`, usan
+acciones fijadas por SHA completo con comentario de versión y caché de pip
+basado en `requirements.txt`.
+
 ### `.github/workflows/ci.yml`
 
-- `fast` (Python 3.12): `ruff check .`, `mypy . --strict` y
+- `fast` (Python 3.12): `python -m pip install -e ".[dev,gui]" -c requirements.txt`,
+  `ruff check .`, `mypy . --strict` y
   `pytest tests/ -m "not slow and not integration and not architecture and not e2e"`.
 - `integration` (Python 3.12): `pytest tests/ -m integration`.
 - `architecture` (Python 3.12): `pytest tests/ -m architecture`.
 - `test` (matrix `[3.11, 3.13]`): suite completo no-e2e (`pytest tests/`); no
   duplica Python 3.12.
+- `coverage` (no requerido, Python 3.12): extra `nightly`,
+  `pytest tests/ --cov --cov-report=xml --cov-report=term --cov-fail-under=90`;
+  sube `coverage-xml-pr`. Línea base medida en nightly: ~93.6 % de líneas.
 - Los tres tier jobs ejecutan pytest con `--durations=25` para auditar tiempos
   en cada corrida de CI.
 - `python scripts/test_metrics.py --check` se omite en CI por votación: es una
@@ -42,9 +54,28 @@ lentos y las bandas/denominadores de la pirámide.
   `API_ENGINE_CAPACITY_PATH=${{ runner.temp }}/engine_capacity.json`. Si
   `tests/e2e/` no existe, registra un skip explícito
   (`tests/e2e absent, skipping E2E (explicit skip, not a pass)`), no un pase.
-- Job `coverage`: report-only, sin umbral (`--cov --cov-report=xml --cov-report=term`,
-  sin `--cov-fail-under`), sube `coverage.xml` como artefacto. La dependencia
-  `pytest-cov==6.0.0` vive únicamente en el extra `nightly` de `pyproject.toml`.
+- Job `coverage`: `--cov --cov-report=xml --cov-report=term --cov-fail-under=90`
+  y sube `coverage.xml` como artefacto. La dependencia `pytest-cov==6.0.0`
+  vive únicamente en el extra `nightly` de `pyproject.toml`.
+
+### Seguridad y cadena de suministro
+
+- `codeql.yml`: CodeQL para Python (`build-mode: none`) en push/PR a `main`,
+  schedule semanal y dispatch.
+- `security.yml`: `pip-audit --requirement requirements.txt --strict` con
+  `pip-audit==2.10.1`; check separado y no requerido. Ignora temporalmente
+  `CVE-2026-137940` (pillow 13.0.0 transitivo vía `flet-platform-assets` del
+  extra dev-only `workshop`, sin versión fijada disponible al 2026-12-28;
+  crash local de `ImageMath` no alcanzable desde el código del proyecto).
+- `package` (no requerido, en `ci.yml`): smoke de build del wheel y verificación
+  de módulos/`LICENSE` empaquetados.
+- `dependabot.yml`: actualizaciones semanales agrupadas para pip y
+  GitHub Actions.
+- `uv.lock` es el lock universal; `requirements.txt` se exporta con
+  `uv export --frozen --all-extras --no-hashes --no-emit-project --output-file requirements.txt`
+  y se usa como constraints en CI (`-c requirements.txt`).
+- `LICENSE` es el texto canónico GPL-3.0; `NOTICE` contiene copyright y la nota
+  `GPL-3.0-or-later` (metadata en `pyproject.toml`).
 
 ## Presupuestos de ejecución (local Windows)
 
