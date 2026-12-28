@@ -7,6 +7,14 @@ __pycache__/
 *.so
 .Python
 
+# Tooling caches and coverage
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
 # Environment
 .env
 .env.local
@@ -19,10 +27,17 @@ bot.log*
 sessions.json
 # Runtime migration backup of sessions.json (never tracked)
 sessions.json.bak
+/sessions.json.bak-*
+/sessions.json.corrupt-*
+/sessions.json.lock
 
 # Engine validation artifacts (harness output; machine-specific)
 data/engine_capacity.json
 data/engine_validation_report.json
+/data/
+
+# Local scratch (not part of the repo)
+/tmp/
 
 # IDE
 .vscode/
@@ -47,10 +62,9 @@ build/
 # Local design references
 examples/
 
-# External agent artifacts (not ours)
-docs/architecture-flow.svg
-/docs/*
-!/docs/flet-apk.md
-/data/
-/sessions.json.bak-*
-/sessions.json.lock
+# Generated/local documentation (source docs under docs/ stay tracked normally)
+/docs/index.html
+/docs/architecture-flow.svg
+/docs/GUIA-VISUAL.md
+/docs/pyramid-audit/*.txt
+/docs/pyramid-audit/*.tsv
