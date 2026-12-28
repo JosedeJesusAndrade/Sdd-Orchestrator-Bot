@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible bug in the bot, API, shared UI, APK, or tooling.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Do not include real secrets, tokens, `.env` values, or private paths.**
+        For security vulnerabilities, use the private advisory link instead of this form.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - API /v1 (api_main.py)
+        - Telegram fallback (bot.py / handlers)
+        - APK / shared Flet UI (flet_app)
+        - Workshop (FLET_APP_RUNTIME=workshop)
+        - OpenCode backend / engine lifecycle
+        - Sessions / persistence
+        - Scripts / tooling / docs
+        - CI / workflows
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps, commands, or prompts that trigger the bug.
+      placeholder: |
+        1. Start API with ...
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include error messages or relevant log excerpts with secrets redacted.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Output of `git rev-parse --short HEAD` or the release version.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, deployment mode (API-only/Telegram/APK), OpenCode version.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and documentation first.
+          required: true
+        - label: I removed secrets, tokens, and private data from this report.
+          required: true

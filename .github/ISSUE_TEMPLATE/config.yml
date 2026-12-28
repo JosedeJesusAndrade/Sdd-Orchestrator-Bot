@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/JosedeJesusAndrade/Sdd-Orchestrator-Bot/security/advisories/new
+    about: Do not open a public issue for suspected vulnerabilities.
+  - name: Documentation and setup guides
+    url: https://github.com/JosedeJesusAndrade/Sdd-Orchestrator-Bot/blob/main/docs/README.md
+    about: Read the documentation index before opening an issue.

@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a new capability or improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - API /v1
+        - Telegram fallback
+        - APK / shared Flet UI
+        - OpenCode backend / engine
+        - Sessions / persistence / auth
+        - Docs / operations / tooling
+        - CI / security / packaging
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What problem are you trying to solve? Who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or change you would like, including alternatives considered.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and constraints
+      description: Does this touch the core isolation boundary, APK packaging, auth, or docs copy guarantees?
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I checked the README, DOCUMENTACION.md, and existing ADRs/issues first.
+          required: true
+        - label: I kept this request free of secrets, tokens, and private data.
+          required: true
