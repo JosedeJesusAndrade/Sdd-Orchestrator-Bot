@@ -370,14 +370,14 @@ otros chats se ignoran silenciosamente (se registra `event=unauthorized`).
 Para agregar un chat:
 
 1. Habla con el bot desde el chat deseado.
-2. Ejecuta `python get_chat_id.py` y envía `/start`.
+2. Ejecuta `python scripts/get_chat_id.py` y envía `/start`.
 3. Agrega el ID a `ALLOWED_CHAT_IDS`.
 4. Con la API corriendo, provisiona el token del chat:
    `python scripts/provision_chat_token.py issue <chat_id>`.
 5. Reinicia el bot (la identidad `telegram:{chat_id}` queda fijada por el token).
 
-`get_chat_id.py` carga `TELEGRAM_BOT_TOKEN` desde
-`Path(__file__).resolve().parent / ".env"`, es decir, la **raíz** del
+`scripts/get_chat_id.py` carga `TELEGRAM_BOT_TOKEN` desde
+`Path(__file__).resolve().parent.parent / ".env"`, es decir, la **raíz** del
 repositorio (el mismo `.env` que usa el bot). Crea ahí tu `.env` o exporta la
 variable en el entorno antes de ejecutarlo.
 
@@ -397,6 +397,32 @@ conversación. **Importante:** el modelo que usa la ejecución se lee con
 `SessionStore.get_model()` desde la clave **superior** `model`; `/config model`
 escribe en esa misma clave superior (igual que `/model`) y **sí** cambia el
 modelo efectivo del prompt. `/config` y `/model` comparten el mismo valor.
+
+### 3.5 Tokens por chat (Telegram)
+
+- `POST /v1/admin/chat-tokens` con `{"chat_id": N}` (solo loopback) crea un
+  token hash-only con identidad fijada `telegram:N` y devuelve
+  `{token, client_id, identity}` una sola vez.
+- `DELETE /v1/admin/chat-tokens/{client_id}` (solo loopback) revoca; la
+  siguiente petición con ese token recibe `401`.
+- CLI: `scripts/provision_chat_token.py issue <chat_id>` y
+  `scripts/provision_chat_token.py revoke <client_id>`. Usa `API_BASE_URL` o el
+  bind loopback (`API_HOST`/`API_PORT`) y carga el `.env` del repo igual que el
+  bot/API. `issue` persiste automáticamente `{token, client_id, identity}` en el
+  store del bot vía `ChatTokenStore` además de imprimir el JSON una sola vez;
+  `--no-persist`/`--print-only` omite el guardado y `--tokens-path` cambia el
+  archivo. `revoke` elimina la entrada local cuyo `client_id` coincide cuando la
+  API reporta `revoked=true`. Reinicia el bot tras provisionar para recargar los
+  tokens.
+- El bot guarda los tokens por chat en `data/telegram_tokens.json`
+  (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo se
+  restringe a `0600`; en Windows `chmod` solo alterna el atributo de solo
+  lectura y no programa ACL, así que el endurecimiento es best-effort y el
+  acceso depende de los ACL del sistema de archivos (por ejemplo, el perfil del
+  usuario). Ese archivo no se commitea.
+- La identidad se deriva únicamente del bearer token (`telegram:{chat_id}`); los
+  headers `X-Conversation-Key`/`X-Telegram-Chat-Id` se ignoran. Los tokens de
+  pairing de Flet/APK conservan la identidad `api:{client_id}`.
 
 ---
 
@@ -526,32 +552,6 @@ Las claves de conversación siguen el formato de §5.1: `telegram:{chat_id}` par
 Telegram, `api:{client_id}` para clientes API/Flet autenticados con bearer token,
 y `flet:local` únicamente como clave local/legada. El ejemplo de arriba usa una
 conversación de Telegram.
-
-### 3.5 Tokens por chat (Telegram)
-
-- `POST /v1/admin/chat-tokens` con `{"chat_id": N}` (solo loopback) crea un
-  token hash-only con identidad fijada `telegram:N` y devuelve
-  `{token, client_id, identity}` una sola vez.
-- `DELETE /v1/admin/chat-tokens/{client_id}` (solo loopback) revoca; la
-  siguiente petición con ese token recibe `401`.
-- CLI: `scripts/provision_chat_token.py issue <chat_id>` y
-  `scripts/provision_chat_token.py revoke <client_id>`. Usa `API_BASE_URL` o el
-  bind loopback (`API_HOST`/`API_PORT`) y carga el `.env` del repo igual que el
-  bot/API. `issue` persiste automáticamente `{token, client_id, identity}` en el
-  store del bot vía `ChatTokenStore` además de imprimir el JSON una sola vez;
-  `--no-persist`/`--print-only` omite el guardado y `--tokens-path` cambia el
-  archivo. `revoke` elimina la entrada local cuyo `client_id` coincide cuando la
-  API reporta `revoked=true`. Reinicia el bot tras provisionar para recargar los
-  tokens.
-- El bot guarda los tokens por chat en `data/telegram_tokens.json`
-  (`ChatTokenStore`, escritura atómica tmp→replace). En POSIX el archivo se
-  restringe a `0600`; en Windows `chmod` solo alterna el atributo de solo
-  lectura y no programa ACL, así que el endurecimiento es best-effort y el
-  acceso depende de los ACL del sistema de archivos (por ejemplo, el perfil del
-  usuario). Ese archivo no se commitea.
-- La identidad se deriva únicamente del bearer token (`telegram:{chat_id}`); los
-  headers `X-Conversation-Key`/`X-Telegram-Chat-Id` se ignoran. Los tokens de
-  pairing de Flet/APK conservan la identidad `api:{client_id}`.
 
 | Campo | Descripción |
 |---|---|
@@ -1174,8 +1174,8 @@ los registros propaguen a los handlers de `setup_logger()`.
 
 ### 12.1 Estado actual
 
-En `main` la suite recolecta **2,284 tests** con `pytest --collect-only -q --strict-markers`.
-En Windows, `pytest -q` (default) ejecuta **2,278 aprobadas y 6 omitidas**: incluye
+En `main` la suite recolecta **2,501 tests** con `pytest --collect-only -q --strict-markers`.
+En Windows, `pytest -q` (default) ejecuta **2,495 aprobadas y 6 omitidas**: incluye
 4 pruebas `e2e` que se omiten sin `RUN_ENGINE_HARNESS=1` y 2 pruebas exclusivas de
 POSIX preexistentes.
 
@@ -1197,7 +1197,7 @@ $env:RUN_ENGINE_HARNESS = "1"; .venv\Scripts\python.exe -m pytest tests/e2e -m e
 # Un archivo
 .venv\Scripts\python.exe -m pytest tests/test_session_store.py -v
 
-# Cobertura (solo nightly; requiere el extra nightly con pytest-cov==6.0.0)
+# Cobertura (requiere el extra nightly con pytest-cov==6.0.0)
 .venv\Scripts\python.exe -m pip install -e ".[dev,gui,nightly]"
 .venv\Scripts\python.exe -m pytest --cov=. --cov-report=term-missing --timeout=120
 ```
@@ -1206,8 +1206,9 @@ Configuración en `pyproject.toml`: `asyncio_mode = "auto"`, `testpaths =
 ["tests"]`, `--strict-markers` y marcadores registrados `unit`, `component`,
 `integration`, `architecture`, `static`, `e2e` y `slow`. `pytest-timeout==2.4.0`
 vive en el extra `dev`; CI usa `--timeout=120` y e2e usa `--timeout=0`. La
-cobertura en CI es report-only sin umbral y `pytest-cov==6.0.0` vive en el extra
-`nightly`.
+cobertura corre en el job no requerido `coverage` de `ci.yml` y en `nightly`
+con umbral `--cov-fail-under=90` (línea base actual ~93.6 %); `pytest-cov==6.0.0`
+vive en el extra `nightly`.
 
 ### 12.2 Estrategia de la pirámide
 
@@ -1218,24 +1219,24 @@ comportamiento viven en `tests/pyramid_classification.py`.
 
 | Capa | Definición | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 1140 |
-| `component` | UI/API/controlador con fakes; sin store/DB/red real | 534 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 478 |
+| `unit` | Unidad aislada con colaboradores hand-faked y sin I/O real | 1342 |
+| `component` | UI/API/controlador con fakes; sin store/DB/red real | 541 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 480 |
 | `architecture` | Guardrail de frontera/imports con intérprete Python fresco | 56 |
-| `static` | Chequeo AST/fuente/import-scan sin proceso | 72 |
+| `static` | Chequeo AST/fuente/import-scan sin proceso | 78 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
 Denominadores y reglas (compartidos con `docs/governance.md`):
 
-- `B = unit + component + integration = 2,152`; `G = architecture + static = 128`;
-  `E = e2e = 4`; `T = B + G + E = 2,284`.
-- `unit`: 1,140 / 2,152 = **52.97 %** (PASS, guía 50–65 %, warning no bloqueante).
-- `component`: 534 / 2,152 = **24.81 %** (PASS, guía 15–25 %).
-- `integration`: 478 / 2,152 = **22.21 %** (PASS, guía 15–25 %).
-- Gate duro `unit + component`: 1,674 / 2,152 = **77.79 %** (PASS, ≥75 %).
-- Guardrails `G/T`: 128 / 2,284 = **5.60 %** (WARN; objetivo ≤5 %, warning 5–8 %,
+- `B = unit + component + integration = 2,363`; `G = architecture + static = 134`;
+  `E = e2e = 4`; `T = B + G + E = 2,501`.
+- `unit`: 1,342 / 2,363 = **56.79 %** (PASS, guía 50–65 %, warning no bloqueante).
+- `component`: 541 / 2,363 = **22.89 %** (PASS, guía 15–25 %).
+- `integration`: 480 / 2,363 = **20.31 %** (PASS, guía 15–25 %).
+- Gate duro `unit + component`: 1,883 / 2,363 = **79.69 %** (PASS, ≥75 %).
+- Guardrails `G/T`: 134 / 2,501 = **5.36 %** (WARN; objetivo ≤5 %, warning 5–8 %,
   bloqueante >8 %).
-- E2E `E/T`: 4 / 2,284 = **0.18 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
+- E2E `E/T`: 4 / 2,501 = **0.16 %** (PASS; objetivo ≤2 %, bloqueante >2 %).
 
 Presupuestos de ejecución (local Windows):
 
@@ -1262,8 +1263,9 @@ está exento de la regla de 1 s y tiene objetivo ≤ 2 s.
   `--check`) es una herramienta de desarrollo/verificación local, no un gate de
   CI; el guard `tests/test_pyramid_metrics.py` sí corre dentro de `fast`.
 - Reglas de gobernanza y ruleset: [docs/governance.md](docs/governance.md). Los
-  inventarios de auditoría en `docs/pyramid-audit/` son material personal local
-  (ignorado por git).
+  seis resúmenes `.md` de `docs/pyramid-audit/` están versionados; los datos
+  generados `.txt`/`.tsv` de esa carpeta están ignorados por git. Índice de
+  documentación: [docs/README.md](docs/README.md).
 
 ### 12.4 Grupos importantes
 
@@ -1290,31 +1292,45 @@ está exento de la regla de 1 s y tiene objetivo ≤ 2 s.
 
 `.github/workflows/ci.yml` corre en push a `main` y en Pull Requests:
 
-- job `fast` (Python 3.12): `pip install -e ".[dev,gui]"`, `ruff check .`,
-  `mypy . --strict` y
+- job `fast` (Python 3.12): `pip install -e ".[dev,gui]" -c requirements.txt`,
+  `ruff check .`, `mypy . --strict` y
   `pytest tests/ -m "not slow and not integration and not architecture and not e2e" -v --tb=short --durations=25 --timeout=120`;
 - job `integration` (Python 3.12): `pytest tests/ -m integration -v --tb=short --durations=25 --timeout=120`;
 - job `architecture` (Python 3.12): `pytest tests/ -m architecture -v --tb=short --durations=25 --timeout=120`;
 - job `test` (matriz `[3.11, 3.13]`): suite completo no-e2e
   (`pytest tests/ -v --tb=short --timeout=120`); `test (3.12)` no se duplica
   porque lo cubren los tres tier jobs;
-- todos los jobs usan cache de pip vía `actions/setup-python@v5`.
+- job no requerido `coverage` (Python 3.12, extra `nightly`): `pytest tests/
+  --cov --cov-report=xml --cov-report=term --cov-fail-under=90` y artefacto
+  `coverage-xml-pr`;
+- job no requerido `package` (Python 3.12): `pip wheel . --no-deps` con el
+  `setuptools==84.2.1` fijado y verificación del contenido del wheel
+  (`api_main.py`, `flet_app/main.py`, `services/opencode_v2/db.py`, `LICENSE`);
+- todos los workflows declaran `permissions: contents: read`,
+  `concurrency`, `timeout-minutes`, acciones fijadas por SHA completo con
+  comentario de versión, e instalan con las constraints generadas desde
+  `uv.lock` (`requirements.txt`).
 
 Los required status checks del ruleset `Protect main` son `fast`, `integration`,
 `architecture`, `test (3.11)` y `test (3.13)`; el ruleset usa `strict=false` y
 bypass de admin. `.github/workflows/nightly.yml` (schedule y `workflow_dispatch`)
 ejecuta `e2e` con `RUN_ENGINE_HARNESS=1` y `API_ENGINE_CAPACITY_PATH` temporal
-(con skip explícito si `tests/e2e` no existe), y `coverage` report-only sin
-umbral (`pytest-cov==6.0.0` en el extra `nightly`). Gobernanza completa:
-[docs/governance.md](docs/governance.md).
+(con skip explícito si `tests/e2e` no existe), y `coverage` con umbral 90
+(`pytest-cov==6.0.0` en el extra `nightly`). `codeql.yml` (Python, build-mode
+none) y `security.yml` (`pip-audit --requirement requirements.txt`) son checks
+de seguridad separados y no requeridos. Gobernanza completa:
+[docs/governance.md](docs/governance.md); runbooks operativos:
+[docs/operations/](docs/operations/).
 
 ### 13.2 Pre-commit
 
 `.pre-commit-config.yaml` usa:
 
 - `astral-sh/ruff-pre-commit` con `ruff --fix` y `ruff-format`;
-- `pre-commit/mirrors-mypy` con `--strict`, excluyendo `tmp/` y
-  `get_chat_id.py`.
+- `pre-commit/mirrors-mypy` con `--strict`, excluyendo
+  `scripts/get_chat_id.py` y con dependencias fijadas por versión exacta
+  (`python-telegram-bot==22.8`, `nest-asyncio==1.6.0`, `python-dotenv==1.2.3`,
+  `openai==3.8.0`).
 
 ```bash
 pip install pre-commit
@@ -1390,7 +1406,9 @@ actualización del bot de un fallo y reiniciar solo ese proceso.
 - **Logs:** `chat_id` enmascarado, claves de conversación enmascaradas,
   credenciales redactadas, password del servidor nunca se registra.
 - **Secretos:** no commitear `.env` ni `data/telegram_tokens.json`; rotar el
-  token de bot, los tokens de chat y la password.
+  token de bot, los tokens de chat y la password. Divulgación responsable:
+  [SECURITY.md](SECURITY.md); runbooks de respaldo, rotación, incidentes y
+  modelo de amenazas en [docs/operations/](docs/operations/).
 
 ---
 
@@ -1462,10 +1480,10 @@ defecto; no genera un PR con body vacío.
 Instala GitHub CLI y ejecuta `gh auth login`. En Windows, `launcher.bat` agrega
 `C:\Program Files\GitHub CLI` al `PATH`.
 
-### `get_chat_id.py` no ve el token
+### `scripts/get_chat_id.py` no ve el token
 
-El script lee `.env` de la **raíz** del repo. Exporta
-`TELEGRAM_BOT_TOKEN` o crea el `.env` en la raíz.
+El script lee `.env` de la **raíz** del repo (`parent.parent` desde
+`scripts/`). Exporta `TELEGRAM_BOT_TOKEN` o crea el `.env` en la raíz.
 
 ### El taller Flet (o la UI compartida) no arranca
 
@@ -1505,7 +1523,9 @@ Decisiones vigentes:
   loop.
 - **Apagado graceful:** `/update` ya no usa `os._exit`; activa `stop_event` y
   termina con `sys.exit(42)`.
-- **`CHANGELOG.md` se consume en `/pr`:** se usa como body y se elimina.
+- **`CHANGELOG.md` se consume en `/pr`:** se usa como body y se elimina; el
+  `CHANGELOG.md` versionado en la raíz se restaura con git si se invoca `/pr`
+  sobre este repositorio (ver [docs/operations/release.md](docs/operations/release.md)).
 - **`CONTAINER_KEY`/`GATE_KEY` como constantes:** evitan magic strings en
   `bot_data`.
 
@@ -1557,16 +1577,18 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── launcher.bat                    # Fallback Telegram: babysitter Windows (API + bot; exit 42 -> restart bot)
 ├── run_bot.bat                     # Fallback Telegram: arranque manual de ambos procesos
 ├── run_workshop.bat                # Taller dev-only Flet (FLET_APP_RUNTIME=workshop)
-├── get_chat_id.py                  # Utilidad para obtener chat_id
 ├── sessions.json                   # Persistencia local (escritor único: API; no versionada)
 ├── sessions.example.json           # Plantilla
-├── pyproject.toml                  # Deps, ruff, mypy, pytest, [tool.flet], paquetes
+├── pyproject.toml                  # Build-system, metadata, deps, ruff, mypy, pytest, [tool.flet]
+├── uv.lock                         # Lock universal de dependencias (todas las extras)
+├── requirements.txt                # Constraints fijadas generadas desde uv.lock (CI)
 ├── .env.example                    # Plantilla de variables
+├── SECURITY.md / CONTRIBUTING.md / CODE_OF_CONDUCT.md / CHANGELOG.md / NOTICE / LICENSE
 │
 ├── api/                            # API HTTP/SSE (/v1): routers, auth, SSE
 ├── contracts/                      # Leaf de DTOs compartidos (fuente única)
 ├── gateway/                         # GatewayClient: HTTP, in-process (tests/rollback), DTOs, errores
-├── scripts/                         # engine_validation.py, provision_chat_token.py, test_metrics.py
+├── scripts/                         # engine_validation.py, get_chat_id.py, provision_chat_token.py, test_metrics.py
 ├── data/telegram_tokens.json       # Tokens por chat (local, no versionado)
 │
 ├── services/                       # Core PTB-free
@@ -1645,12 +1667,16 @@ Sdd-Orchestrator-Telegram-Bot/
 ├── opencode/                       # Cliente CLI/DB de OpenCode
 ├── persistence/sessions.py         # DAL de sessions.json
 ├── utils/                          # logging, time_formatting
-├── tests/                          # 2,284 tests (pirámide por marcadores)
+├── tests/                          # 2,501 tests (pirámide por marcadores)
+├── docs/README.md                  # Índice de documentación
 ├── docs/flet-apk.md                # Guía del APK principal (build manual, TLS, checklist)
 ├── docs/adr/                       # ADR 0001, 0002, 0003 (APK-first / taller / Telegram fallback)
+├── docs/api/                       # Contrato /v1, pairing, TLS/reverse proxy, engine validation
 ├── docs/governance.md              # Ruleset, CI, presupuestos y bandas
+├── docs/operations/                # Runbooks: backup/restore, rotación, incidentes, threat model, release
+├── docs/pyramid-audit/             # Resúmenes .md versionados; .txt/.tsv generados ignorados
 ├── docs/screenshots/               # capturas de la GUI (.jpg)
-└── .github/workflows/              # ci.yml (tiers + matriz) y nightly.yml (e2e + coverage)
+└── .github/                        # workflows ci/nightly/codeql/security, dependabot, templates, CODEOWNERS
 ```
 
 ### Archivos legados de la documentación anterior

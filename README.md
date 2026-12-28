@@ -4,8 +4,8 @@ Una **puerta de entrada personal al desarrollo con IA** con la **API HTTP/SSE `/
 
 La interfaz real del producto es el **APK Android** (código `flet_app` compartido + entry raíz `main.py`, configurado en `[tool.flet]`). La UI Flet de escritorio/web es el **taller de desarrollo dev-only** (mismo `flet_app` sin fork: `run_workshop.bat` con `FLET_APP_RUNTIME=workshop`). **Telegram es el fallback sin VPS** para operar sin dispositivo Android ni servidor dedicado. Todos son clientes HTTP/SSE del mismo contrato `GatewayClient`; Telegram usa un token por chat fijado a la identidad `telegram:{chat_id}`.
 
-![Python](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-2004%20passing-brightgreen)
+![Python](https://img.shields.io/badge/python-%3E%3D3.11-3776AB?logo=python&logoColor=white)
+![Tests](https://img.shields.io/badge/tests-2495%20passing-brightgreen)
 ![mypy](https://img.shields.io/badge/mypy-strict-2A6DB2)
 ![ruff](https://img.shields.io/badge/ruff-clean-261230?logo=ruff&logoColor=white)
 ![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue)
@@ -148,19 +148,19 @@ comportamiento en `tests/pyramid_classification.py`.
 
 | Capa | Qué cubre | Cantidad actual |
 |---|---|---:|
-| `unit` | Unidad aislada con colaboradores hand-faked | 1140 |
-| `component` | UI/API/controlador con fakes | 534 |
-| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 478 |
+| `unit` | Unidad aislada con colaboradores hand-faked | 1342 |
+| `component` | UI/API/controlador con fakes | 541 |
+| `integration` | Dos o más colaboradores reales cruzando un seam (store/DB/API/gateway/loopback) | 480 |
 | `architecture` | Guardrails de frontera/imports con intérprete Python fresco | 56 |
-| `static` | Chequeos AST/fuente/import-scan sin proceso | 72 |
+| `static` | Chequeos AST/fuente/import-scan sin proceso | 78 |
 | `e2e` | Arnés del motor opt-in (`RUN_ENGINE_HARNESS=1`) | 4 |
 
-Total recolectado: **2,284 tests** (conductuales `B = 2,152`; guardrails
-`G = 128`; e2e `E = 4`). Reparto conductual: `unit` 52.97 % (PASS, guía 50–65 %),
-`component` 24.81 % (PASS, guía 15–25 %), `integration`
-22.21 % (PASS, guía 15–25 %); gate duro `unit + component` 77.79 % (PASS,
-≥75 %); guardrails `G/T` 5.60 % (WARN, objetivo ≤5 %, warning 5–8 %, bloqueo
->8 %); e2e `E/T` 0.18 % (PASS, objetivo ≤2 %, bloqueo >2 %).
+Total recolectado: **2,501 tests** (conductuales `B = 2,363`; guardrails
+`G = 134`; e2e `E = 4`). Reparto conductual: `unit` 56.79 % (PASS, guía 50–65 %),
+`component` 22.89 % (PASS, guía 15–25 %), `integration`
+20.31 % (PASS, guía 15–25 %); gate duro `unit + component` 79.69 % (PASS,
+≥75 %); guardrails `G/T` 5.36 % (WARN, objetivo ≤5 %, warning 5–8 %, bloqueo
+>8 %); e2e `E/T` 0.16 % (PASS, objetivo ≤2 %, bloqueo >2 %).
 
 ### Comandos
 
@@ -202,16 +202,25 @@ optimizados se marcan `slow` (excluido del fast). El guard estático
 `.github/workflows/ci.yml` define los jobs `fast` (Python 3.12: ruff,
 `mypy . --strict` y subset fast), `integration` (3.12), `architecture` (3.12) y
 la matriz `test` con `[3.11, 3.13]` para la suite completa no-e2e; los jobs de
-tier usan `--durations=25` y cache de pip. Los required checks del ruleset son
-`fast`, `integration`, `architecture`, `test (3.11)` y `test (3.13)`
-(`test (3.12)` queda cubierto por los tres tier jobs; `strict=false`, bypass
-de admin). CI **no** ejecuta `flet build apk`/`aab` (ni Flutter/Android SDK); el
-build del APK es manual con el checklist de [docs/flet-apk.md](docs/flet-apk.md).
+tier usan `--durations=25` y cache de pip; todos instalan con las constraints
+fijadas `requirements.txt` generadas desde `uv.lock` (`pip install -e
+".[dev,gui]" -c requirements.txt`) y las actions están fijadas por SHA completo.
+Hay jobs no requeridos `coverage` (3.12, extra `nightly`) con
+`--cov-fail-under=90` y artefacto `coverage-xml-pr` (línea base local ~93.6 %) y
+`package` (smoke del wheel con el backend fijado y verificación de contenido).
+Los required checks del ruleset son `fast`, `integration`, `architecture`,
+`test (3.11)` y `test (3.13)` (`test (3.12)` queda cubierto por los tres tier
+jobs; `strict=false`, bypass de admin). CI **no** ejecuta `flet build
+apk`/`aab` (ni Flutter/Android SDK); el build del APK es manual con el checklist
+de [docs/flet-apk.md](docs/flet-apk.md).
 
 `.github/workflows/nightly.yml` ejecuta `e2e` con `RUN_ENGINE_HARNESS=1` y
 `API_ENGINE_CAPACITY_PATH` temporal (con skip explícito si `tests/e2e` no
-existe), y `coverage` en modo report-only sin umbral (`pytest-cov==6.0.0` en el
-extra `nightly`). `scripts/test_metrics.py` (`--collect-only`, proporciones,
+existe), y `coverage` con umbral 90 (`pytest-cov==6.0.0` en el extra `nightly`).
+`.github/workflows/codeql.yml` (CodeQL Python, `build-mode: none`) y
+`.github/workflows/security.yml` (`pip-audit --requirement requirements.txt`)
+son checks de seguridad separados y no requeridos; Dependabot cubre pip y
+GitHub Actions. `scripts/test_metrics.py` (`--collect-only`, proporciones,
 `--durations`, `--check`) es una herramienta de desarrollo/verificación local, no
 un gate de CI; el guard `tests/test_pyramid_metrics.py` sí corre dentro de
 `fast`.
@@ -224,9 +233,10 @@ un gate de CI; el guard `tests/test_pyramid_metrics.py` sí corre dentro de
 - Los tests usan fixtures `tmp_path`; no hay rutas fijas de sesiones.
 - La caracterización quedó en **96 tests** de 100 originales: 4 duplicados
   exactos retirados con inventario 1:1 y tiers preservados.
-- Gobernanza y reglas: [docs/governance.md](docs/governance.md). Los inventarios
-  de auditoría en `docs/pyramid-audit/` son material personal local (ignorado por
-  git).
+- Gobernanza y reglas: [docs/governance.md](docs/governance.md). Índice de
+  documentación: [docs/README.md](docs/README.md). Los seis resúmenes `.md` de
+  `docs/pyramid-audit/` están versionados; los datos generados `.txt`/`.tsv`
+  están ignorados por git.
 
 Instalación de desarrollo: `pip install -e ".[dev,workshop]"` (incluye CLI y
 desktop/web para el taller Flet dev-only); para solo empaquetar/ejecutar la UI
@@ -235,7 +245,7 @@ compartida como APK, `pip install -e ".[dev,gui]"`. Para nightly,
 
 ## Inicio rápido
 
-**Requisitos previos:** Python 3.11+ (3.13 recomendado para el build del APK), Node.js y la CLI de OpenCode (`npm install -g opencode-ai`). Para el APK: Flutter 3.44.8, JDK 17 y Android SDK (solo para el build manual local). Para Telegram (fallback): un token de bot de [@BotFather](https://t.me/BotFather) y tu chat id (`get_chat_id.py`).
+**Requisitos previos:** Python 3.11+ (3.13 recomendado para el build del APK), Node.js y la CLI de OpenCode (`npm install -g opencode-ai`). Para el APK: Flutter 3.44.8, JDK 17 y Android SDK (solo para el build manual local). Para Telegram (fallback): un token de bot de [@BotFather](https://t.me/BotFather) y tu chat id (`scripts/get_chat_id.py`).
 
 Usa el intérprete del entorno virtual en cada comando: `.venv\Scripts\python.exe` en Windows y `.venv/bin/python` en POSIX.
 
@@ -302,7 +312,7 @@ Esta guía levanta el proyecto en tu equipo (Windows o POSIX), sin servidor dedi
   .\.venv\Scripts\python.exe -m pip install -e ".[dev,workshop]"
   ```
 
-  Alternativa con las versiones fijadas del repositorio: `pip install -r requirements.txt`. El extra `[workshop]` añade CLI/desktop/web de Flet para el taller dev-only; `[gui]` instala `flet==1.0.3` para la UI compartida/APK.
+  Alternativa con las versiones fijadas del repositorio: `pip install -r requirements.txt` (constraints generadas desde `uv.lock`; para instalar el paquete en editable usa `pip install -e ".[dev,workshop]" -c requirements.txt`). El extra `[workshop]` añade CLI/desktop/web de Flet para el taller dev-only; `[gui]` instala `flet==1.0.3` para la UI compartida/APK.
 - El motor **OpenCode** disponible en `127.0.0.1:4096`. En modo `server` (default) exige `OPENCODE_PASSWORD` (fallback heredado `OPENCODE_SERVER_PASSWORD`); usa `OPENCODE_BACKEND=cli` para ejecutar sin Basic auth.
 
 ### 2. Modo local (API-only)
@@ -427,8 +437,8 @@ El flujo completo está en [docs/api/pairing.md](docs/api/pairing.md) y el despl
 
 ## Estado del proyecto
 
-- ✅ **2,278 pruebas aprobadas** de **2,284 recolectadas** (6 omitidas por defecto: incluye 4 e2e opt-in y 2 pruebas exclusivas de POSIX)
-- ✅ **mypy --strict:** 0 errores en 415 archivos
+- ✅ **2,495 pruebas aprobadas** de **2,501 recolectadas** (6 omitidas por defecto: incluye 4 e2e opt-in y 2 pruebas exclusivas de POSIX)
+- ✅ **mypy --strict:** 0 errores en 443 archivos
 - ✅ **ruff:** lint y formato limpios
 - ✅ **3 cambios SDD archivados:** `core-isolation` (núcleo agnóstico del frontend + ADR), `flet-data-layer` (servicios, DTO y controladores headless), `flet-ui` (shell móvil centrado en el chat, panel, explorador, modo de edición y selector de modelo)
 
@@ -436,13 +446,20 @@ Este es un proyecto personal mantenido por un solo autor. Tiene forma de producc
 
 ## Documentación
 
+- [docs/README.md](docs/README.md) — índice de documentación (fuente, operación, ADRs, auditorías y artefactos locales ignorados)
 - [DOCUMENTACION.md](DOCUMENTACION.md) — referencia técnica detallada: arquitectura, configuración, sesiones, backends, permisos, pruebas y resolución de problemas
 - [docs/flet-apk.md](docs/flet-apk.md) — build manual del APK principal, almacenamiento, TLS, onboarding/Ajustes, firma y checklist de dispositivo
 - [docs/adr/](docs/adr/) — registros de decisiones de arquitectura (ADR) con contexto, alternativas y consecuencias
-- [docs/api/](docs/api/) — contrato `/v1`, pairing y TLS/reverse proxy
+- [docs/api/](docs/api/) — contrato `/v1`, pairing, TLS/reverse proxy y validación del engine
+- [docs/governance.md](docs/governance.md) — ruleset, CI, presupuestos y bandas de la pirámide de tests
+- [docs/operations/](docs/operations/) — runbooks de backup/restore, rotación de secretos, respuesta a incidentes, threat model y release
+- [docs/pyramid-audit/](docs/pyramid-audit/) — resúmenes de auditoría de la pirámide (los `.txt`/`.tsv` generados están ignorados)
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) y [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — contribución, divulgación responsable y convivencia
 
 ## Licencia
 
-Este proyecto se distribuye bajo la GNU General Public License v3.0. Ver [LICENSE](LICENSE).
+Este proyecto se distribuye bajo la GNU General Public License v3.0 o posterior
+(`GPL-3.0-or-later`). Ver [LICENSE](LICENSE) (texto canónico GPL-3.0) y
+[NOTICE](NOTICE) (copyright y nota del proyecto).
 
 Se eligió el copyleft de la GPLv3 para que cualquier versión derivada del bot permanezca libre y disponible para la comunidad.
