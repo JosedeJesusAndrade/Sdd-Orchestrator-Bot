@@ -52,19 +52,19 @@ sdd-api = "api_main:main"
 [project.optional-dependencies]
 dev = [
     "ruff>=0.9.0",
-    "mypy==2.3.1",
+    "mypy==2.5.0",
     "pytest>=8.0",
     "pytest-asyncio>=0.24.0",
     "pytest-timeout==2.4.0",
 ]
 gui = [
-    "flet==1.0.3",
+    "flet==1.2.0",
 ]
 workshop = [
-    "flet[cli,desktop,web]==1.0.3",
+    "flet[cli,desktop,web]==1.2.0",
 ]
 nightly = [
-    "pytest-cov==6.0.0",
+    "pytest-cov==7.1.0",
 ]
 
 [tool.setuptools]
@@ -175,7 +175,7 @@ build_number = 1
 
 [tool.flet.android]
 # Flet 1.0.3 no autoagrega `flet` cuando [project].dependencies no está vacío.
-dependencies = ["flet==1.0.3"]
+dependencies = ["flet==1.2.0"]
 split_per_abi = true
 
 [tool.flet.android.manifest_application]

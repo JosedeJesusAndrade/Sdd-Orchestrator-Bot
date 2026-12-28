@@ -16,7 +16,7 @@ arrow==1.4.0
     # via cookiecutter
 ast-serialize==0.13.1
     # via mypy
-binaryornot==0.4.4
+binaryornot==0.6.0
     # via
     #   cookiecutter
     #   flet-cli
@@ -25,7 +25,7 @@ certifi==2026.11.20
     #   httpcore
     #   httpx
     #   requests
-chardet==5.2.0
+chardet==7.8.0
     # via
     #   binaryornot
     #   flet-cli
@@ -47,19 +47,19 @@ fastapi==0.170.1
     # via
     #   flet-web
     #   sdd-orchestrator-telegram-bot
-flet==1.0.3
+flet==1.2.0
     # via
     #   flet-cli
     #   flet-desktop
     #   flet-web
     #   sdd-orchestrator-telegram-bot
-flet-cli==1.0.3
+flet-cli==1.2.0
     # via flet
-flet-desktop==1.0.3
+flet-desktop==1.2.0
     # via flet
-flet-platform-assets==1.0.3
+flet-platform-assets==1.2.0
     # via flet-cli
-flet-web==1.0.3
+flet-web==1.2.0
     # via flet
 h11==0.16.0
     # via
@@ -74,7 +74,7 @@ httpcore2==2.18.4 ; sys_platform != 'emscripten'
     # via httpx2
 httptools==0.9.0
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   flet
     #   python-telegram-bot
@@ -105,7 +105,7 @@ mdurl==0.1.2
     # via markdown-it-py
 msgpack==1.2.4
     # via flet
-mypy==2.3.1
+mypy==2.5.0
     # via sdd-orchestrator-telegram-bot
 mypy-extensions==1.2.0
     # via
@@ -148,7 +148,7 @@ pytest==9.2.0
     #   sdd-orchestrator-telegram-bot
 pytest-asyncio==1.5.0
     # via sdd-orchestrator-telegram-bot
-pytest-cov==6.0.0
+pytest-cov==7.1.0
     # via sdd-orchestrator-telegram-bot
 pytest-timeout==2.4.0
     # via sdd-orchestrator-telegram-bot
