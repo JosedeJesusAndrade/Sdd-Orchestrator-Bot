@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -362,6 +365,31 @@ def test_main_revoke_keeps_local_entry_when_api_reports_not_revoked(
     assert code == 0
     assert json.loads(captured.out) == {"revoked": False}
     assert store.get(111) is not None
+
+
+@pytest.mark.parametrize("cwd_kind", ["repo_root", "other_cwd"])
+def test_direct_script_execution_help_imports_repo_modules(
+    cwd_kind: str,
+    tmp_path: Path,
+) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    cwd = repo_root if cwd_kind == "repo_root" else tmp_path
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, str(repo_root / "scripts" / "provision_chat_token.py"), "--help"],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ModuleNotFoundError" not in result.stderr
+    assert "issue" in result.stdout
+    assert "revoke" in result.stdout
 
 
 def test_main_returns_nonzero_on_http_error(

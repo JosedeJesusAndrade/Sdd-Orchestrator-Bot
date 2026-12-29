@@ -158,6 +158,10 @@ from __future__ import annotations
 # +2 component in test_authorized, +1 component in tests/api/test_bot_lifecycle):
 # unit=1342, component=541, integration=480, architecture=56, static=78, e2e=4
 # (B=2363, G=134, E=4, T=2501).
+# Plus direct-execution regression (+2 architecture fresh-interpreter tests in
+# test_provision_chat_token):
+# unit=1342, component=541, integration=480, architecture=58, static=78, e2e=4
+# (B=2363, G=136, E=4, T=2503).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -171,7 +175,7 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     "unit": 1342,
     "component": 541,
     "integration": 480,
-    "architecture": 56,
+    "architecture": 58,
     "static": 78,
     "e2e": 4,
 }
@@ -534,6 +538,7 @@ OVERRIDES: dict[str, str] = {
     "tests/test_opencode_sessions.py::test_normalized_messages_sql_still_parses_against_sqlite": "integration",
     "tests/test_opencode_sessions.py::test_opencode_sessions_module_is_ptb_free": "architecture",
     "tests/test_resilience.py::test_reconcile_targets_named_session": "integration",
+    "tests/test_provision_chat_token.py::test_direct_script_execution_help_imports_repo_modules": "architecture",
     "tests/test_resilience.py::test_reconnect_reconciles_each_session_and_clears_orphans": "integration",
     "tests/test_resilience.py::test_render_history_replaces_a_stale_partial": "component",
     "tests/test_session_buckets.py::test_helper_module_is_flet_free": "architecture",

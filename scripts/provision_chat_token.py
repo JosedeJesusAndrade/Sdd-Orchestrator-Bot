@@ -23,7 +23,14 @@ from urllib.parse import quote
 import httpx
 from dotenv import load_dotenv
 
-from frontends.telegram.token_store import (
+# Make the repository importable when this file is executed directly
+# (``python scripts/provision_chat_token.py``): sys.path[0] would otherwise be
+# ``scripts/`` and ``import frontends`` would fail.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from frontends.telegram.token_store import (  # noqa: E402
     DEFAULT_TOKENS_PATH,
     ChatTokenCredentials,
     ChatTokenStore,
