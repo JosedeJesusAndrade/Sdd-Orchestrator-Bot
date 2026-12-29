@@ -162,6 +162,11 @@ from __future__ import annotations
 # test_provision_chat_token):
 # unit=1342, component=541, integration=480, architecture=58, static=78, e2e=4
 # (B=2363, G=136, E=4, T=2503).
+# Plus bugfix/telegram-markdownv2-escape (+3 unit in test_utils, +4 component
+# in test_telegram_adapter, +1 component each in test_commands_cancel_open,
+# test_bot_start_backend and test_characterization_voice):
+# unit=1345, component=548, integration=480, architecture=58, static=78, e2e=4
+# (B=2373, G=136, E=4, T=2513).
 SNAPSHOT_COUNTS: dict[str, int] = {
     # P2: +36 unit (v2 event normalization +5, history mapping +5,
     # v2 backend behavior +17, v2 API flow +7, adapted backend suite +2).
@@ -172,8 +177,8 @@ SNAPSHOT_COUNTS: dict[str, int] = {
     # (test_opencode_db missing-DB test now file-default integration).
     # P5: +5 unit (test_engine_validation_v2 file +4, v2 client health 404
     # diagnostic +1); +5 static (test_opencode_v2_static_guards file).
-    "unit": 1342,
-    "component": 541,
+    "unit": 1345,
+    "component": 548,
     "integration": 480,
     "architecture": 58,
     "static": 78,

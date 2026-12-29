@@ -19,10 +19,13 @@ from typing import Any, cast
 
 import pytest
 from telegram import Bot
+from telegram.error import BadRequest
 
 from frontends.telegram.adapter import TelegramAdapter
 from frontends.telegram.bot_port import MessageInfo
 from frontends.telegram.message_sender import MessageSender
+from frontends.telegram.turn_renderer import TelegramTurnRenderer
+from gateway.client import Event
 from telegram_config import TELEGRAM_MAX_MESSAGE_LENGTH
 
 # ── Fake PTB bot ──────────────────────────────────────────────────────
@@ -46,6 +49,15 @@ class _RecordingBot:
         if self._error is not None:
             raise self._error
         return _FakeMessage(message_id=len(self.calls), text=text)
+
+    async def edit_message_text(self, chat_id, message_id, text):
+        return _FakeMessage(message_id=message_id, text=text)
+
+    async def delete_message(self, chat_id, message_id):
+        return True
+
+    async def get_me(self):
+        return {"id": 1}
 
 
 class _Probe(logging.Handler):
@@ -242,3 +254,149 @@ async def test_adapter_edit_failure_keeps_bubble_and_returns_none() -> None:
     assert any(
         record.__dict__.get("event") == "edit_message_text_failed" for record in probe.records
     )
+
+
+# ── MarkdownV2 escaping regressions ──────────────────────────────────
+
+
+class _StrictPlainBot:
+    """Mimics Telegram rejecting unescaped reserved chars in plain messages."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def send_message(
+        self, chat_id: int, text: str, parse_mode: str | None = None
+    ) -> MessageInfo:
+        self.calls.append({"chat_id": chat_id, "text": text, "parse_mode": parse_mode})
+        if parse_mode == "MarkdownV2":
+            for index, char in enumerate(text):
+                if char in "()!.-" and (index == 0 or text[index - 1] != "\\"):
+                    raise BadRequest(
+                        f"Can't parse entities: character '{char}' is reserved "
+                        "and must be escaped with the preceding '\\'"
+                    )
+        return MessageInfo(chat_id=chat_id, message_id=len(self.calls), text=text)
+
+    async def edit_message_text(
+        self, chat_id: int, message_id: int, text: str
+    ) -> MessageInfo | None:
+        return None
+
+    async def delete_message(self, chat_id: int, message_id: int) -> bool:
+        return True
+
+    async def get_me(self) -> dict[str, Any]:
+        return {}
+
+
+class _BadRequestBot:
+    """Rejects the MDV2 attempt with Telegram's BadRequest, accepts plain."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def send_message(
+        self, chat_id: int, text: str, parse_mode: str | None = None
+    ) -> MessageInfo:
+        self.calls.append((text, parse_mode))
+        if parse_mode == "MarkdownV2":
+            raise BadRequest("Can't parse entities: malformed markup")
+        return MessageInfo(chat_id=chat_id, message_id=1, text=text)
+
+    async def edit_message_text(
+        self, chat_id: int, message_id: int, text: str
+    ) -> MessageInfo | None:
+        return None
+
+    async def delete_message(self, chat_id: int, message_id: int) -> bool:
+        return True
+
+    async def get_me(self) -> dict[str, Any]:
+        return {}
+
+
+async def test_plain_reserved_chars_are_escaped_on_first_mdv2_attempt() -> None:
+    bot = _StrictPlainBot()
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+
+    messages = await sender.send_formatted(3, "Hola (equipo)! Listo. a-b")
+
+    assert len(messages) == 1
+    assert bot.calls == [
+        {
+            "chat_id": 3,
+            "text": "Hola \\(equipo\\)\\! Listo\\. a\\-b",
+            "parse_mode": "MarkdownV2",
+        }
+    ]
+
+
+async def test_reconciled_plain_text_with_reserved_chars_does_not_fall_back() -> None:
+    """Regression: event-pump reconciliation used to trigger MDV2 BadRequest."""
+    bot = _StrictPlainBot()
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+    renderer = TelegramTurnRenderer(sender, 111)
+    event = Event(
+        v=1,
+        type="turn.text",
+        event_id=1,
+        conversation="telegram:111",
+        turn_id="t_1",
+        session_id="ses_a",
+        ts="2026-12-28T19:36:42Z",
+        payload={"text": "Respuesta (importante)! Paso 1."},
+        session_name="chat-1",
+    )
+
+    await renderer.handle_event(event)
+
+    assert len(bot.calls) == 1
+    assert bot.calls[0]["parse_mode"] == "MarkdownV2"
+    assert bot.calls[0]["text"] == "Respuesta \\(importante\\)\\! Paso 1\\."
+
+
+async def test_intentional_markdown_v2_formatting_is_preserved() -> None:
+    bot = _RecordingBot()
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+
+    text = "*Listo* _nota_ `code` [doc](https://example.com) (ok)!"
+    messages = await sender.send_formatted(3, text)
+
+    assert len(messages) == 1
+    assert bot.calls == [
+        {
+            "chat_id": 3,
+            "text": "*Listo* _nota_ `code` [doc](https://example.com) \\(ok\\)\\!",
+            "parse_mode": "MarkdownV2",
+        }
+    ]
+
+
+async def test_bad_request_falls_back_to_plain_text_without_traceback() -> None:
+    bot = _BadRequestBot()
+    sender = MessageSender(bot, max_message_length=TELEGRAM_MAX_MESSAGE_LENGTH)
+    owner = logging.getLogger("opencode_bot.swallowed")
+    original_level = owner.level
+    owner.setLevel(logging.DEBUG)
+    probe = _Probe()
+    owner.addHandler(probe)
+    try:
+        messages = await sender.send_formatted(3, "Hola (mundo)!")
+    finally:
+        owner.removeHandler(probe)
+        owner.setLevel(original_level)
+
+    assert len(messages) == 1
+    assert bot.calls == [
+        ("Hola \\(mundo\\)\\!", "MarkdownV2"),
+        ("Hola (mundo)!", None),
+    ]
+    failed = [
+        record
+        for record in probe.records
+        if record.__dict__.get("event") == "mdv2_first_attempt_failed"
+    ]
+    assert len(failed) == 1
+    assert failed[0].exc_info is None
+    assert failed[0].__dict__["error_type"] == "BadRequest"

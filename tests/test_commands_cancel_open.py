@@ -17,7 +17,7 @@ from typing import Any
 
 from frontends.telegram.chat_view import TelegramChatView
 from frontends.telegram.keys import telegram_key
-from handlers.commands import cancel_command, open_command
+from handlers.commands import cancel_command, new_command, open_command
 from locales import get_strings
 from services.prompt_service import SubmissionResult
 from services.session_store import SessionInfo
@@ -164,3 +164,28 @@ async def test_open_uses_the_container_turn_view_factory() -> None:
     await open_command(make_update(message), context)
 
     assert submitted == [("hola mundo", view_sentinel)]
+
+
+async def test_new_command_replies_plain_with_punctuation_intact() -> None:
+    """``/new`` punctuation (!, .) must deliver without MarkdownV2 parsing."""
+
+    class _Extras:
+        async def reset_active_session(self) -> str:
+            return "Investigar!"
+
+    container = SimpleNamespace(
+        gateway_for=lambda _chat_id: _Extras(),
+        message_sender=FakeSender(),
+        turn_view_for=lambda _chat_id: None,
+    )
+    message = FakeMessage()
+    context = make_context(container)
+
+    await new_command(make_update(message), context)
+
+    assert message.replies == [
+        (
+            "\U0001f504 Sesión 'Investigar!' reiniciada. El próximo mensaje comenzará desde cero.",
+            {},
+        )
+    ]

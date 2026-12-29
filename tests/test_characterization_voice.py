@@ -338,3 +338,20 @@ async def test_voice_generic_error_reports_and_logs(
 
     assert "Error al procesar el audio" in msg.edit_texts[-1]
     assert "voice_handler_error" in logger.events
+
+
+async def test_voice_transcript_escapes_markdownv2(
+    monkeypatch: pytest.MonkeyPatch, logger: _FakeLogger
+) -> None:
+    msg = _voice_message(2)
+    service = _FakePromptService()
+    transcription = _FakeTranscriptionService("hola (mundo)! listo.")
+
+    await messages.handle_voice(make_update(msg), make_context(_container(service, transcription)))
+
+    transcript_text, kwargs = next(
+        (text, kwargs) for text, kwargs in msg.edits if "Transcripci" in text
+    )
+    assert kwargs.get("parse_mode") == "MarkdownV2"
+    assert "*Transcripción:*" in transcript_text
+    assert "hola \\(mundo\\)\\! listo\\." in transcript_text

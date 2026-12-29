@@ -439,6 +439,27 @@ def _log_bot_start() -> None:
     )
 
 
+STARTUP_NOTIFICATION_TEXT = "Hola, estoy activo y listo \U0001fae1"
+
+
+async def notify_startup(message_sender: MessageSender, chat_ids: Sequence[int]) -> None:
+    """Notify every allowed chat that the bot is up (plain text, no MarkdownV2)."""
+    for cid in chat_ids:
+        try:
+            await message_sender.send_plain(cid, STARTUP_NOTIFICATION_TEXT)
+            logger.info("Startup notification sent to chat %s", cid)
+        except Exception as e:
+            logger.warning(
+                "Startup notification failed",
+                extra={
+                    "event": "startup_notify_failed",
+                    "chat_id": cid,
+                    "error_type": type(e).__name__,
+                },
+                exc_info=True,
+            )
+
+
 def build_application() -> Application[Any, Any, Any, Any, Any, Any]:
     """Build and configure the Application without running it."""
 
@@ -570,20 +591,7 @@ async def run_bot() -> None:
     logger.info("Bot is running. Press Ctrl+C to stop.")
 
     # ── Startup notification to all allowed chats ──────────────────────
-    for cid in ALLOWED_CHAT_IDS:
-        try:
-            await container.message_sender.send_plain(cid, "Hola, estoy activo y listo \U0001fae1")
-            logger.info("Startup notification sent to chat %s", cid)
-        except Exception as e:
-            logger.warning(
-                "Startup notification failed",
-                extra={
-                    "event": "startup_notify_failed",
-                    "chat_id": cid,
-                    "error_type": type(e).__name__,
-                },
-                exc_info=True,
-            )
+    await notify_startup(container.message_sender, ALLOWED_CHAT_IDS)
 
     def signal_handler() -> None:
         logger.info("Received shutdown signal...")

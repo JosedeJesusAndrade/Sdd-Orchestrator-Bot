@@ -26,7 +26,7 @@ import logging
 from typing import Protocol
 
 from frontends.telegram.bot_port import BotPort, MessageInfo
-from frontends.telegram.formatting import split_message
+from frontends.telegram.formatting import ensure_markdown_v2, split_message, strip_markdown_v2
 from utils.logging import get_module_logger, log_exception
 
 logger = get_module_logger(__name__)
@@ -155,27 +155,30 @@ class MessageSender:
           - ``mdv2_fallback_error`` (ERROR) — the plain retry also failed
 
         Telegram's MarkdownV2 parser is strict — a single unescaped character
-        in the wrong place rejects the entire message. Rather than trying to
-        perfectly escape everything (impossible with AI-generated output),
-        we attempt MDV2 first, then strip all markdown chars and retry plain.
-
-        The stripping is intentionally crude (remove *, `, #, _) because
-        at this point we've already failed gracefully — the user still
-        gets the content, just without formatting.
+        in the wrong place rejects the entire message. ``ensure_markdown_v2``
+        escapes literal reserved characters while preserving intentional
+        entities, so ordinary text (including AI output with ``(``, ``!``,
+        ``.``, ``-``, ...) is accepted on the first attempt. Genuinely invalid
+        markup still falls back to a stripped plain-text retry.
         """
+        mdv2 = ensure_markdown_v2(text)
         try:
             return await self._bot.send_message(
                 chat_id=chat_id,
-                text=text,
+                text=mdv2,
                 parse_mode="MarkdownV2",
             )
-        except Exception:
-            log_exception(
+        except Exception as exc:
+            # Expected recovery path for genuinely malformed markup: keep the
+            # event in the swallowed namespace, but avoid a noisy traceback.
+            logging.getLogger(f"opencode_bot.swallowed.{__name__}").debug(
                 "mdv2_first_attempt_failed",
-                module=__name__,
-                level=logging.DEBUG,
+                extra={
+                    "event": "mdv2_first_attempt_failed",
+                    "error_type": type(exc).__name__,
+                },
             )
-            clean = text.replace("*", "").replace("`", "").replace("#", "").replace("_", "")
+            clean = strip_markdown_v2(mdv2)
             try:
                 return await self._bot.send_message(chat_id=chat_id, text=clean)
             except Exception as e:

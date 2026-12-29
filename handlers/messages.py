@@ -25,6 +25,7 @@ from telegram.ext import ContextTypes
 
 from frontends.telegram.busy_copy import copy_for_denial, copy_for_reason
 from frontends.telegram.container import AppContainer, resolve_turn_view
+from frontends.telegram.formatting import ensure_markdown_v2
 from gateway.errors import GatewayAuthError, GatewayConflictError, GatewayForbiddenError
 from gateway.extras import TelegramExtras
 from handlers import authorized
@@ -81,10 +82,9 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
             return
 
+        snippet = text[:200] + ("..." if len(text) > 200 else "")
         await progress_msg.edit_text(
-            "\U0001f3a4 *Transcripción:* {text}".format(
-                text=text[:200] + ("..." if len(text) > 200 else "")
-            ),
+            ensure_markdown_v2(f"\U0001f3a4 *Transcripción:* {snippet}"),
             parse_mode=ParseMode.MARKDOWN_V2,
         )
 

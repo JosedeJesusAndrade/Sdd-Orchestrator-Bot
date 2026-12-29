@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from formatting.markdown import _filter_stderr, clean_opencode_output
-from frontends.telegram.formatting import split_message
+from frontends.telegram.formatting import ensure_markdown_v2, split_message
 from telegram_config import TELEGRAM_MAX_MESSAGE_LENGTH
 
 
@@ -93,3 +93,25 @@ class TestFilterStderr:
         text = "Regular output text"
         result = _filter_stderr(text)
         assert "Regular output text" in result
+
+
+class TestEnsureMarkdownV2:
+    """Tests for the MarkdownV2 sanitizer/escaping helper."""
+
+    def test_escapes_plain_reserved_characters(self):
+        assert ensure_markdown_v2("Hola (mundo)! 1. a-b") == ("Hola \\(mundo\\)\\! 1\\. a\\-b")
+
+    def test_preserves_common_markdown_entities_and_code_fences(self):
+        text = (
+            "**bold** _italic_ `code` [doc](https://example.com)\n"
+            "```python\ndef hello():\n    return 'world'\n```\n"
+            "Plain get\\_user"
+        )
+        result = ensure_markdown_v2(text)
+        assert result.startswith("*bold* _italic_ `code` [doc](https://example.com)\n")
+        assert "```python\ndef hello():\n    return 'world'\n```" in result
+        assert "Plain get\\_user" in result
+
+    def test_snake_case_and_double_underscores_stay_literal(self):
+        result = ensure_markdown_v2("foo_bar_baz __init__")
+        assert result == "foo\\_bar\\_baz \\_\\_init\\_\\_"
